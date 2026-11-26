@@ -15,6 +15,31 @@
 export const CODE_NOT_SENT = -1;
 
 /**
+ * 把 dashcam 面板地址归一为完整接收端点：既接受根地址，也接受已带端点路径的地址。
+ * 历史配置常把 `http://127.0.0.1:7391` 同时填进报文/日志栏；根路径只返回健康检查 JSON，
+ * POST 不会进入 ingest/log，若不归一会造成“开关已开但零录制”。非法地址回落本地默认端点。
+ * @param {*} raw 面板保存的原始地址
+ * @param {string} endpoint 接收端路径（必须以 `/` 开头，如 `/ingest`）
+ * @returns {string} 完整 URL
+ */
+export function endpointUrl(raw, endpoint) {
+  const path = String(endpoint || '').startsWith('/')
+    ? String(endpoint)
+    : '/' + String(endpoint || '');
+  const fallback = 'http://127.0.0.1:7391' + path;
+  if (typeof raw !== 'string' || !/^https?:\/\//i.test(raw.trim())) return fallback;
+  try {
+    const url = new URL(raw.trim(), fallback);
+    const basePath = url.pathname.replace(/\/+$/, '');
+    if (basePath.endsWith(path)) url.pathname = basePath;
+    else url.pathname = basePath + path;
+    return url.toString();
+  } catch (err) {
+    return fallback;
+  }
+}
+
+/**
  * 等待毫秒（负值/NaN 经 `|0` 与 `Math.max` 钳到 0）。
  * 可选 signal（典型传 ctx.signal）：等待期间 abort → 提前 resolve（**绝不 reject**，调用方保持
  * 「await 回来判 alive()」习语，零新增 catch 路径）；传入时已 aborted 则立即 resolve。

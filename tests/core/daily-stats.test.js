@@ -39,7 +39,8 @@ const { createDailyLedger } = await import('../../extension/src/core/daily-stats
 
 // 固定服务器秒：日界键稳定，saved.date 可用 todayStr 同式构造
 const FIXED_SEC = 1763000000;
-gameData.serverTime = () => FIXED_SEC;
+let serverSec = FIXED_SEC;
+gameData.serverTime = () => serverSec;
 const TODAY = todayStr(FIXED_SEC);
 
 /** 读回微任务落地（ensureLoaded 走 Promise.resolve(storage.data.get).then） */
@@ -145,6 +146,23 @@ test('countOnce 多键跳日：新的一天 counts/seen 全清，旧 id 可再�
     assert.equal(l.get('arrive'), 1);
     assert.equal(l.get('arrive_CHIP'), 1);
   } finally {
+    s.restore();
+  }
+});
+
+test('hasSeen 只读查询也执行跳日收敛，不把前一天 seen 带进新一天', async () => {
+  const s = stubStorage(null);
+  try {
+    const l = createDailyLedger('pocketcc.daily.test.hasSeenRoll');
+    l.ensureLoaded();
+    await tick();
+    assert.equal(l.countOnce('guard-1', 'attacks'), true);
+    assert.equal(l.hasSeen('guard-1'), true);
+    serverSec = FIXED_SEC + 24 * 3600;
+    assert.equal(l.hasSeen('guard-1'), false);
+    assert.equal(l.get('attacks'), 0);
+  } finally {
+    serverSec = FIXED_SEC;
     s.restore();
   }
 });

@@ -6,7 +6,30 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createWaker, sleep } from '../../extension/src/core/util.js';
+import { createWaker, endpointUrl, sleep } from '../../extension/src/core/util.js';
+
+test('endpointUrl：根地址补端点，完整端点不重复拼接', () => {
+  assert.equal(endpointUrl('http://127.0.0.1:7391', '/ingest'), 'http://127.0.0.1:7391/ingest');
+  assert.equal(endpointUrl('http://127.0.0.1:7391/', '/log'), 'http://127.0.0.1:7391/log');
+  assert.equal(
+    endpointUrl('http://127.0.0.1:7391/ingest', '/ingest'),
+    'http://127.0.0.1:7391/ingest',
+  );
+  assert.equal(endpointUrl('http://127.0.0.1:7391/log/', '/log'), 'http://127.0.0.1:7391/log');
+});
+
+test('endpointUrl：支持反代子路径、查询参数与非法地址回落', () => {
+  assert.equal(
+    endpointUrl('http://127.0.0.1:7391/dashcam?x=1', '/ingest'),
+    'http://127.0.0.1:7391/dashcam/ingest?x=1',
+  );
+  assert.equal(
+    endpointUrl('http://127.0.0.1:7391/dashcam/log?x=1', '/log'),
+    'http://127.0.0.1:7391/dashcam/log?x=1',
+  );
+  assert.equal(endpointUrl('not a url', '/log'), 'http://127.0.0.1:7391/log');
+  assert.equal(endpointUrl(null, '/ingest'), 'http://127.0.0.1:7391/ingest');
+});
 
 /** 当前事件循环上的 Timer 句柄数（断言 wake 把原 timer 清掉了） */
 const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;

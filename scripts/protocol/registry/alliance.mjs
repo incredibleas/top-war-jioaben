@@ -171,6 +171,20 @@ export default [
     ],
   },
   {
+    cmd: 1680,
+    dir: 'C2S',
+    note: '寻宝行会守卫消息列表（req {type:2,prePageLastId}；resp selfDataList/otherDataList/lastOtherDataId）',
+    src: '',
+    fields: 'type,prePageLastId',
+    usages: [
+      {
+        name: 'CMD_GET_TREASURE_MAP_DATA_BY_TYPE',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1792,
     dir: 'C2S',
     note: '活动奖励批量领取（ACTIVITY_GET_REWARD，req {aid,type}；type42 个人积分 / type47 联盟累计，一次领完该组全部可领行）',
@@ -279,6 +293,34 @@ export default [
         name: 'PUSH_ALLIANCE_HELP_REGET',
         feat: 'alliance-help',
         file: 'feats/alliance/alliance-help/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10725,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_TREASURE_MAP_DATA_ADD',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10726,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_TREASURE_MAP_DATA_UPDATE',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
       },
     ],
   },

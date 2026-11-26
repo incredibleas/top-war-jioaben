@@ -65,6 +65,7 @@ export function dailyText(done, limit) {
  * @property {function(string):number} get 读某 key 当日计数（未读回返回 0）
  * @property {function():Object<string,number>} counts 当日计数浅拷贝（面板/日志用）
  * @property {function(string, string|string[], number=):boolean} countOnce 按 id 去重计一次（邮件/到账通道用）；id 已见过返回 false 不计；key 可数组（同事件计多键）
+ * @property {function(string):boolean} hasSeen 只读查询 id 是否已在本日去重账中出现（含读回前增量；顺带懒加载/跳日，不发网络）
  */
 
 /**
@@ -256,5 +257,10 @@ export function createDailyLedger(name, opts) {
       return Object.assign({}, state.counts);
     },
     countOnce: countOnce,
+    hasSeen: function (id) {
+      ensureLoaded();
+      var sid = String(id == null ? '' : id);
+      return !!sid && seenSet.has(sid);
+    },
   };
 }

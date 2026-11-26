@@ -205,20 +205,6 @@ export default [
     ],
   },
   {
-    cmd: 1026,
-    dir: 'C2S',
-    note: '查惧星当日计数（应答 d 含 thorSearchNum=今日已搜次数）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_GET_JION_ALL_RCTIME',
-        feat: 'fear-star-rally',
-        file: 'feats/player/fear-star-rally/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 1031,
     dir: 'C2S',
     note: '本人机械设施权威列表（{list:[塔对象]}，pid=自己 UID 字符串）',

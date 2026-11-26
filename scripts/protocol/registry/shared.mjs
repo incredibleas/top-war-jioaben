@@ -70,6 +70,11 @@ export default [
       },
       {
         name: 'CMD_GET_ACTIVITY_DATA',
+        feat: 'super-value-gift',
+        file: 'feats/activity/super-value-gift/constants.js',
+      },
+      {
+        name: 'CMD_GET_ACTIVITY_DATA',
         feat: 'titan-blessing',
         file: 'feats/activity/titan-blessing/constants.js',
       },
@@ -106,6 +111,11 @@ export default [
         name: 'CMD_GET_WORLD_INFO',
         feat: 'map',
         file: 'core/map.js',
+      },
+      {
+        name: 'CMD_GET_WORLD_INFO',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
       },
       {
         name: 'CMD_WORLD_INFO',
@@ -192,6 +202,11 @@ export default [
         feat: 'source-of-war',
         file: 'feats/player/source-of-war/constants.js',
       },
+      {
+        name: 'CMD_MARCH_WORLD_POINT',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
+      },
     ],
   },
   {
@@ -233,6 +248,25 @@ export default [
         name: 'CMD_MARCH_SPEED_UP',
         feat: 'march',
         file: 'core/march.js',
+      },
+    ],
+  },
+  {
+    cmd: 1026,
+    dir: 'C2S',
+    note: '每日计数（resp d：thorSearchNum=惧星今日搜索，tmwbhrrn=宝藏守卫今日攻击）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_GET_JION_ALL_RCTIME',
+        feat: 'fear-star-rally',
+        file: 'feats/player/fear-star-rally/constants.js',
+      },
+      {
+        name: 'CMD_GET_JION_ALL_RCTIME',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
       },
     ],
   },
@@ -282,6 +316,11 @@ export default [
         name: 'PUSH_TILE_INFO',
         feat: 'secret-realm',
         file: 'feats/activity/secret-realm/constants.js',
+      },
+      {
+        name: 'PUSH_TILEINFO',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
       },
       {
         name: 'PUSH_TILE',

@@ -14,6 +14,7 @@ import { createLog } from './log.js';
 import { NS } from './constants.js';
 import { getUid } from './player.js';
 import { netApi } from './net.js';
+import { endpointUrl } from './util.js';
 
 /**
  * 录制器接口面具名导出（供 registry 走 ESM import，替代 window.pocketcc.netCollect 全局摸取）。
@@ -184,7 +185,7 @@ export let netCollectApi = null;
    */
   function applyConfig(config) {
     cfg = {
-      ingestUrl: (config && config.ingestUrl) || 'http://127.0.0.1:7391/ingest',
+      ingestUrl: endpointUrl(config && config.ingestUrl, '/ingest'),
       flushSec:
         config && typeof config.flushSec === 'number' && config.flushSec > 0 ? config.flushSec : 2,
       note: config && typeof config.note === 'string' ? config.note.trim() : '',
