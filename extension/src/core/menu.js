@@ -61,9 +61,8 @@ export const MENU = [
         children: [
           // 当日次数统计（定稿口径）：各子项 descriptor 首行 type:'text' 只读进度经 inlineStatus 内联到开关行
           { id: 'dailySupply', kind: 'feature', label: '每日补给', inlineStatus: true },
-          { id: 'monthlyCard', kind: 'feature', label: '至尊月卡每日礼包', inlineStatus: true },
+          { id: 'monthlyCard', kind: 'feature', label: '至尊月卡', inlineStatus: true },
           { id: 'adDiamond', kind: 'feature', label: '广告领钻石', inlineStatus: true },
-          { id: 'adPrivilege', kind: 'feature', label: '广告特权每日x2', inlineStatus: true },
           { id: 'bountyQuest', kind: 'feature', label: '悬赏任务自动领取', inlineStatus: true },
           { id: 'autoCoinCollect', kind: 'feature', label: '自动收取金币', inlineStatus: true },
           { id: 'armoryMaterial', kind: 'feature', label: '军火库生产材料', inlineStatus: true },
@@ -71,7 +70,7 @@ export const MENU = [
           { id: 'oneClickClaim', kind: 'feature', label: '一键领取', inlineStatus: true },
           { id: 'dailyDeal', kind: 'feature', label: '每日特惠', inlineStatus: true },
           { id: 'shoppingCart', kind: 'feature', label: '购物车每日一键兑换', inlineStatus: true },
-          { id: 'vipDailyGift', kind: 'feature', label: '军级每日礼包', inlineStatus: true },
+          { id: 'vipDailyGift', kind: 'feature', label: '军级宝箱', inlineStatus: true },
           {
             id: 'decorationFreeGift',
             kind: 'feature',
@@ -145,6 +144,7 @@ export const MENU = [
             label: '超值活动一键领取',
             inlineStatus: true,
           },
+          { id: 'aureoleSlot', kind: 'feature', label: '摇摇机', inlineStatus: true },
         ],
       },
       { id: 'titanBlessing', kind: 'feature', label: '泰坦祝福', showFields: true },
