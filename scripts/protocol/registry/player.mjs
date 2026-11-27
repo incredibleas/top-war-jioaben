@@ -85,6 +85,11 @@ export default [
     fields: 'req {boxId:number}；resp d=JSON 串，含 boxId/status/reward',
     usages: [
       {
+        name: 'CMD_BOX_SINGLE',
+        feat: 'bounty-quest',
+        file: 'feats/player/bounty-quest/api.js',
+      },
+      {
         name: 'CMD_GET_DAILY_QUEST_BOX_REWARD',
         feat: 'bounty-quest',
         file: 'feats/player/bounty-quest/constants.js',
@@ -104,6 +109,11 @@ export default [
         feat: 'bounty-quest',
         file: 'feats/player/bounty-quest/constants.js',
       },
+      {
+        name: 'CMD_TASKS_ALL',
+        feat: 'bounty-quest',
+        file: 'feats/player/bounty-quest/api.js',
+      },
     ],
   },
   {
@@ -113,6 +123,11 @@ export default [
     src: 'game-source Script bundle: QuestController.requestGetDailyQuestBoxRewawrd',
     fields: 'req {}；resp data.rewardInfos=[{boxId,boxStatus}]、rewardResult',
     usages: [
+      {
+        name: 'CMD_BOXES_ALL',
+        feat: 'bounty-quest',
+        file: 'feats/player/bounty-quest/api.js',
+      },
       {
         name: 'CMD_GET_ALL_DAILY_QUEST_BOX_REWARD',
         feat: 'bounty-quest',

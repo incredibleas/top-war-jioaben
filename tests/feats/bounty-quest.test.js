@@ -55,6 +55,8 @@ let sent;
 let respond;
 let alive;
 let roundController;
+let timers;
+let dismissals;
 
 function nextReset(from) {
   const t = from == null ? now : Number(from) || 0;
@@ -78,12 +80,35 @@ const fakeNet = {
     return respond(cmd, data);
   },
 };
+const fakeNative = {
+  prepareTasks: () => ({ cmd: 315, data: {}, target: null, callback: null, protocol: 'send' }),
+  prepareBox: (boxId, all) => ({
+    cmd: all ? 316 : 304,
+    data: all ? {} : { boxId },
+    target: null,
+    callback: null,
+    protocol: all ? 'sendPBV2' : 'send',
+  }),
+  refresh: () => true,
+  dismissReward: () => {
+    dismissals++;
+    return true;
+  },
+};
 const fakeCtx = {
   alive: () => alive,
   get signal() {
     return roundController ? roundController.signal : null;
   },
+  setTimeout(fn, ms) {
+    timers.push({ fn, ms });
+    return timers.length;
+  },
+  clearTimeout(id) {
+    if (id > 0 && id <= timers.length) timers[id - 1] = null;
+  },
   net: fakeNet,
+  bountyNative: fakeNative,
 };
 bounty.installForTest(fakeCtx);
 
@@ -118,6 +143,8 @@ beforeEach(() => {
   sent = [];
   alive = true;
   roundController = new AbortController();
+  timers = [];
+  dismissals = 0;
   respond = (cmd, data) => {
     if (cmd === 315) return taskAck(quests.filter((q) => q.state === 1).map((q) => q.id));
     if (cmd === 316)
@@ -145,6 +172,17 @@ afterEach(() => {
   });
 });
 
+test('自动领取成功后的奖励面板展示 1.2 秒再关闭，连续领取去抖', async () => {
+  boxes = [1, 1, 0, 0];
+  assert.equal(await bounty.cycleRun(), 1000);
+  assert.equal(timers.length, 2, '两次 304 各登记一次关闭');
+  assert.equal(timers[0], null, '前一张奖励的关闭计时应被后一张取消');
+  assert.equal(timers[1].ms, 1200);
+  assert.equal(dismissals, 0, '展示期间不得提前关闭');
+  timers[1].fn();
+  assert.equal(dismissals, 1);
+});
+
 test('面板集成：悬赏任务自动领取已注册并挂入玩家基础设置', () => {
   const ids = new Set(collectFeatureIds({ children: MENU }));
   const spec = reactor.list().find((item) => item.id === 'bountyQuest');
@@ -161,6 +199,18 @@ test('没有可领任务或宝箱时不发包', async () => {
   quests = [task(101, 0, 0), task(102, 1, 2)];
   assert.equal(await bounty.cycleRun(), 30 * 1000);
   assert.equal(sent.length, 0);
+});
+
+test('原生请求捕获失败时拒绝回退直发，避免服务器已领但界面陈旧', async () => {
+  quests = [task(101)];
+  const original = fakeNative.prepareTasks;
+  fakeNative.prepareTasks = () => null;
+  try {
+    assert.equal(await bounty.cycleRun(), 20 * 1000);
+    assert.equal(sent.length, 0);
+  } finally {
+    fakeNative.prepareTasks = original;
+  }
 });
 
 test('已完成任务走 315/{}，成功后同一状态不重复领取', async () => {
