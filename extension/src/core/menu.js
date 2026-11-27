@@ -207,7 +207,6 @@ export const MENU = [
       { id: 'quickJump', kind: 'feature', label: '镜头跳转', showFields: true },
       { id: 'reconnect', kind: 'feature', label: '自动重连', showFields: true },
       { id: 'dailyRefresh', kind: 'feature', label: '每日零点刷新' },
-      { id: 'weeklyRefresh', kind: 'feature', label: '每周一刷新' },
       { id: 'keepAlive', kind: 'feature', label: '后台保活', showFields: true },
       { id: 'netLog', kind: 'feature', label: '网络日志' },
       { id: 'eventLog', kind: 'feature', label: '事件日志' },
