@@ -36,12 +36,8 @@ import { netApi } from '../../../core/net.js';
 import { SYM, userData, TABLE, tableNameEnum } from '../../../core/acl-engine.js';
 import { l10n } from '../../../core/acl/l10n.js';
 import { sleep } from '../../../core/util.js';
-import {
-  CMD_STUDY_HERO_SKILL,
-  CMD_FORGET_HERO_SKILL,
-  CMD_CHANGE_HERO_SKILLS_INDEX,
-  PUSH_HERO_INFO,
-} from './constants.js';
+import { createHeroLoadout } from '../../../core/hero-loadout.js';
+import { CMD_STUDY_HERO_SKILL, CMD_FORGET_HERO_SKILL } from './constants.js';
 
 /** @type {ReturnType<typeof createLog>} 模块日志器（tag=AUTO-FARM-SKILL） */
 const log = createLog('AUTO-FARM-SKILL');
@@ -526,68 +522,6 @@ function loadoutItems(h, idx) {
   return items;
 }
 
-// ── 10906 等待（常驻订阅 + waiter 注册表；install 挂订阅，pause 放行全部 waiter） ──
-
-/** @type {Array<{heroId:number,pred:Function,resolve:Function,timer:number}>} */
-var heroWaiters = [];
-var subscribed = false; // 10906 订阅在挂与否（install 置 true / pause 置 false）；pause 后新 waiter 直通
-
-function onHeroInfoPush(ev) {
-  // ev 是 net 事件对象（raw 池化复用，载荷在 ev.data，同 tower-scanner 10452 先例）；
-  // 10906 载荷 = {hero:{...}} 包裹（20261121 温泰录制直证），hero 含 id/skillsIndex/firstSkills/subSkills/skills
-  const d = ev && ev.data;
-  const h = d && d.hero;
-  const hid = h ? Number(h.id) | 0 : 0;
-  if (!hid) return;
-  for (let i = heroWaiters.length - 1; i >= 0; i--) {
-    const w = heroWaiters[i];
-    if (w.heroId !== hid) continue;
-    let ok = false;
-    try {
-      ok = w.pred(h);
-    } catch (e) {
-      /* pred 只读比较，异常按未命中处理 */
-    }
-    if (ok) {
-      heroWaiters.splice(i, 1);
-      clearTimeout(w.timer);
-      w.resolve(h);
-    }
-  }
-}
-
-/**
- * 等某英雄的 10906 满足 pred（实测 66~104ms；超时 resolve null，调用方以本地态兜底继续）。
- * 返回 promise 带 cancel()：请求被拒/未发出时主动放行，不留 3s 悬挂（pause 放行同语义）。
- * @param {number} heroId
- * @param {(hero:Object)=>boolean} pred
- * @param {number} timeoutMs
- * @returns {Promise<Object|null>} 带 cancel 方法的 promise（pause 直通态 cancel 为空实现）
- */
-function waitHeroInfo(heroId, pred, timeoutMs) {
-  if (!subscribed) {
-    // pause 后订阅被 reactor 摘除，10906 永不到来：直通 null（带空 cancel 保持调用侧形状），
-    // 在途 release 不再逐项 3s 白等（20261121 真机：pause 后 11 项 forget 白等 33s）
-    const p0 = Promise.resolve(null);
-    p0.cancel = function () {};
-    return p0;
-  }
-  let cancel = null;
-  const p = new Promise(function (resolve) {
-    const w = { heroId: heroId | 0, pred: pred, resolve: resolve, timer: null };
-    cancel = function () {
-      if (w.timer) clearTimeout(w.timer);
-      const i = heroWaiters.indexOf(w);
-      if (i >= 0) heroWaiters.splice(i, 1);
-      resolve(null);
-    };
-    w.timer = setTimeout(cancel, timeoutMs);
-    heroWaiters.push(w);
-  });
-  p.cancel = cancel;
-  return p;
-}
-
 // ── 发包原语（V1 send 通道——温泰录制里 897/898/1345 的 raw.api 恒 "send"） ──
 
 function send(cmd, body) {
@@ -595,6 +529,14 @@ function send(cmd, body) {
   if (!n || typeof n.sendGuarded !== 'function') return Promise.resolve(null);
   return n.sendGuarded(cmd, body, { protocol: 'send' });
 }
+
+const heroLoadout = createHeroLoadout({
+  send: send,
+  readSkillsIndex: function (heroId) {
+    const hero = heroData(heroId);
+    return hero ? heroSkillsIndex(hero) : null;
+  },
+});
 
 function rejectKey(ret) {
   if (!ret) return 'not-sent';
@@ -618,25 +560,26 @@ var FORGET_RETRY_MAX = 3;
  */
 async function switchGroup(heroId, idx) {
   const t0 = Date.now();
-  // 10906 先于 resp 到达（录制实证）：waiter 必须先注册再发包——await send 之后才注册，
-  // 推送早已分发完，确认 100% 错过（20261121 真机 20/20 全超时教训）。ack 耗时（实证 66~104ms）
-  // 从注册起算打进 debug，验证 10906 时序不必再翻录制。
-  const ack = waitHeroInfo(
-    heroId,
-    function (x) {
-      return (x.skillsIndex | 0) === idx;
-    },
-    3000,
-  );
-  const ret = await send(CMD_CHANGE_HERO_SKILLS_INDEX, { heroId: heroId, skillsIndex: idx });
-  if (!ret || !ret.ok) {
-    ack.cancel();
-    log.info('group switch rejected. heroId=%d idx=%d reason=%s', heroId, idx, rejectKey(ret));
+  const result = await heroLoadout.switchSkillsIndex(heroId, idx);
+  if (!result.ok) {
+    log.info(
+      'group switch rejected. heroId=%d idx=%d reason=%s',
+      heroId,
+      idx,
+      rejectKey(result.ret),
+    );
     return false;
   }
-  const h = await ack;
-  if (!h) log.warn('switch ack timeout, trust local state. heroId=%d idx=%d', heroId, idx);
-  else log.debug('group switched. heroId=%d idx=%d (ack %dms)', heroId, idx, Date.now() - t0);
+  if (!result.confirmed)
+    log.warn('switch ack timeout, trust local state. heroId=%d idx=%d', heroId, idx);
+  else
+    log.debug(
+      'group switched. heroId=%d idx=%d via=%s (%dms)',
+      heroId,
+      idx,
+      result.via,
+      Date.now() - t0,
+    );
   return true;
 }
 
@@ -653,7 +596,7 @@ async function studySlot(heroId, plan, aliveFn) {
   if (gap > 0) await sleep(gap);
   if (aliveFn && !aliveFn()) return false; // 等待期间被停（最多滞后一个节流窗口，不再发包）
   const t0 = Date.now();
-  const ack = waitHeroInfo(
+  const ack = heroLoadout.waitForHero(
     heroId,
     function (x) {
       const slots = x.subSkills || [];
@@ -704,7 +647,7 @@ async function studySlot(heroId, plan, aliveFn) {
  */
 async function forgetSlot(heroId, index) {
   const t0 = Date.now();
-  const ack = waitHeroInfo(
+  const ack = heroLoadout.waitForHero(
     heroId,
     function (x) {
       const slots = x.subSkills || [];
@@ -1149,19 +1092,12 @@ async function snapshotCount() {
  * @param {object} ctx 宿主 feat ctx
  */
 function install(ctx) {
-  subscribed = true;
-  ctx.on.push(PUSH_HERO_INFO, onHeroInfoPush);
+  heroLoadout.install(ctx);
 }
 
-/** pause 钩子：置订阅不在挂（新 waiter 直通）+ 放行全部在途 waiter（resolve null），
- *  避免订阅被 reactor 摘除后 waiter 挂满超时 */
+/** pause 钩子：新 waiter 直通，并立即放行全部在途 waiter，避免 reactor 摘订阅后白等超时。 */
 function pause() {
-  subscribed = false;
-  const ws = heroWaiters.splice(0, heroWaiters.length);
-  for (let i = 0; i < ws.length; i++) {
-    clearTimeout(ws[i].timer);
-    ws[i].resolve(null);
-  }
+  heroLoadout.pause();
 }
 
 export const skillAttach = {

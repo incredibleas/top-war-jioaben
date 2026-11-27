@@ -315,20 +315,6 @@ export default [
     ],
   },
   {
-    cmd: 1345,
-    dir: null,
-    note: '',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_CHANGE_HERO_SKILLS_INDEX',
-        feat: 'auto-farm',
-        file: 'feats/player/auto-farm/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 1387,
     dir: 'C2S',
     note: '制药队列唯一权威读（getStrengthenMakingData，恒含 {making,unlock}）',
@@ -1502,20 +1488,6 @@ export default [
         name: 'PUSH_FIND_REFUGEECAMP',
         feat: 'auto-hunt',
         file: 'feats/player/auto-hunt/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 10906,
-    dir: 'S2C',
-    note: '',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'PUSH_HERO_INFO',
-        feat: 'auto-farm',
-        file: 'feats/player/auto-farm/constants.js',
       },
     ],
   },

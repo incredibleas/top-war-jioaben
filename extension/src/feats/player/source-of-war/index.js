@@ -19,8 +19,13 @@
 import { createLog } from '../../../core/log.js';
 import { game } from '../../../core/game.js';
 import { reactor } from '../../../core/reactor.js';
+import { storage } from '../../../core/storage.js';
+import { march } from '../../../core/march.js';
+import { createHeroLoadout } from '../../../core/hero-loadout.js';
+import { createComponentLoadout } from '../../../core/component-loadout.js';
 import { AttackFlow } from './attack.js';
 import { RewardFlow } from './reward.js';
+import { createLoadoutCoordinator } from './loadout.js';
 
 /** @type {ReturnType<createLog>} 装配层日志器（tag=SOURCE-OF-WAR，与两引擎一致） */
 const log = createLog('SOURCE-OF-WAR');
@@ -33,6 +38,8 @@ const FORM_COUNT = 3;
  * @type {number[]}
  */
 var presets = [0, 0, 0];
+/** 强化部件目标套装（内部 0-3）；null 表示禁用自动切换。 */
+var componentIndex = null;
 
 /** @type {object|null} 网络底座（promise 封装 pocketcc.net） */
 var net;
@@ -42,6 +49,43 @@ var dataCenter;
 var ctxRef = null;
 /** @type {boolean} install 幂等守卫 */
 var installed = false;
+
+function heroData(heroId) {
+  var u = dataCenter && dataCenter.UserData;
+  var all = u && u.Heros;
+  return all && (all[String(heroId)] || all[heroId]) || null;
+}
+
+const heroLoadout = createHeroLoadout({
+  send: function (cmd, body) {
+    return net.send(cmd, body);
+  },
+  readSkillsIndex: function (heroId) {
+    var hero = heroData(heroId);
+    return hero ? hero._skillsIndex | 0 || 1 : null;
+  },
+});
+const componentLoadout = createComponentLoadout({
+  send: function (cmd, body) {
+    return net.send(cmd, body);
+  },
+});
+const loadout = createLoadoutCoordinator({
+  storage: storage.data,
+  heroes: {
+    current: function (heroId) {
+      var hero = heroData(heroId);
+      return hero ? hero._skillsIndex | 0 || 1 : null;
+    },
+    switchTo: function (heroId, index) {
+      return heroLoadout.switchSkillsIndex(heroId, index);
+    },
+  },
+  components: componentLoadout,
+  listMarches: function () {
+    return march.confirmedList();
+  },
+});
 
 /**
  * 功能是否仍在运行（两引擎的定时器与在飞流程的存活判定）
@@ -62,6 +106,10 @@ const env = {
   getPresets: function () {
     return presets;
   },
+  getComponentIndex: function () {
+    return componentIndex;
+  },
+  loadout: loadout,
   alive: aliveFn,
 };
 const attack = new AttackFlow(env);
@@ -95,6 +143,7 @@ function install(ctx) {
     return false;
   }
 
+  heroLoadout.install(ctx);
   installed = true;
   log.info('installed.');
   return true;
@@ -112,7 +161,10 @@ function configure(partial) {
       presets[i] = v >= 0 && v <= 8 ? v : 0;
     }
   }
-  return presets;
+  if (partial && Number.isInteger(partial.componentIndex)) {
+    componentIndex = partial.componentIndex >= 0 && partial.componentIndex <= 3 ? partial.componentIndex : null;
+  }
+  return { presets: presets, componentIndex: componentIndex };
 }
 
 /**
@@ -123,6 +175,8 @@ function configure(partial) {
  */
 async function run(ctx) {
   ctxRef = ctx;
+  var reconciled = await loadout.reconcile();
+  if (!reconciled.confirmed) log.warn('loadout reconcile unavailable; new attacks remain fail-closed.');
   reward.start(ctx); // 订阅 21923/21924 + 试领一轮 + 排全天低频轮询
   await attack.start(ctx); // 订阅 10019 + 读回当日额度 + 首个 tick 立即判位/攻打
 }
@@ -146,6 +200,7 @@ reactor.register({
     armyPreset: 0, // 陆军形态（BOSS.type=0）预设队号 0-8
     oceanPreset: 0, // 海军形态（BOSS.type=1）预设队号 0-8
     airPreset: 0, // 空军形态（BOSS.type=2）预设队号 0-8
+    componentLoadout: -1, // -1=不自动切换；0-3 对应面板第1-4套
   },
   fields: (function () {
     // 0-8 下拉选项：0=不攻打该形态，1-8=预设部队 N。形态名直接做行标签、不分组（pc-row 就是标签靠左+控件靠右的一行）。
@@ -158,6 +213,18 @@ reactor.register({
       mk('armyPreset', '陆军形态'),
       mk('oceanPreset', '海军形态'),
       mk('airPreset', '空军形态'),
+      {
+        key: 'componentLoadout',
+        label: '强化部件套装',
+        type: 'select',
+        options: [
+          { value: -1, label: '请选择（禁用自动切换）' },
+          { value: 0, label: '第1套' },
+          { value: 1, label: '第2套' },
+          { value: 2, label: '第3套' },
+          { value: 3, label: '第4套' },
+        ],
+      },
       {
         key: 'todayCount',
         label: '今日已打',
@@ -177,7 +244,10 @@ reactor.register({
     ];
   })(),
   toModuleCfg: function (c) {
-    return { presets: [c.armyPreset | 0, c.oceanPreset | 0, c.airPreset | 0] };
+    return {
+      presets: [c.armyPreset | 0, c.oceanPreset | 0, c.airPreset | 0],
+      componentIndex: c.componentLoadout | 0,
+    };
   },
   install: install,
   configure: configure,

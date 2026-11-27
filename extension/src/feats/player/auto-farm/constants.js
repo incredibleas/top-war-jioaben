@@ -31,11 +31,5 @@ export const CMD_STUDY_HERO_SKILL = 897;
 /** @type {number} RequestId.FORGET_HERO_SKILL：英雄遗忘技能（卸书，按槽位寻址不需 itemId）{heroId,index,isBuffSlot,skillsIndex}；
  * 注销最后一个登记→10401 amount+1 还账（实测 60ms 内）；另一组还有同款登记→不还账 */
 export const CMD_FORGET_HERO_SKILL = 898;
-/** @type {number} RequestId.ChangeHeroSkillsIndex：英雄技能组切换（纯指针零账变）{heroId,skillsIndex}；
- * 受理后 10906 在 66~74ms 即时推送镜像翻转（先于 resp）并伴随 10012 战力重算 */
-export const CMD_CHANGE_HERO_SKILLS_INDEX = 1345;
-/** @type {number} push PUSH_HERO_INFO：英雄数据全量推送（897/898/1345 受理后 <100ms，hero 含 firstSkills/subSkills/skillsIndex）
- * ——装配/切组的确认通道，实测 66~104ms，事件驱动替代盲等 */
-export const PUSH_HERO_INFO = 10906;
 /** @type {number} push PUSH_TOOL：背包物品数量推送 {itemId,amount}（897 新登记扣账 / 898 最后注销还账的回写） */
 export const PUSH_TOOL = 10401;

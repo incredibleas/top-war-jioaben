@@ -3,6 +3,34 @@
 // 条目键 = 协议号；名字是 feat 局部别名（同名异号是局部命名，非漂移）。src 为人工标注的出处说明，渐进补充。
 export default [
   {
+    cmd: 227,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_CHANGE_COMPONENT_LOADOUT',
+        feat: 'component-loadout',
+        file: 'core/component-loadout.js',
+      },
+    ],
+  },
+  {
+    cmd: 228,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_GET_COMPONENT_LOADOUT',
+        feat: 'component-loadout',
+        file: 'core/component-loadout.js',
+      },
+    ],
+  },
+  {
     cmd: 630,
     dir: 'C2S',
     note: '按 uid 查玩家基础信息（顶层 x/y 主城坐标/power/level/allianceName，视口无关 Home 可查）',
@@ -271,6 +299,20 @@ export default [
     ],
   },
   {
+    cmd: 1345,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_CHANGE_HERO_SKILLS_INDEX',
+        feat: 'hero-loadout',
+        file: 'core/hero-loadout.js',
+      },
+    ],
+  },
+  {
     cmd: 10007,
     dir: 'S2C',
     note: 'push 行军信息（state 1 行军/2 到达/12 交战；marchId 字符串，target.targetType=目标 pointType）',
@@ -427,6 +469,20 @@ export default [
         name: 'PUSH_SINGLE_MAIL',
         feat: 'sea-treasure',
         file: 'feats/activity/sea-treasure/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10906,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_HERO_INFO',
+        feat: 'hero-loadout',
+        file: 'core/hero-loadout.js',
       },
     ],
   },

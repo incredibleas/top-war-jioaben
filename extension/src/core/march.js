@@ -160,6 +160,20 @@ function decode(rawEntry) {
   var marchStartTime = firstTime(timeSrc.marchStartTime, rawEntry.marchStartTime);
   var marchArrive = firstTime(timeSrc.marchArrive, rawEntry.marchArrive);
   var returnArriveTime = firstTime(timeSrc.returnArriveTime, rawEntry.returnArriveTime);
+  var heroRaw =
+    (mi && (mi.heroList || mi.heroes || mi.heroIds)) ||
+    rawEntry.heroList ||
+    rawEntry.heroes ||
+    rawEntry.heroIds ||
+    [];
+  var heroIds = [];
+  if (Array.isArray(heroRaw)) {
+    for (var hi = 0; hi < heroRaw.length; hi++) {
+      var hv = heroRaw[hi];
+      var heroId = Number(hv && typeof hv === 'object' ? hv.heroId != null ? hv.heroId : hv.id : hv) | 0;
+      if (heroId && heroIds.indexOf(heroId) < 0) heroIds.push(heroId);
+    }
+  }
   return {
     id: id,
     type: type,
@@ -170,6 +184,7 @@ function decode(rawEntry) {
     marchStartTime: marchStartTime,
     marchArrive: marchArrive,
     returnArriveTime: returnArriveTime,
+    heroIds: heroIds,
     raw: rawEntry,
   };
 }
@@ -231,6 +246,17 @@ async function list(opt) {
   var fresh = await _fetch();
   _seed(fresh); // write-through：仅成功（fresh!==null）时替换快照，失败保留旧快照
   return fresh || [];
+}
+
+/**
+ * 取本人全部行军的确认式接口：成功空列表返回 []，读取失败返回 null。
+ * 供恢复/对账等 fail-closed 调用方使用；保留 list() 既有失败回 [] 行为。
+ * @returns {Promise<object[]|null>}
+ */
+async function confirmedList() {
+  var fresh = await _fetch();
+  _seed(fresh);
+  return fresh;
 }
 
 /**
@@ -396,6 +422,8 @@ async function speedUp(marchId, opt) {
 // ── 生命周期（全局单点常驻 10019 → 边沿检测 → 内部复播） ────────────────
 /** @type {Set<{cb:Function,to:number|null}>} onStateChange 订阅集 */
 var _stateSubs = new Set();
+/** @type {Set<Function>} 每条 10019 归一化消息订阅集（含首次出现、同态更新） */
+var _infoSubs = new Set();
 /** @type {Map<string,object>} id → 上次已知 March（边沿比对基线） */
 var _known = new Map();
 
@@ -404,6 +432,13 @@ function _onPush(ev) {
   var m = decode(ev && ev.data);
   if (!m || !m.id) return;
   _cacheApply(m);
+  for (var infoCb of [..._infoSubs]) {
+    try {
+      infoCb(m);
+    } catch (err) {
+      log.warn('march info listener threw', err);
+    }
+  }
   var prev = _known.get(m.id);
   _known.set(m.id, m);
   if (prev && prev.state !== m.state) {
@@ -443,6 +478,15 @@ function onStateChange(cb, opt) {
  */
 function onHomeReturn(cb) {
   return onStateChange(cb, { to: State.ARRIVED_HOME });
+}
+
+/** 订阅每条归一化 10019（用于新行军可靠关联，不要求已有状态基线）。 */
+function onInfo(cb) {
+  if (typeof cb !== 'function') return function () {};
+  _infoSubs.add(cb);
+  return function off() {
+    _infoSubs.delete(cb);
+  };
 }
 
 // ── 快照（list({cache:true}) 的后端；856 播种 + 10019 边沿实时维护 + TTL 兑底刷新） ──
@@ -545,6 +589,7 @@ export const march = {
   isOccupying,
   decode,
   list,
+  confirmedList,
   byId,
   freeSlots,
   canMarch,
@@ -554,4 +599,5 @@ export const march = {
   speedUp,
   onStateChange,
   onHomeReturn,
+  onInfo,
 };

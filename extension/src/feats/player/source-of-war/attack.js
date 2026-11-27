@@ -24,9 +24,11 @@ import { l10n, gameConf } from '../../../core/game-api.js';
 import { isCombat } from '../../../core/mode.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
+import { parseData } from '../../../core/util.js';
 import { todayStr, safeStringify } from './util.js';
 
 import { CMD_GET_BOSS_INFO_V2, CMD_MARCH_WORLD_POINT } from './constants.js';
+import { executePreparedAttack } from './loadout.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag 与领奖链一致，便于聚合阅读） */
 const log = createLog('SOURCE-OF-WAR');
@@ -93,6 +95,28 @@ const ENERGY_SHORT_KEYS = ['100182', 'army_123560', 'world_130507', 'battle_1215
 /** @type {string} storage.data 分片名：当日攻打计数持久态 */
 const DAILY_STATE_NAME = 'sourceOfWar.daily';
 
+function heroIds(list) {
+  return (list || []).map(function (x) {
+    return Number(x && typeof x === 'object' ? x.heroId != null ? x.heroId : x.id : x) | 0;
+  }).filter(Boolean);
+}
+
+export function marchIdFromRet(ret) {
+  const data = parseData(ret && ret.data);
+  if (!data || typeof data !== 'object') return null;
+  const value = data.marchId != null ? data.marchId : data.marchInfo && data.marchInfo.marchId;
+  return value == null || value === '' ? null : String(value);
+}
+
+export function matchesDispatchedMarch(m, target, wantedHeroes) {
+  if (!m || !m.id || (m.type | 0) !== MARCH_TYPE || !m.target) return false;
+  if (Number(m.target.x) !== Number(target.x) || Number(m.target.y) !== Number(target.y)) return false;
+  const actual = heroIds(m.heroIds);
+  const wanted = heroIds(wantedHeroes);
+  if (!actual.length) return true;
+  return actual.length === wanted.length && wanted.every(function (id) { return actual.indexOf(id) >= 0; });
+}
+
 /**
  * 攻打动作引擎：由 index.js 装配层实例化并注入 env。
  * env = { getNet, getData, getPresets, alive }（均为惰性读取，install 前返回 null 亦安全——面板读展示会显占位符）。
@@ -138,6 +162,12 @@ export class AttackFlow {
   }
   /** @returns {boolean} 功能是否仍在运行 */ alive() {
     return this.env.alive();
+  }
+  /** @returns {number|null} 强化部件目标套装 */ get componentIndex() {
+    return this.env.getComponentIndex();
+  }
+  /** @returns {object} 配装租约协调器 */ get loadout() {
+    return this.env.loadout;
   }
 
   // ── 当日定额 ──────────────────────────────────────────────────────
@@ -360,9 +390,12 @@ export class AttackFlow {
    * 只在场窗口（liveUntil 未到）且额度未满、无扫描在飞时才补扫；补扫仍走 scanOnce 全套闸门。
    * @param {object} m 归一化 March
    */
-  onHomeArrived(m) {
+  async onHomeArrived(m) {
+    if ((m && m.type | 0) !== MARCH_TYPE || !m.id) return; // 只认本玩法 BOSS 行军（298）回城
+    // 清理租约是常驻职责，不受 feature pause 影响；必须完成后才允许唤醒下一轮扫描。
+    const released = await this.loadout.onHomeReturn(String(m.id));
+    if (!released.confirmed) log.warn('loadout restore pending. marchId=%s', m.id);
     if (!this.alive() || this.scanning) return;
-    if ((m && m.type | 0) !== MARCH_TYPE) return; // 只认本玩法 BOSS 行军（298）回城
     var now = +(this.dc && this.dc.ServerTime) || 0;
     if (!(now > 0 && this.liveUntil > now)) return; // 不在场窗口，不因无关行军空转
     if (this.quotaLeft() <= 0) return;
@@ -544,26 +577,91 @@ export class AttackFlow {
       return;
     }
 
-    var ret = await march.attack({
-      marchType: MARCH_TYPE,
-      target: { x: boss.x, y: boss.y },
-      data: plan,
-    });
-    if (!this.alive()) return;
+    // 902 前权威快照用于最后一级“唯一 856 差集”绑定；读取失败时禁止切装/出征，避免无基线误绑旧行军。
+    var before = await march.confirmedList();
+    if (before === null) {
+      log.warn('march list unavailable before dispatch, fail closed.');
+      return;
+    }
+    const beforeIds = before.map(function (m) { return String(m.id); });
+    const self = this;
+    const outcome = await executePreparedAttack(
+      {
+        coordinator: this.loadout,
+        send: async function () {
+          const pushed = [];
+          const offInfo = march.onInfo(function (m) {
+            if (beforeIds.indexOf(String(m.id)) < 0 && matchesDispatchedMarch(m, boss, plan.heroList)) pushed.push(m);
+          });
+          try {
+            const ret = await march.attack({
+              marchType: MARCH_TYPE,
+              target: { x: boss.x, y: boss.y },
+              data: plan,
+            });
+            return { ret: ret, pushed: pushed };
+          } finally {
+            offInfo();
+          }
+        },
+        resolveMarchId: async function (ret, sent) {
+          var id = marchIdFromRet(ret);
+          if (!id) {
+            const pushIds = sent.pushed.map(function (m) { return String(m.id); }).filter(function (value, i, all) { return all.indexOf(value) === i; });
+            if (pushIds.length === 1) id = pushIds[0];
+          }
+          if (!id) {
+            const after = await march.confirmedList();
+            if (after !== null) {
+              const diff = after.filter(function (m) {
+                return beforeIds.indexOf(String(m.id)) < 0 && matchesDispatchedMarch(m, boss, plan.heroList);
+              });
+              if (diff.length === 1) id = String(diff[0].id);
+            }
+          }
+          return id;
+        },
+        onCommitted: function () { self.bumpDailyCount(); },
+      },
+      {
+        heroList: plan.heroList,
+        componentIndex: this.componentIndex,
+        target: { x: boss.x, y: boss.y },
+        marchType: MARCH_TYPE,
+        beforeIds: beforeIds,
+      },
+    );
 
-    if (ret.ok) {
-      this.bumpDailyCount();
+    if (outcome.status === 'prepare-failed') {
+      log.warn('loadout prepare failed. status=%s', outcome.prepared.status);
+      return;
+    }
+    if (outcome.status === 'send-error') {
+      if (!outcome.rollback.confirmed) log.warn('loadout rollback pending after 902 error.');
+      log.warn('attack threw after prepare.', outcome.error);
+      return;
+    }
+    if (outcome.status === 'commit-failed') {
+      log.warn('loadout commit failed after accepted 902. status=%s', outcome.committed.status);
+      return;
+    }
+    if (outcome.status === 'accepted') {
+      if (!outcome.committed.confirmed) log.warn('march binding ambiguous; lease retained for reconcile.');
       log.info(
-        'attack ok. bossId=%d;type=%d;preset=%d;left=%d;x=%d;y=%d',
+        'attack ok. bossId=%d;type=%d;preset=%d;left=%d;x=%d;y=%d;marchId=%s',
         boss.bossId,
         boss.type,
         preset,
         this.quotaLeft(),
         boss.x,
         boss.y,
+        outcome.marchId || 'pending',
       );
-    } else if (this.isEnergyShort(ret)) {
-      // 服务器判定的体力不足（本地 getEnergy 值可能滞后）：放弃本轮，不扣当日额度，等体力回满后下个 tick 再试
+      return;
+    }
+    const ret = outcome.ret || {};
+    if (!outcome.rollback.confirmed) log.warn('loadout rollback pending after rejected 902.');
+    if (this.isEnergyShort(ret)) {
       log.info(
         'energy insufficient (server), abandon this round. bossId=%d;code=%d;data=%s',
         boss.bossId,
