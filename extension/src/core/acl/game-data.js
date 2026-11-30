@@ -1031,6 +1031,45 @@ export const gameData = {
     return Number.isFinite(n) ? n : null;
   },
   /**
+   * 特惠礼包（gift points，商城 102096 页签）两个 UserData 字段的只读快照。
+   * 来源：登录全量下发 + push 10053 PUSH_USER_DATA_COMMON 回写（领取后推 "1"，服务器每日 0 点推
+   *   limitedTimeOfferScoreFreeReward:"0" 重置可领，20261117 00:00:02 实证）。
+   * 口径：服务器侧 0=可领 / 1=已领，客户端 UserData 存的是翻转后的值 `o<=0?1:0`
+   *   （游戏 LimitedTimeOfferScoreCellComponent._freeRewardValid 同判据）→ freeRewardReady = 本地字段 > 0。
+   *   score 为档位进度值（跨周不清零，实证），只增不减，服务器权威。
+   * 拿不到 UserData 返回全 null（fail-closed：调用方据此不判可领、不误发 742/743）。
+   * @returns {{score:number|null, freeRewardReady:boolean|null, freeRewardRaw:number|null}}
+   */
+  limitedTimeOffer() {
+    var u = userData();
+    if (!u) return { score: null, freeRewardReady: null, freeRewardRaw: null };
+    var score = null;
+    var raw = null;
+    try {
+      var s = u.limitedTimeOfferScore;
+      if (s != null && s !== '') {
+        var sn = Number(s);
+        if (Number.isFinite(sn)) score = sn;
+      }
+    } catch (e) {
+      score = null;
+    }
+    try {
+      var f = u.limitedTimeOfferScoreFreeReward;
+      if (f != null && f !== '') {
+        var fn = Number(f);
+        if (Number.isFinite(fn)) raw = fn;
+      }
+    } catch (e) {
+      raw = null;
+    }
+    return {
+      score: score,
+      freeRewardReady: raw == null ? null : raw > 0,
+      freeRewardRaw: raw,
+    };
+  },
+  /**
    * 联盟机甲本地态快照（Alliance.AllianceBossData 的 getter，游戏由 push 10435 / 1160 / 1161 应答刷新）。
    * 口径提醒：todayTime / todayFree 两字段由 updateData 的 `null != e.todayTime` 守卫单独维护，
    * 而 push 10435 的载荷里没有它们（只有 allianceBoss 一块）→ 未开面板时恒为构造默认 0，不可据此判免费。
@@ -1659,6 +1698,108 @@ export const gameData = {
     var u = userData();
     if (!u) return { used: 0, max: 0 };
     return { used: Number(u.myMarchNum) || 0, max: Number(u.myMarchNumMAX) || 0 };
+  },
+  /**
+   * 某个世界点上的驻军队伍数（只读，WorldSiteDetailPanel 同口径）。
+   * 数据源 UserData.getMarchDataById(pointId) = `_WorldMarch[pointId]`，由 push WorldPointMarch /
+   *   WorldCityPointMarch 灌入（parseMarchList(defenseMarchList)）；服务端没下发过该点时回 null。
+   * 三态：number=队伍数（含 0）/ null=该点数据未下发或符号缺失（**调用方不得当 0 计**，否则会把
+   *   「未知」当成「空」而多发一波、或当成「已满」而永久不发）。
+   * @param {number|string} pointId 世界点 pointId（遗迹 SiteData.PointId 同源）
+   * @returns {number|null}
+   */
+  pointMarchCount(pointId) {
+    if (pointId == null || pointId === '') return null;
+    var u = userData();
+    if (!u || typeof u.getMarchDataById !== 'function') return null;
+    var arr;
+    try {
+      arr = u.getMarchDataById(pointId);
+    } catch (e) {
+      return null;
+    }
+    // 游戏 parseMarchList 在 defenseMarchList 为空时返回 null（不是 []）——同样归入「未知」。
+    return Array.isArray(arr) ? arr.length : null;
+  },
+  /**
+   * 遗迹队伍数上限（cohort_num）：逐字复刻 WorldSiteDetailPanel.getMarchLimit 的口径——
+   *   仅当 ConquerorTools.isMapBuildingOpen(1, siteId) 为真（新规则征服者建筑开放）时才查
+   *   `conqueror_battle_building` / `eni_conqueror_battle_building`（getForceFightBTableName 按服务器
+   *   类型二选一）里 `type===1 && relevancy_id===siteId` 行的 cohort_num。
+   * 口径差异提醒：这是**队伍数**上限（vs 城市/塔/固定建筑的士兵数 force_capacity）；老版遗迹
+   *   （relicRuleVersion!==1，isMapBuildingOpen=false）没有队伍数上限，回 null。
+   * @param {number|string} siteId 遗迹配置 id（SiteData.Id，**不是** PointId）
+   * @returns {number|null} 上限；null=无上限/不可判定（调用方按不设闸处理）
+   */
+  siteMarchLimit(siteId) {
+    var id = Number(siteId) || 0;
+    if (!id) return null;
+    var ct = probe('ConquerorTools', () => {
+      var m = game.get('ConquerorTools');
+      return (m && (m.default || m.ConquerorTools)) || null;
+    });
+    if (!ct || typeof ct.isMapBuildingOpen !== 'function') return null;
+    var open;
+    try {
+      open = !!ct.isMapBuildingOpen(1, id);
+    } catch (e) {
+      return null;
+    }
+    if (!open) return null;
+    var tableName = '';
+    try {
+      tableName = String(ct.getForceFightBTableName() || '');
+    } catch (e) {
+      return null;
+    }
+    if (!tableName) return null;
+    var rows = l10n.tableRows(tableName);
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!r) continue;
+      // 游戏侧是严格 ===（type 数值、relevancy_id 数值）；这里 Number 归一化，防某一版把 relevancy_id 下发成串
+      if (Number(r.type) !== 1 || Number(r.relevancy_id) !== id) continue;
+      var n = Number(r.cohort_num);
+      return isFinite(n) && n > 0 ? n : null; // 行在但上限非正 = 该建筑无队伍数上限
+    }
+    return null;
+  },
+  /**
+   * 是否拥有某个建筑（只读，UserData.getBuildingByBuildingId；游戏 NWorldCityPopup.onBtn_Assistance
+   *   用 `Obj.isEmpty(getBuildingByBuildingId(2501))` 拦「没建援军营地不许增援」）。
+   * 三态：true/false 明确，null=符号缺失（调用方按放行处理，不因读不到把增援按死）。
+   * @param {number|string} buildingId 建筑 id（2501=援军/集结类建筑）
+   * @returns {boolean|null}
+   */
+  hasBuilding(buildingId) {
+    var u = userData();
+    if (!u || typeof u.getBuildingByBuildingId !== 'function') return null;
+    try {
+      return !!u.getBuildingByBuildingId(buildingId);
+    } catch (e) {
+      return null;
+    }
+  },
+  /**
+   * 联盟保卫战（activitytype=26 的 alMonsterSiege 玩法）是否开放：逐字复刻 WorldSiteDetailPanel
+   *   ViewType=3 的自拦——`getActivityByActivitytype(26)` 存在、`alMonsterSiege` 在、且
+   *   `nextTime !== 2147483647`（INT32_MAX = 未排期哨兵）。
+   * 三态：true/false 明确，null=控制器/方法缺失（调用方按放行处理）。
+   * @returns {boolean|null}
+   */
+  alMonsterSiegeOpen() {
+    var ctrl = probe('ActivityController.Instance', () => {
+      var m = game.get('ActivityController');
+      return (m && m.ActivityController && m.ActivityController.Instance) || null;
+    });
+    if (!ctrl || typeof ctrl.getActivityByActivitytype !== 'function') return null;
+    try {
+      var d = ctrl.getActivityByActivitytype(26);
+      if (!d || !d.alMonsterSiege) return false;
+      return Number(d.alMonsterSiege.nextTime) !== 2147483647;
+    } catch (e) {
+      return null;
+    }
   },
 
   // ── CQ26 印石清剿 ──────────────────────────────────────────────────────

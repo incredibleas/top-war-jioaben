@@ -69,6 +69,7 @@ export const MENU = [
           { id: 'secretWeaponDrop', kind: 'feature', label: '秘密武器空投', inlineStatus: true },
           { id: 'oneClickClaim', kind: 'feature', label: '一键领取', inlineStatus: true },
           { id: 'dailyDeal', kind: 'feature', label: '每日特惠', inlineStatus: true },
+          { id: 'limitedTimeOffer', kind: 'feature', label: '特惠礼包', inlineStatus: true },
           { id: 'shoppingCart', kind: 'feature', label: '购物车每日一键兑换', inlineStatus: true },
           { id: 'vipDailyGift', kind: 'feature', label: '军级宝箱', inlineStatus: true },
           {
@@ -144,7 +145,9 @@ export const MENU = [
             label: '超值活动一键领取',
             inlineStatus: true,
           },
+          { id: 'redBag', kind: 'feature', label: '红包自动领取', inlineStatus: true },
           { id: 'aureoleSlot', kind: 'feature', label: '摇摇机', inlineStatus: true },
+          { id: 'cityAward', kind: 'feature', label: '城市庆典宝箱', inlineStatus: true },
         ],
       },
       { id: 'titanBlessing', kind: 'feature', label: '泰坦祝福', showFields: true },
@@ -206,7 +209,8 @@ export const MENU = [
       { id: 'globalMap', kind: 'feature', label: '全局地图', showFields: true },
       { id: 'quickJump', kind: 'feature', label: '镜头跳转', showFields: true },
       { id: 'reconnect', kind: 'feature', label: '自动重连', showFields: true },
-      { id: 'dailyRefresh', kind: 'feature', label: '每日零点刷新' },
+      // 定时刷新：单 feat 两档勾选（每日零点 / 每周一），共用一条 cycle，周一同刻只刷新一次
+      { id: 'scheduledRefresh', kind: 'feature', label: '定时刷新', showFields: true },
       { id: 'keepAlive', kind: 'feature', label: '后台保活', showFields: true },
       { id: 'netLog', kind: 'feature', label: '网络日志' },
       { id: 'eventLog', kind: 'feature', label: '事件日志' },

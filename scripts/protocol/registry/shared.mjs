@@ -93,18 +93,8 @@ export default [
     usages: [
       {
         name: 'CMD_GET_ACTIVITY_DATA',
-        feat: 'alliance-defender',
-        file: 'feats/alliance/alliance-defender/constants.js',
-      },
-      {
-        name: 'CMD_GET_ACTIVITY_DATA',
-        feat: 'super-value-gift',
-        file: 'feats/activity/super-value-gift/constants.js',
-      },
-      {
-        name: 'CMD_GET_ACTIVITY_DATA',
-        feat: 'titan-blessing',
-        file: 'feats/activity/titan-blessing/constants.js',
+        feat: 'activity-hub',
+        file: 'core/activity-hub.js',
       },
     ],
   },
@@ -280,35 +270,35 @@ export default [
     ],
   },
   {
-    cmd: 1026,
-    dir: 'C2S',
-    note: '每日计数（resp d：thorSearchNum=惧星今日搜索，tmwbhrrn=宝藏守卫今日攻击）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_GET_JION_ALL_RCTIME',
-        feat: 'fear-star-rally',
-        file: 'feats/player/fear-star-rally/constants.js',
-      },
-      {
-        name: 'CMD_GET_JION_ALL_RCTIME',
-        feat: 'treasure-guild',
-        file: 'feats/alliance/treasure-guild/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 1345,
+    cmd: 1205,
     dir: null,
     note: '',
     src: '',
     fields: '',
     usages: [
       {
-        name: 'CMD_CHANGE_HERO_SKILLS_INDEX',
-        feat: 'hero-loadout',
-        file: 'core/hero-loadout.js',
+        name: 'CMD_ALLIANCE_DEFEND',
+        feat: 'march',
+        file: 'core/march.js',
+      },
+      {
+        name: 'CMD_ALLIANCE_DEFEND',
+        feat: 'quick-attack',
+        file: 'feats/battle/quick-attack/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 3103,
+    dir: 'C2S',
+    note: '重查单个活动（ACTIVITY_GET_SINGLE_INFO，V1 send，{id}）',
+    src: '公开 H5 客户端 subpack2.5c3c4.js RealActivityController.reqUpdateActivityDataById',
+    fields: 'req {id} → resp 单个活动对象',
+    usages: [
+      {
+        name: 'CMD_GET_ACTIVITY_SINGLE_INFO',
+        feat: 'activity-hub',
+        file: 'core/activity-hub.js',
       },
     ],
   },
@@ -438,6 +428,11 @@ export default [
       },
       {
         name: 'PUSH_USER_DATA_COMMON',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
+      },
+      {
+        name: 'PUSH_USER_DATA_COMMON',
         feat: 'mask-dance',
         file: 'feats/activity/mask-dance/constants.js',
       },
@@ -473,16 +468,30 @@ export default [
     ],
   },
   {
-    cmd: 10906,
+    cmd: 10904,
     dir: 'S2C',
-    note: '',
+    note: 'push 整条活动（PUSH_ONE_ACTIVITY，载荷含 type/extra/id）',
     src: '',
     fields: '',
     usages: [
       {
-        name: 'PUSH_HERO_INFO',
-        feat: 'hero-loadout',
-        file: 'core/hero-loadout.js',
+        name: 'CMD_PUSH_ONE_ACTIVITY',
+        feat: 'activity-hub',
+        file: 'core/activity-hub.js',
+      },
+    ],
+  },
+  {
+    cmd: 10912,
+    dir: 'S2C',
+    note: 'push 活动 extra 更新（{aid,extra}；新矿脉诞生时推它）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_PUSH_ONE_ACTIVITY_EXTRA',
+        feat: 'activity-hub',
+        file: 'core/activity-hub.js',
       },
     ],
   },

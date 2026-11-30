@@ -117,20 +117,6 @@ export default [
     ],
   },
   {
-    cmd: 3103,
-    dir: 'C2S',
-    note: '重查单个活动（ACTIVITY_GET_SINGLE_INFO，V1 send，{id}）',
-    src: '公开 H5 客户端 subpack2.5c3c4.js RealActivityController.reqUpdateActivityDataById',
-    fields: 'req {id} → resp 单个活动对象',
-    usages: [
-      {
-        name: 'CMD_GET_ACTIVITY_SINGLE_INFO',
-        feat: 'super-value-gift',
-        file: 'feats/activity/super-value-gift/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 3135,
     dir: 'C2S',
     note: '应急背包全部待领奖励（MAKESHIFTBAG_RECEIVE，V1 send，rewardAid:-1）',
@@ -669,6 +655,35 @@ export default [
     ],
   },
   {
+    cmd: 9657,
+    dir: 'C2S',
+    note: '城市庆典宝箱领取（sendPBV2，{activityId, targetUidStr}；钢铁对决/军事演习/势力检阅共用）',
+    src: 'dashcam-rec-20261127T235644（真人点击城市气泡）',
+    fields: 'req {activityId, targetUidStr} → resp {reward:{...}}',
+    usages: [
+      {
+        name: 'CMD_CITY_GET_REWARD',
+        feat: 'city-award',
+        file: 'feats/activity/city-award/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 9895,
+    dir: 'C2S',
+    note: '26FEB 用户红包查询/领取（REQ_26FEB_RECEIVE_PERSONAL_RED_BAG，sendPBV2，{uuidStr,type}；type=1 查询不耗额度，type=2 领取）',
+    src: '游戏源码 RedBagUser2026Pop.reqInfo / 竞品B server-js.js L26905 RedPacket2026 / dashcam 会话 14179309129759 QUERY 4 发',
+    fields:
+      'req {uuidStr:string,type:1|2} → resp {state,itemId,records[{uid,playerInfo,itemNum,createMs,headFrameId}],sendPlayerInfo,sendHeadFrameId,endMs(Int64 毫秒),reward?}（type=2 成功带 reward）',
+    usages: [
+      {
+        name: 'CMD_PERSONAL_RED_BAG',
+        feat: 'red-bag',
+        file: 'feats/activity/red-bag/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 10029,
     dir: 'S2C',
     note: 'push 发射井个人积分/已领档位刷新',
@@ -679,59 +694,6 @@ export default [
         name: 'PUSH_GUN_FIGHT_REWARD_INFO',
         feat: 'launch-silo',
         file: 'feats/activity/launch-silo/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 10904,
-    dir: 'S2C',
-    note: 'push 整条活动（PUSH_ONE_ACTIVITY，载荷含 type/extra/id）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY',
-        feat: 'super-value-gift',
-        file: 'feats/activity/super-value-gift/constants.js',
-      },
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY',
-        feat: 'titan-blessing',
-        file: 'feats/activity/titan-blessing/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 10912,
-    dir: 'S2C',
-    note: 'push 活动 extra 更新（{aid,extra}；新矿脉诞生时推它）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY_EXTRA',
-        feat: 'aureole-slot',
-        file: 'feats/activity/aureole-slot/constants.js',
-      },
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY_EXTRA',
-        feat: 'domain-treasure',
-        file: 'feats/activity/domain-treasure/constants.js',
-      },
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY_EXTRA',
-        feat: 'mecha-treasure',
-        file: 'feats/activity/mecha-treasure/constants.js',
-      },
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY_EXTRA',
-        feat: 'sea-treasure',
-        file: 'feats/activity/sea-treasure/constants.js',
-      },
-      {
-        name: 'CMD_PUSH_ONE_ACTIVITY_EXTRA',
-        feat: 'super-value-gift',
-        file: 'feats/activity/super-value-gift/constants.js',
       },
     ],
   },
