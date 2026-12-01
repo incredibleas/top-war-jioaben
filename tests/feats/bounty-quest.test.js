@@ -1,5 +1,5 @@
 // 悬赏任务/进度宝箱自动领取回归测试。
-// 协议形态来自公开游戏客户端源码；不连接服务器，重点锁定直发防重领、跨日与 pause/resume。
+// 协议形态来自公开游戏客户端源码；不连接服务器，重点锁定原生回调透传、防重领、跨日与 pause/resume。
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -53,10 +53,47 @@ let oneClick;
 let uid;
 let sent;
 let respond;
+let nativeCalls;
+let nativeOpts;
+let nativePrepareFails;
+let nativeFailBoxId;
+let nativeRefreshes;
+let nativeDismissCalls;
+let nativeDismissResult;
+let timers;
+let timerNow;
+let nextTimerId;
 let alive;
 let roundController;
-let timers;
-let dismissals;
+const nativeTarget = { name: 'QuestController' };
+const nativeCallback = function () {};
+
+function nativeRequest(cmd, data, protocol) {
+  return { cmd, data, protocol, target: nativeTarget, callback: nativeCallback };
+}
+
+const fakeNative = {
+  prepareTasks() {
+    nativeCalls.push(['tasks']);
+    return nativePrepareFails ? null : nativeRequest(315, {}, 'send');
+  },
+  prepareBox(boxId, all) {
+    nativeCalls.push(['box', boxId, all]);
+    return nativePrepareFails || boxId === nativeFailBoxId
+      ? null
+      : all
+        ? nativeRequest(316, {}, 'sendPBV2')
+        : nativeRequest(304, { boxId }, 'send');
+  },
+  refresh() {
+    nativeRefreshes++;
+    return true;
+  },
+  dismissReward() {
+    nativeDismissCalls++;
+    return nativeDismissResult;
+  },
+};
 
 function nextReset(from) {
   const t = from == null ? now : Number(from) || 0;
@@ -77,22 +114,8 @@ const fakeNet = {
   install: () => true,
   sendGuarded: async (cmd, data, opts) => {
     sent.push({ cmd, data, protocol: opts && opts.protocol });
+    nativeOpts.push(opts);
     return respond(cmd, data);
-  },
-};
-const fakeNative = {
-  prepareTasks: () => ({ cmd: 315, data: {}, target: null, callback: null, protocol: 'send' }),
-  prepareBox: (boxId, all) => ({
-    cmd: all ? 316 : 304,
-    data: all ? {} : { boxId },
-    target: null,
-    callback: null,
-    protocol: all ? 'sendPBV2' : 'send',
-  }),
-  refresh: () => true,
-  dismissReward: () => {
-    dismissals++;
-    return true;
   },
 };
 const fakeCtx = {
@@ -100,17 +123,33 @@ const fakeCtx = {
   get signal() {
     return roundController ? roundController.signal : null;
   },
-  setTimeout(fn, ms) {
-    timers.push({ fn, ms });
-    return timers.length;
-  },
-  clearTimeout(id) {
-    if (id > 0 && id <= timers.length) timers[id - 1] = null;
-  },
   net: fakeNet,
   bountyNative: fakeNative,
+  setTimeout(fn, ms) {
+    if (!alive) return -1;
+    const id = nextTimerId++;
+    timers.set(id, { fn, due: timerNow + ms });
+    return id;
+  },
+  clearTimeout(id) {
+    timers.delete(id);
+  },
 };
 bounty.installForTest(fakeCtx);
+
+function advanceTimers(ms) {
+  timerNow += ms;
+  for (;;) {
+    const due = [...timers.entries()]
+      .filter(([, timer]) => timer.due <= timerNow)
+      .sort((a, b) => a[1].due - b[1].due || a[0] - b[0]);
+    if (!due.length) return;
+    for (const [id, timer] of due) {
+      timers.delete(id);
+      timer.fn();
+    }
+  }
+}
 
 function task(id, progress = 1, state = 1) {
   return { id: String(id), progress, state };
@@ -141,10 +180,18 @@ beforeEach(() => {
   oneClick = false;
   uid = 'uid-a';
   sent = [];
+  nativeCalls = [];
+  nativeOpts = [];
+  nativePrepareFails = false;
+  nativeFailBoxId = null;
+  nativeRefreshes = 0;
+  nativeDismissCalls = 0;
+  nativeDismissResult = { ok: true, name: 'rewardOutPanel' };
+  timers = new Map();
+  timerNow = 0;
+  nextTimerId = 1;
   alive = true;
   roundController = new AbortController();
-  timers = [];
-  dismissals = 0;
   respond = (cmd, data) => {
     if (cmd === 315) return taskAck(quests.filter((q) => q.state === 1).map((q) => q.id));
     if (cmd === 316)
@@ -161,6 +208,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  bounty.pauseForTest();
   Object.assign(gameData, {
     serverTime: orig.serverTime,
     nextDailyResetTs: orig.nextDailyResetTs,
@@ -170,17 +218,6 @@ afterEach(() => {
     myUidStr: orig.myUidStr,
     functionOn: orig.functionOn,
   });
-});
-
-test('自动领取成功后的奖励面板展示 1.2 秒再关闭，连续领取去抖', async () => {
-  boxes = [1, 1, 0, 0];
-  assert.equal(await bounty.cycleRun(), 1000);
-  assert.equal(timers.length, 2, '两次 304 各登记一次关闭');
-  assert.equal(timers[0], null, '前一张奖励的关闭计时应被后一张取消');
-  assert.equal(timers[1].ms, 1200);
-  assert.equal(dismissals, 0, '展示期间不得提前关闭');
-  timers[1].fn();
-  assert.equal(dismissals, 1);
 });
 
 test('面板集成：悬赏任务自动领取已注册并挂入玩家基础设置', () => {
@@ -223,24 +260,151 @@ test('没有可领任务或宝箱时不发包', async () => {
   assert.equal(sent.length, 0);
 });
 
-test('原生请求捕获失败时拒绝回退直发，避免服务器已领但界面陈旧', async () => {
-  quests = [task(101)];
-  const original = fakeNative.prepareTasks;
-  fakeNative.prepareTasks = () => null;
-  try {
-    assert.equal(await bounty.cycleRun(), 20 * 1000);
-    assert.equal(sent.length, 0);
-  } finally {
-    fakeNative.prepareTasks = original;
-  }
-});
-
 test('已完成任务走 315/{}，成功后同一状态不重复领取', async () => {
   quests = [task(101), task(102, 0, 0)];
   assert.equal(await bounty.cycleRun(), 1000);
   assert.deepEqual(sent, [{ cmd: 315, data: {}, protocol: 'send' }]);
   await bounty.cycleRun();
   assert.equal(sent.length, 1);
+});
+
+test('315 使用原生请求描述符，并把 target/callback 透传网络底座', async () => {
+  quests = [task(101)];
+  await bounty.cycleRun();
+  assert.deepEqual(nativeCalls, [['tasks']]);
+  assert.equal(nativeOpts.length, 1);
+  assert.equal(nativeOpts[0].nativeTarget, nativeTarget);
+  assert.equal(nativeOpts[0].nativeCallback, nativeCallback);
+});
+
+test('315 原生请求捕获失败时不发包，下一轮仍可重试', async () => {
+  quests = [task(101)];
+  nativePrepareFails = true;
+  assert.equal(await bounty.cycleRun(), 20 * 1000);
+  assert.equal(sent.length, 0);
+  assert.equal(nativeCalls.length, 1);
+  nativePrepareFails = false;
+  assert.equal(await bounty.cycleRun(), 1000);
+  assert.equal(sent.length, 1);
+});
+
+test('315 原生捕获连续失败 3 轮后转长退避，避免确定性失败热循环', async () => {
+  quests = [task(101)];
+  nativePrepareFails = true;
+  assert.equal(await bounty.cycleRun(), 20 * 1000);
+  assert.equal(await bounty.cycleRun(), 20 * 1000);
+  assert.equal(await bounty.cycleRun(), 10 * 60 * 1000);
+  assert.equal(await bounty.cycleRun(), 10 * 60 * 1000);
+  assert.equal(sent.length, 0);
+});
+
+test('315 原生捕获恢复后连续失败计数清零', async () => {
+  quests = [task(101)];
+  nativePrepareFails = true;
+  await bounty.cycleRun();
+  await bounty.cycleRun();
+  assert.equal(await bounty.cycleRun(), 10 * 60 * 1000);
+  nativePrepareFails = false;
+  quests = [task(102)];
+  assert.equal(await bounty.cycleRun(), 1000);
+  quests = [task(103)];
+  nativePrepareFails = true;
+  assert.equal(await bounty.cycleRun(), 20 * 1000, '恢复成功后重新从短重试开始');
+});
+
+test('304 单箱捕获失败只跳过该箱，不阻断其余宝箱', async () => {
+  boxes = [1, 1, 0, 0];
+  nativeFailBoxId = 1;
+  assert.equal(await bounty.cycleRun(), 1000);
+  assert.deepEqual(
+    sent.map((item) => item.data.boxId),
+    [2],
+  );
+});
+
+test('304 箱子捕获连续失败 3 轮后转长退避', async () => {
+  boxes = [1, 0, 0, 0];
+  nativeFailBoxId = 1;
+  assert.equal(await bounty.cycleRun(), 20 * 1000);
+  assert.equal(await bounty.cycleRun(), 20 * 1000);
+  assert.equal(await bounty.cycleRun(), 10 * 60 * 1000);
+  assert.equal(sent.length, 0);
+});
+
+test('315 成功后奖励展示 1.2 秒再关闭，期间不提前收窗', async () => {
+  quests = [task(101)];
+  await bounty.cycleRun();
+  assert.equal(timers.size, 1);
+  assert.equal([...timers.values()][0].due, 1200);
+  advanceTimers(1199);
+  assert.equal(nativeDismissCalls, 0);
+  advanceTimers(1);
+  assert.equal(nativeDismissCalls, 1);
+  assert.equal(timers.size, 0);
+});
+
+test('315 与 316 连续领取只保留最后一次关闭计划', async () => {
+  quests = [task(101)];
+  oneClick = true;
+  respond = (cmd) =>
+    cmd === 315
+      ? taskAck(['101'], { box1: 1, box2: 1, box3: 1, box4: 1 })
+      : {
+          ok: true,
+          code: 0,
+          data: {
+            rewardInfos: [1, 2, 3, 4].map((boxId) => ({ boxId, boxStatus: 2 })),
+          },
+        };
+  await bounty.cycleRun();
+  assert.equal(timers.size, 1, '连续成功必须 debounce 成一个关闭计划');
+  advanceTimers(1200);
+  assert.equal(nativeDismissCalls, 1);
+});
+
+test('连续 304 成功后只关闭最后一张奖励弹窗', async () => {
+  boxes = [1, 1, 0, 0];
+  await bounty.cycleRun();
+  assert.equal(sent.length, 2);
+  assert.equal(timers.size, 1);
+  advanceTimers(1200);
+  assert.equal(nativeDismissCalls, 1);
+});
+
+test('领取被服务器拒绝时不安排关闭奖励弹窗', async () => {
+  quests = [task(101)];
+  respond = () => ({ ok: false, code: 2001, reason: 'not ready' });
+  await bounty.cycleRun();
+  assert.equal(timers.size, 0);
+  advanceTimers(1200);
+  assert.equal(nativeDismissCalls, 0);
+});
+
+test('奖励面板已被手动关闭时静默跳过，不重复关闭', async () => {
+  quests = [task(101)];
+  nativeDismissResult = { ok: false, err: 'not_open', name: 'rewardOutPanel' };
+  await bounty.cycleRun();
+  advanceTimers(1200);
+  assert.equal(nativeDismissCalls, 1);
+  assert.equal(timers.size, 0);
+});
+
+test('pause 清理关闭计划，旧回调不会误关恢复后的新奖励弹窗', async () => {
+  quests = [task(101)];
+  await bounty.cycleRun();
+  const stale = [...timers.values()][0].fn;
+  assert.equal(timers.size, 1);
+  bounty.pauseForTest();
+  assert.equal(timers.size, 0);
+
+  bounty.resetForTest();
+  quests = [task(102)];
+  await bounty.cycleRun();
+  assert.equal(timers.size, 1);
+  stale();
+  assert.equal(nativeDismissCalls, 0, '旧代次回调必须失效');
+  advanceTimers(1200);
+  assert.equal(nativeDismissCalls, 1);
 });
 
 test('315 应答暴露新可领宝箱时，同一轮继续按 316 一键领取', async () => {
@@ -264,6 +428,10 @@ test('315 应答暴露新可领宝箱时，同一轮继续按 316 一键领取',
   );
   await bounty.cycleRun();
   assert.equal(sent.length, 2);
+  assert.equal(nativeRefreshes, 1, '316 成功后必须补发任务面板 MVC 刷新');
+  assert.deepEqual(nativeCalls, [['tasks'], ['box', 1, true]]);
+  assert.equal(nativeOpts[1].nativeTarget, nativeTarget);
+  assert.equal(nativeOpts[1].nativeCallback, nativeCallback);
 });
 
 test('dailytask_one_click 未开启时逐箱走 304/{boxId}，成功后不重复', async () => {

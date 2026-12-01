@@ -142,12 +142,14 @@ afterEach(() => {
 
 test('315：准备阶段零发包，重放原生回调后任务/完成数/宝箱与 MVC 同步', async () => {
   const originalSend = transport.send;
+  const originalSendPBV2 = transport.sendPBV2;
   const native = bountyNative.prepareTasks();
   assert.ok(native);
   assert.equal(native.cmd, 315);
   assert.deepEqual(native.data, {});
   assert.equal(native.target, controller);
   assert.equal(transport.send, originalSend, '捕获结束必须还原发送入口');
+  assert.equal(transport.sendPBV2, originalSendPBV2);
   assert.equal(sent.length, 0, '准备阶段不得真正发包');
 
   const promise = netApi.sendGuarded(native.cmd, native.data, {
@@ -223,20 +225,121 @@ test('304：逐箱载荷与 this 绑定来自原生请求，回调推进对应�
   assert.deepEqual(mvcCalls, ['MVC_DAILY_QUEST_BOX_UPDATE', 'MVC_DAILY_QUEST_MAINUI_UPDATE']);
 });
 
-test('自动奖励面板只关闭顶层 CommonRewardPanel，不误关玩家新开的弹窗', () => {
-  uiManager.CurrentUIDataInfo = rewardInfo;
-  uiManager.DataPool[rewardInfo.name] = {};
-  assert.equal(bountyNative.dismissReward(), true);
-  assert.deepEqual(uiCloseCalls, ['rewardOutPanel']);
-
-  uiManager.CurrentUIDataInfo = { name: 'OtherPanel' };
-  uiManager.DataPool[rewardInfo.name] = {};
-  assert.equal(bountyNative.dismissReward(), false);
-  assert.deepEqual(uiCloseCalls, ['rewardOutPanel'], '非顶层奖励面板不得被 CloseUI');
-});
-
 test('原生方法判定宝箱不可领时捕获失败，绝不回退直发', () => {
   state.boxes[0] = 2;
   assert.equal(bountyNative.prepareBox(1, false), null);
+  assert.equal(sent.length, 0);
+});
+
+test('奖励弹窗只关闭顶层 CommonRewardPanel', () => {
+  uiManager.CurrentUIDataInfo = rewardInfo;
+  uiManager.DataPool[rewardInfo.name] = {};
+  assert.deepEqual(bountyNative.dismissReward(), {
+    ok: true,
+    name: 'rewardOutPanel',
+  });
+  assert.deepEqual(uiCloseCalls, ['rewardOutPanel']);
+  assert.equal(uiManager.CurrentUIDataInfo, null);
+});
+
+test('玩家已切到其他面板时不关闭后台奖励弹窗', () => {
+  uiManager.CurrentUIDataInfo = { name: 'OtherPanel' };
+  uiManager.DataPool[rewardInfo.name] = {};
+  assert.deepEqual(bountyNative.dismissReward(), {
+    ok: false,
+    err: 'not_top',
+    name: 'rewardOutPanel',
+  });
+  assert.deepEqual(uiCloseCalls, []);
+  assert.ok(uiManager.DataPool[rewardInfo.name]);
+});
+
+test('奖励弹窗已被手动关闭时不重复调用 CloseUI', () => {
+  uiManager.CurrentUIDataInfo = rewardInfo;
+  assert.deepEqual(bountyNative.dismissReward(), {
+    ok: false,
+    err: 'not_open',
+    name: 'rewardOutPanel',
+  });
+  assert.deepEqual(uiCloseCalls, []);
+});
+
+test('非目标 cmd 透传给原生实现，原生方法抛错时捕获失败且发送入口必然还原', () => {
+  const original = controller.requestGetDailyQuestRewardAll;
+  const originalSend = transport.send;
+  const originalSendPBV2 = transport.sendPBV2;
+  controller.requestGetDailyQuestRewardAll = function () {
+    transport.send(999, {}, this, function () {});
+    throw new Error('native signature drift');
+  };
+  try {
+    assert.equal(bountyNative.prepareTasks(), null);
+    assert.equal(transport.send, originalSend);
+    assert.equal(transport.sendPBV2, originalSendPBV2);
+    assert.deepEqual(
+      sent.map((item) => item.cmd),
+      [999],
+      '捕获窗口内非目标请求必须走原生入口，不能被静默吞掉',
+    );
+  } finally {
+    controller.requestGetDailyQuestRewardAll = original;
+  }
+});
+
+test('目标 cmd 重复发送时首条接管、其余透传', () => {
+  const original = controller.requestGetDailyQuestRewardAll;
+  controller.requestGetDailyQuestRewardAll = function () {
+    transport.send(315, { round: 1 }, this, function () {});
+    transport.send(315, { round: 2 }, this, function () {});
+  };
+  try {
+    const native = bountyNative.prepareTasks();
+    assert.ok(native);
+    assert.deepEqual(native.data, { round: 1 });
+    assert.deepEqual(
+      sent.map((item) => item.data),
+      [{ round: 2 }],
+      '第二条目标请求应原样透传，避免游戏批量路径被吞',
+    );
+  } finally {
+    controller.requestGetDailyQuestRewardAll = original;
+  }
+});
+
+test('目标 cmd 回调缺失（形态漂移）时透传，不吞掉游戏原生领取', () => {
+  const original = controller.requestGetDailyQuestRewardAll;
+  controller.requestGetDailyQuestRewardAll = function () {
+    transport.send(315, {}, this, null);
+  };
+  try {
+    assert.equal(bountyNative.prepareTasks(), null);
+    assert.deepEqual(
+      sent.map((item) => item.cmd),
+      [315],
+      '无法接管的请求必须放行给游戏自己完成',
+    );
+  } finally {
+    controller.requestGetDailyQuestRewardAll = original;
+  }
+});
+
+test('打桩中途不可写时捕获失败，已装的发送入口仍被还原', () => {
+  const originalSend = transport.send;
+  const originalSendPBV2 = transport.sendPBV2;
+  Object.defineProperty(transport, 'sendPBV2', {
+    get: () => originalSendPBV2,
+    configurable: true,
+  });
+  try {
+    assert.equal(bountyNative.prepareTasks(), null);
+  } finally {
+    Object.defineProperty(transport, 'sendPBV2', {
+      value: originalSendPBV2,
+      writable: true,
+      configurable: true,
+    });
+  }
+  assert.equal(transport.send, originalSend, '半装状态不得残留 send 桩');
+  assert.equal(transport.sendPBV2, originalSendPBV2);
   assert.equal(sent.length, 0);
 });

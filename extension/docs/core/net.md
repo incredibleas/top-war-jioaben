@@ -86,6 +86,7 @@ netApi.collecting() / stream; // 采集环形缓冲 / 流式观测
 
 ## 8. 变更记录
 
+- **2026-11-30（悬赏领取状态同步）**：悬赏 315/304/316 改为捕获 QuestController 原生请求的 `target/callback/载荷/协议` 后经 net 发送；游戏成功回调自行同步 UserData/MVC，316 遗漏的任务面板 MVC 由 feat 补发，捕获失败拒绝直发。
 - **2026-11-27（原生应答同步）**：`send/sendPB/sendPBV2` 支持 `nativeTarget/nativeCallback`，在归一化服务器应答前重放游戏自己的回调；回调异常隔离，避免原生 UI 故障拖成扩展超时。`sendGuarded` 原样透传，默认无原生回调时行为不变。
 - **2026-11-14（B5 观测面拆分）**：观测面（Event/名表/日志打印/collecting/stream/快照，约 660 行）verbatim 迁出至 `net-observe.js`，`createObserve(deps)` 工厂 seam 装配；net.js 1392→约 740 行，留 hook 装配 + 入站路由 + 发送 seam。api 面与热路径行为逐字节不变（双口径闸门 recording/active 区分长度与非 null 需求）；新增 tests/core/net-observe.test.js 24 项契约单测（假 deps 直驱，零浏览器桩）。
 - **2026-10-31（架构审视轮）**：新增具名导出 `export let netApi`（IIFE 内 api 构造完成后回赋值），供 reactor/feat 走 ESM import，替代 `window.pocketcc.net` 全局摸取；`window.pocketcc.net` 降为纯调试面。配合 ESLint `no-restricted-syntax` 禁 feats 摸 `window.pocketcc.*` 与 `.dependency-cruiser.cjs` core 分层规则，把影子总线腐蚀轴升级为可执行闸门。

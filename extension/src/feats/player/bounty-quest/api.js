@@ -16,6 +16,11 @@
 import { game } from '../../../core/game.js';
 import { createAcl } from '../../../core/acl-engine.js';
 import { ui } from '../../../core/acl/ui.js';
+import {
+  CMD_GET_ALL_DAILY_QUEST_BOX_REWARD,
+  CMD_GET_DAILY_QUEST_BOX_REWARD,
+  CMD_GET_DAILY_QUEST_REWARD_ALL,
+} from './constants.js';
 
 const { log, probe, registerCaps } = createAcl('BOUNTYAPI');
 
@@ -30,13 +35,6 @@ const NATIVE_METHODS = {
   claimTasks: 'requestGetDailyQuestRewardAll',
   claimBox: 'requestGetDailyQuestBoxRewawrd',
 };
-
-/** @type {number} V1 一键领取全部已完成悬赏任务 */
-const CMD_TASKS_ALL = 315;
-/** @type {number} V1 领取单个进度宝箱 */
-const CMD_BOX_SINGLE = 304;
-/** @type {number} PBV2 一键领取全部可领进度宝箱 */
-const CMD_BOXES_ALL = 316;
 
 /** QuestController.Instance；符号缺失或实例尚未初始化时返回 null。 */
 function questController() {
@@ -69,9 +67,31 @@ registerCaps({
   questNative: () => !!(questController() && rawNet() && mvcMsgs()),
 });
 
+/** @type {Set<string>} 已 warn 过的捕获失败原因；同因重复只留 debug，捕获成功后清空 */
+var captureWarned = new Set();
+
+/**
+ * 捕获失败告警去重：每个原因只 warn 一次，后续同因失败降为 debug。
+ * @param {string} key 去重键（方法名 + 失败类型）
+ * @param {string} fmt 日志模板
+ * @param {*} a
+ * @param {*} b
+ */
+function warnCaptureOnce(key, fmt, a, b) {
+  if (captureWarned.has(key)) {
+    log.debug(fmt, a, b);
+    return;
+  }
+  captureWarned.add(key);
+  log.warn(fmt, a, b);
+}
+
 /**
  * 捕获一次原生请求而禁止其真正上线。
- * 捕获期间同步替换 NET.send/sendPBV2，finally 必还原；不存在跨 await 的全局包装窗口。
+ * 捕获期间同步替换 NET.send/sendPBV2：读原函数、装桩、调用原生方法、还原全部包在同一
+ * try/finally 内，任一步抛错都不会把桩留在全局入口上。只吞下真正被接管的那一条请求，
+ * 其余（其他 cmd、重复的目标 cmd、回调缺失的漂移形态）原样透传给游戏原生实现，
+ * 避免反向破坏游戏自身领取路径。
  * @param {string} methodName QuestController 方法名
  * @param {Array<*>} args 方法参数
  * @param {number} expectedCmd 预期协议号
@@ -80,42 +100,59 @@ registerCaps({
 function captureNativeRequest(methodName, args, expectedCmd) {
   var controller = questController();
   var net = rawNet();
-  if (!controller || !net || typeof controller[methodName] !== 'function') return null;
+  if (!controller || !net || typeof controller[methodName] !== 'function') {
+    warnCaptureOnce(
+      methodName + ':unavailable',
+      'native request capture %s unavailable; refuse direct fallback.',
+      methodName,
+    );
+    return null;
+  }
   var keys = ['send', 'sendPBV2'];
   var originals = {};
+  var installed = [];
   var captured = null;
-  for (var i = 0; i < keys.length; i++) {
-    var key = keys[i];
-    originals[key] = net[key];
-  }
-  keys.forEach(function (protocol) {
-    net[protocol] = function (cmd, data, target, callback) {
-      if (cmd === expectedCmd && typeof callback === 'function') {
-        captured = {
-          cmd: cmd,
-          data: data,
-          target: target,
-          callback: callback,
-          protocol: protocol,
-        };
-      }
-      return false; // 准备阶段绝不发包；统一交回 pocketcc.net
-    };
-  });
   try {
+    keys.forEach(function (protocol) {
+      originals[protocol] = net[protocol];
+      net[protocol] = function (cmd, data, target, callback) {
+        if (cmd === expectedCmd && typeof callback === 'function' && !captured) {
+          captured = {
+            cmd: cmd,
+            data: data,
+            target: target,
+            callback: callback,
+            protocol: protocol,
+          };
+          return false; // 只吞我们接管的那一条；实际发送交回 pocketcc.net
+        }
+        if (cmd === expectedCmd) {
+          log.debug(
+            'native capture %s saw non-capturable cmd %d; forward to native path.',
+            methodName,
+            expectedCmd,
+          );
+        }
+        return originals[protocol].apply(this, arguments);
+      };
+      installed.push(protocol);
+    });
     controller[methodName].apply(controller, args);
   } catch (e) {
     log.warn('native request capture %s failed: %s', methodName, e && e.message);
     captured = null;
   } finally {
-    for (var j = 0; j < keys.length; j++) net[keys[j]] = originals[keys[j]];
+    for (var i = 0; i < installed.length; i++) net[installed[i]] = originals[installed[i]];
   }
   if (!captured) {
-    log.warn(
+    warnCaptureOnce(
+      methodName + ':miss:' + expectedCmd,
       'native request capture %s missed cmd %d; refuse direct fallback.',
       methodName,
       expectedCmd,
     );
+  } else {
+    captureWarned.clear();
   }
   return captured;
 }
@@ -126,7 +163,7 @@ export const bountyNative = {
    * @returns {{cmd:number,data:object,target:object,callback:Function,protocol:'send'|'sendPBV2'}|null}
    */
   prepareTasks() {
-    return captureNativeRequest(NATIVE_METHODS.claimTasks, [], CMD_TASKS_ALL);
+    return captureNativeRequest(NATIVE_METHODS.claimTasks, [], CMD_GET_DAILY_QUEST_REWARD_ALL);
   },
 
   /**
@@ -139,17 +176,17 @@ export const bountyNative = {
     return captureNativeRequest(
       NATIVE_METHODS.claimBox,
       [boxId],
-      all ? CMD_BOXES_ALL : CMD_BOX_SINGLE,
+      all ? CMD_GET_ALL_DAILY_QUEST_BOX_REWARD : CMD_GET_DAILY_QUEST_BOX_REWARD,
     );
   },
 
   /**
    * 关闭本次自动领取产生的奖励面板；仅当它仍是当前顶层面板时执行。
    * 自动化连续领取会复用 CommonRewardPanel，调用方以 debounce 保证最后一张奖励展示后统一关闭。
-   * @returns {boolean} 是否实际触发原生 CloseUI
+   * @returns {{ok:boolean,err?:string,name?:string}} not_top=玩家已切到其他面板，not_open=奖励面板已被手动关闭
    */
   dismissReward() {
-    return ui.close('commonRewardPanel', { onlyTop: true }).ok;
+    return ui.close('commonRewardPanel', { onlyTop: true });
   },
 
   /**
@@ -158,7 +195,10 @@ export const bountyNative = {
    */
   refresh() {
     var mvc = mvcMsgs();
-    if (!mvc || !mvc.Names) return false;
+    if (!mvc || !mvc.Names) {
+      log.warn('native MVC refresh unavailable; daily quest panel may remain stale.');
+      return false;
+    }
     var names = [mvc.Names.MVC_UPDATE_ALL_DAILY_QUEST, mvc.Names.MVC_DAILY_QUEST_MAINUI_UPDATE];
     var sent = 0;
     for (var i = 0; i < names.length; i++) {
@@ -170,6 +210,7 @@ export const bountyNative = {
         log.warn('native MVC refresh failed: %s', e && e.message);
       }
     }
+    if (!sent) log.warn('native MVC refresh names unavailable; panel may remain stale.');
     return sent > 0;
   },
 };
