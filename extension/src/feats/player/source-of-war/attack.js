@@ -166,6 +166,12 @@ export class AttackFlow {
   /** @returns {number|null} 强化部件目标套装 */ get componentIndex() {
     return this.env.getComponentIndex();
   }
+  /** @returns {number} 回城后默认强化套组 */ get defaultComponentIndex() {
+    return this.env.getDefaultComponentIndex();
+  }
+  /** @returns {boolean} 是否切换英雄技能组 */ get switchToSkillGroup2() {
+    return this.env.getSwitchToSkillGroup2();
+  }
   /** @returns {object} 配装租约协调器 */ get loadout() {
     return this.env.loadout;
   }
@@ -576,6 +582,10 @@ export class AttackFlow {
       log.debug('preset %d has no dispatchable army, skip. bossId=%d', preset, boss.bossId);
       return;
     }
+    if (!plan.heroList.length) {
+      log.warn('preset %d has no dispatchable hero, block attack. bossId=%d', preset, boss.bossId);
+      return;
+    }
 
     // 902 前权威快照用于最后一级“唯一 856 差集”绑定；读取失败时禁止切装/出征，避免无基线误绑旧行军。
     var before = await march.confirmedList();
@@ -625,7 +635,12 @@ export class AttackFlow {
       },
       {
         heroList: plan.heroList,
+        manageHeroSkills: this.switchToSkillGroup2,
+        targetSkillGroup: 2,
+        restoreSkillGroup: 1,
         componentIndex: this.componentIndex,
+        defaultComponentIndex: this.defaultComponentIndex,
+        featureId: 'sourceOfWar',
         target: { x: boss.x, y: boss.y },
         marchType: MARCH_TYPE,
         beforeIds: beforeIds,

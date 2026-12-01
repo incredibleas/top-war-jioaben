@@ -37,6 +37,16 @@ import { worldState } from '../world/state.js';
 export async function mountUI() {
   if (document.getElementById('pocketcc-host')) return;
 
+  // 支持的 Android Chromium 让软键盘覆盖页面，避免弹出键盘时缩小布局视口。
+  const virtualKeyboard = navigator.virtualKeyboard;
+  if (virtualKeyboard && 'overlaysContent' in virtualKeyboard) {
+    try {
+      virtualKeyboard.overlaysContent = true;
+    } catch {
+      // 内核拒绝设置时，由下方输入态布局锁兜底。
+    }
+  }
+
   const host = document.createElement('div');
   host.id = 'pocketcc-host';
   host.style.cssText = 'all:initial;';
@@ -91,6 +101,34 @@ export async function mountUI() {
   root.appendChild(icon);
   root.appendChild(panel);
   document.body.appendChild(host);
+
+  // 不支持键盘覆盖模式的浏览器会在软键盘弹出时触发 resize。输入期间锁住面板高度并跳过重排，
+  // 防止 placePanel 重新测量高度、移动窗口或让输入框失焦；键盘收起后再恢复正常自适应。
+  let editingLayoutLocked = false;
+  let editingUnlockTimer = null;
+  function isTextEditor(el) {
+    return (
+      el instanceof Element &&
+      el.matches('input:not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]')
+    );
+  }
+  panel.addEventListener('focusin', (event) => {
+    if (!isTextEditor(event.target)) return;
+    if (editingUnlockTimer) clearTimeout(editingUnlockTimer);
+    editingUnlockTimer = null;
+    if (editingLayoutLocked) return;
+    panel.style.maxHeight = `${panel.getBoundingClientRect().height}px`;
+    editingLayoutLocked = true;
+  });
+  panel.addEventListener('focusout', () => {
+    if (editingUnlockTimer) clearTimeout(editingUnlockTimer);
+    editingUnlockTimer = setTimeout(() => {
+      editingUnlockTimer = null;
+      if (isTextEditor(root.activeElement)) return;
+      editingLayoutLocked = false;
+      if (!panel.hidden) applyPanelHeightLimit();
+    }, 300);
+  });
 
   wirePanel(panel);
 
@@ -234,6 +272,7 @@ export async function mountUI() {
   let resizeTimer = null;
   let lastVW = window.innerWidth;
   window.addEventListener('resize', () => {
+    if (editingLayoutLocked) return;
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       resizeTimer = null;
@@ -250,7 +289,7 @@ export async function mountUI() {
       lastVW = nvw;
       applyPos(rescuePos(pos));
       if (!panel.hidden) {
-        placePanel();
+        placePanel(false); // 面板已展开时只修正横向位置和可用高度，顶部锚点保持不变
         syncTabMore(); // 视口宽变→TAB 条溢出状态/箭头跟着变
       }
       storage.set(POS_KEY, pos); // x 语义已随视口平移，同步存档
@@ -272,32 +311,43 @@ export async function mountUI() {
     icon.style.top = `${p.y}px`;
   }
 
+  /** 按当前固定顶部限制面板可用高度；模块内容更长时只在面板内部滚动。 */
+  function applyPanelHeightLimit() {
+    const top = Number.parseFloat(panel.style.top) || 8;
+    panel.style.maxHeight = `${Math.max(80, window.innerHeight - top - 8)}px`;
+  }
+
   /**
-   * 把面板摆到图标上方（放不下则往下），先量高再定位
+   * 首次打开时按当前内容把面板摆到图标附近并锁定顶部。
+   * 已打开后的视口变化只修正横向位置和最大高度，不再因模块内容高度改变顶部位置。
+   * @param {boolean} updateTop 是否重新计算顶部位置
    */
-  function placePanel() {
+  function placePanel(updateTop = true) {
     const rect = icon.getBoundingClientRect();
     const pw = Math.min(PANEL_W, window.innerWidth - 16); // 与 CSS max-width:calc(100vw-16px) 同式，窄视口下面板已收窄
     let left = rect.right - pw;
     if (left < 8) left = 8;
     if (left + pw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - pw - 8);
     panel.style.left = `${left}px`;
+    const wasHidden = panel.hidden;
     panel.style.visibility = 'hidden';
     panel.hidden = false;
-    const panelH = panel.offsetHeight;
+    const panelH = updateTop ? panel.offsetHeight : 0;
     const panelW = panel.offsetWidth;
-    panel.hidden = true;
+    panel.hidden = wasHidden;
     panel.style.visibility = '';
     // 实测宽可能与 pw 有偏差（移动端 vw 与 innerWidth 不等、滚动条槽等）：按真实宽再钉一次，防右缘出屏
     if (panelW && panelW !== pw) {
       left = Math.max(8, Math.min(left, window.innerWidth - panelW - 8));
       panel.style.left = `${left}px`;
     }
-    let top = rect.top - panelH - 12;
-    if (top < 8) top = rect.bottom + 12;
-    // 图标靠下 + 面板较高时上/下两方案都可能探出视口：再钉一次，保证整块可见（CSS 已把面板高限到 100vh-16）
-    top = Math.max(8, Math.min(top, window.innerHeight - panelH - 8));
-    panel.style.top = `${top}px`;
+    if (updateTop) {
+      let top = rect.top - panelH - 12;
+      if (top < 8) top = rect.bottom + 12;
+      top = Math.max(8, Math.min(top, window.innerHeight - panelH - 8));
+      panel.style.top = `${top}px`;
+    }
+    applyPanelHeightLimit();
   }
 
   /** 展开面板并刷一次只读字段 */
@@ -326,6 +376,7 @@ export async function mountUI() {
   /** 收起面板 */
   function closePanel() {
     panel.hidden = true;
+    panel.style.maxHeight = '';
     icon.setAttribute('aria-expanded', 'false');
     if (gemTimer != null) {
       clearInterval(gemTimer);

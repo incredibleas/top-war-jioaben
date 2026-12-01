@@ -36,6 +36,10 @@ import { parseData, sleep, todayStr } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
 import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
+import { game } from '../../../core/game.js';
+import { createHeroLoadout } from '../../../core/hero-loadout.js';
+import { createComponentLoadout } from '../../../core/component-loadout.js';
+import { executePreparedAttack, getSharedLoadoutCoordinator } from '../../../core/loadout-lease.js';
 import { bus, EVT } from '../../../core/bus.js';
 import { gameData, gameConf, l10n, nav } from '../../../core/game-api.js';
 import { Battle } from '../../../core/battle.js';
@@ -233,6 +237,49 @@ const cfg = {
 
 /** @type {object|null} 网络底座（promise 封装 pocketcc.net） */
 var net;
+/** @type {object|null} DataCenter.DATA（读取英雄当前技能组） */
+var dataCenter;
+function heroData(heroId) {
+  var all = dataCenter && dataCenter.UserData && dataCenter.UserData.Heros;
+  return all && (all[String(heroId)] || all[heroId]) || null;
+}
+const heroLoadout = createHeroLoadout({
+  send: function (cmd, body) {
+    return net.send(cmd, body);
+  },
+  readSkillsIndex: function (heroId) {
+    var hero = heroData(heroId);
+    return hero ? hero._skillsIndex | 0 || 1 : null;
+  },
+});
+/** 强化部件切换适配器：只负责 228 查询与 227 切换，租约生命周期由 loadout 统一管理。 */
+const componentLoadout = createComponentLoadout({
+  send: function (cmd, body) {
+    return net.send(cmd, body);
+  },
+});
+/**
+ * 自动打野与战争之源共用账号级租约实例。同目标套装可共享引用，不同目标会在 902 前失败关闭；
+ * heroIds 仅供刷新后反查行军，自动打野始终传 manageHeroSkills=false，不改变现有英雄技能组。
+ */
+const heroLoadoutAdapter = {
+  current: function (heroId) {
+    var hero = heroData(heroId);
+    return hero ? hero._skillsIndex | 0 || 1 : null;
+  },
+  switchTo: function (heroId, index) {
+    return heroLoadout.switchSkillsIndex(heroId, index);
+  },
+};
+const loadout = getSharedLoadoutCoordinator({
+  storage: storage.data,
+  heroes: heroLoadoutAdapter,
+  components: componentLoadout,
+  listMarches: function () {
+    return march.confirmedList();
+  },
+  subscribeHome: march.onHomeReturn,
+});
 /** @type {object|null} reactor 注入的上下文；alive() 反映运行态 */
 var ctxRef = null;
 /** @type {boolean} install 幂等守卫 */
@@ -353,6 +400,10 @@ function normalizeHunt(raw) {
     minStamina: Math.max(0, Number(raw.minStamina) | 0),
     autoRefill: !!raw.autoRefill,
     presets: presets,
+    // 自动打野暂不参与战斗套组切换。保留存储中的旧配置，后续恢复功能时无需迁移；运行层固定禁用。
+    componentIndex: null,
+    defaultComponentIndex: 0,
+    switchToSkillGroup2: false,
     segs: segs,
   };
 }
@@ -786,9 +837,86 @@ async function cyclePass() {
       break; // 全池无可用预设（兵在外 / 本轮已占）：整体等回城唤醒，不再逐行空搜
     }
     var ck = cand.x + ',' + cand.y;
-    var ret = seg.rally
-      ? await createRally(cand, plan)
-      : await sendAttack(cand, seg.marchType, plan);
+    var ret;
+    if (!seg.rally && !plan.heroList.length) {
+      backlogActive = true;
+      log.warn('hunt march blocked because final hero list is empty. seg=%s', seg.label);
+      break;
+    }
+    if (seg.rally || (MCFG.componentIndex == null && !MCFG.switchToSkillGroup2)) {
+      // 1201 集结不在本需求范围；两项切换均禁用时保留原 902 直发路径。
+      ret = seg.rally ? await createRally(cand, plan) : await sendAttack(cand, seg.marchType, plan);
+    } else {
+      var before = await march.confirmedList();
+      if (before === null) {
+        backlogActive = true;
+        log.warn('loadout baseline unavailable; hunt march blocked. seg=%s', seg.label);
+        break;
+      }
+      var beforeIds = before.map(function (m) { return String(m.id); });
+      var wantedHeroes = plan.heroList.map(function (h) {
+        return Number(h && typeof h === 'object' ? h.heroId != null ? h.heroId : h.id : h) | 0;
+      }).filter(Boolean);
+      var matches = function (m) {
+        if (!m || !m.id || (m.type | 0) !== (seg.marchType | 0) || !m.target) return false;
+        if (Number(m.target.x) !== Number(cand.x) || Number(m.target.y) !== Number(cand.y)) return false;
+        var actual = (m.heroIds || []).map(Number).filter(Boolean);
+        return !actual.length || (actual.length === wantedHeroes.length && wantedHeroes.every(function (id) { return actual.indexOf(id) >= 0; }));
+      };
+      var outcome = await executePreparedAttack(
+        {
+          coordinator: loadout,
+          send: async function () {
+            var pushed = [];
+            var offInfo = march.onInfo(function (m) {
+              if (beforeIds.indexOf(String(m.id)) < 0 && matches(m)) pushed.push(m);
+            });
+            try {
+              return { ret: await sendAttack(cand, seg.marchType, plan), pushed: pushed };
+            } finally {
+              offInfo();
+            }
+          },
+          resolveMarchId: async function (accepted, sent) {
+            var payload = parseData(accepted && accepted.data) || {};
+            var id = payload.marchInfo && payload.marchInfo.marchId != null
+              ? String(payload.marchInfo.marchId)
+              : payload.marchId != null ? String(payload.marchId) : null;
+            if (!id) {
+              var pushIds = sent.pushed.map(function (m) { return String(m.id); }).filter(function (value, i, all) { return all.indexOf(value) === i; });
+              if (pushIds.length === 1) id = pushIds[0];
+            }
+            if (!id) {
+              var after = await march.confirmedList();
+              if (after !== null) {
+                var diff = after.filter(function (m) { return beforeIds.indexOf(String(m.id)) < 0 && matches(m); });
+                if (diff.length === 1) id = String(diff[0].id);
+              }
+            }
+            return id;
+          },
+          onCommitted: function () {},
+        },
+        {
+          heroList: plan.heroList,
+          manageHeroSkills: MCFG.switchToSkillGroup2,
+          targetSkillGroup: 2,
+          restoreSkillGroup: 1,
+          componentIndex: MCFG.componentIndex,
+          defaultComponentIndex: MCFG.defaultComponentIndex,
+          featureId: 'autoHunt',
+          target: { x: cand.x, y: cand.y },
+          marchType: seg.marchType,
+          beforeIds: beforeIds,
+        },
+      );
+      if (outcome.status === 'accepted' || outcome.status === 'rejected') ret = outcome.ret;
+      else {
+        backlogActive = true;
+        log.warn('loadout blocked hunt march. seg=%s status=%s reason=%s', seg.label, outcome.status, outcome.prepared && outcome.prepared.status);
+        break;
+      }
+    }
     if (!aliveFn()) return;
     attempted++;
     if (ret.ok) {
@@ -922,6 +1050,17 @@ function install(ctx) {
     log.warn('install failed. missing=pocketcc.net');
     return false;
   }
+  var dc = game.get('DataCenter');
+  dataCenter = dc && dc.DATA;
+  if (!dataCenter) {
+    net = null;
+    log.warn('install failed. missing=DataCenter');
+    return false;
+  }
+  heroLoadout.install(ctx);
+  // 共享协调器在模块求值期会依次接收各功能的适配器；未启用功能的 dataCenter/net 仍为空，
+  // 因此必须等本功能安装成功后同时重登英雄与部件适配器，避免英雄被误判为 unavailable。
+  getSharedLoadoutCoordinator({ heroes: heroLoadoutAdapter, components: componentLoadout });
   installed = true;
   log.info('installed.');
   return true;
@@ -963,7 +1102,12 @@ function run(ctx) {
   var onSegs = 0;
   for (var i = 0; i < MCFG.segs.length; i++) if (MCFG.segs[i].on) onSegs++;
   log.info('started. presets=%d segsOn=%d', MCFG.presets.length, onSegs);
-  cycle.kick();
+  // 先用 856 对账刷新前遗留租约，再允许新一轮切装；856 不可用时本轮切装仍会在基线闸门失败关闭。
+  loadout.reconcile().then(function (result) {
+    if (!result.confirmed)
+      log.warn('loadout reconcile unavailable; component switching remains fail-closed.');
+    if (aliveFn()) cycle.kick();
+  });
 }
 
 /**
@@ -1006,6 +1150,9 @@ function buildDefaults() {
     minStamina: 0,
     autoRefill: false,
     presets: [],
+    componentLoadout: -1,
+    defaultComponentLoadout: 0,
+    switchToSkillGroup2: false,
     huntlist: huntlist,
   };
 }

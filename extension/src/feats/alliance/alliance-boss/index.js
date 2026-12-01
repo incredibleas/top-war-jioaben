@@ -52,11 +52,14 @@
  *   单飞闸门 / 触发合并 / 择时重排收口到 core/cycle；pause 后 alive()=false 让 cycle 自然停摆，resume 重新 kick。
  *   合规：全程只读游戏数据 + 直发协议，不调用游戏的 Update* 改写本地态。
  */
-import { sleep, todayStr, rejectText } from '../../../core/util.js';
+import { sleep, todayStr, rejectText, parseData } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
 import { bus, EVT } from '../../../core/bus.js';
 import { game } from '../../../core/game.js';
 import { storage } from '../../../core/storage.js';
+import { createHeroLoadout } from '../../../core/hero-loadout.js';
+import { createComponentLoadout } from '../../../core/component-loadout.js';
+import { executePreparedAttack, getSharedLoadoutCoordinator } from '../../../core/loadout-lease.js';
 import { l10n, gameData, gameConf } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
 import { Battle } from '../../../core/battle.js';
@@ -116,12 +119,46 @@ const DAILY_STATE_NAME = 'allianceBoss.daily';
  *   preset=攻击预设部队号（0=不攻打）
  * @type {{donateRules:Array<{from:number,to:number,count:number}>, preset:number}}
  */
-var cfg = { donateRules: [{ from: 0, to: 0, count: 3 }], preset: 0 };
+var cfg = {
+  donateRules: [{ from: 0, to: 0, count: 3 }],
+  preset: 0,
+  componentIndex: null,
+  defaultComponentIndex: 0,
+  switchToSkillGroup2: false,
+};
 
 /** @type {object|null} 网络底座（promise 封装 pocketcc.net） */
 var net;
 /** @type {object|null} DataCenter.DATA（读 ServerTime 与 UserData 行军槽/入盟时间） */
 var dataCenter;
+function heroData(heroId) {
+  var all = dataCenter && dataCenter.UserData && dataCenter.UserData.Heros;
+  return all && (all[String(heroId)] || all[heroId]) || null;
+}
+const heroLoadout = createHeroLoadout({
+  send: function (cmd, body) { return net.send(cmd, body); },
+  readSkillsIndex: function (heroId) {
+    var hero = heroData(heroId);
+    return hero ? hero._skillsIndex | 0 || 1 : null;
+  },
+});
+const componentLoadout = createComponentLoadout({
+  send: function (cmd, body) { return net.send(cmd, body); },
+});
+const heroLoadoutAdapter = {
+  current: function (heroId) {
+    var hero = heroData(heroId);
+    return hero ? hero._skillsIndex | 0 || 1 : null;
+  },
+  switchTo: function (heroId, index) { return heroLoadout.switchSkillsIndex(heroId, index); },
+};
+const loadout = getSharedLoadoutCoordinator({
+  storage: storage.data,
+  heroes: heroLoadoutAdapter,
+  components: componentLoadout,
+  listMarches: function () { return march.confirmedList(); },
+  subscribeHome: march.onHomeReturn,
+});
 
 /** @type {object|null} reactor 注入的上下文；alive() 反映运行态，pause 后置否让在飞流程自然退出 */
 var ctxRef = null;
@@ -712,36 +749,83 @@ async function attackFlow(boss) {
     log.debug('preset %d has no dispatchable army, skip. bossId=%d', cfg.preset, boss.bossId);
     return;
   }
+  if (!plan.heroList.length) {
+    log.warn('preset %d has no dispatchable hero, block attack. bossId=%d', cfg.preset, boss.bossId);
+    return;
+  }
+  if (cfg.componentIndex == null && !cfg.switchToSkillGroup2) {
+    var direct = await march.attack({ marchType: MARCH_TYPE, target: { x: boss.x, y: boss.y }, data: plan });
+    if (aliveFn() && direct.ok) markAttacked(boss.bossId);
+    return;
+  }
 
-  var ret = await march.attack({
-    marchType: MARCH_TYPE,
-    target: { x: boss.x, y: boss.y },
-    data: plan,
-  });
+  var before = await march.confirmedList();
+  if (before === null) {
+    log.warn('march list unavailable before alliance boss dispatch, fail closed.');
+    return;
+  }
+  var beforeIds = before.map(function (m) { return String(m.id); });
+  var wantedHeroes = plan.heroList.map(function (h) {
+    return Number(h && typeof h === 'object' ? h.heroId != null ? h.heroId : h.id : h) | 0;
+  }).filter(Boolean);
+  var matches = function (m) {
+    if (!m || !m.id || (m.type | 0) !== MARCH_TYPE || !m.target) return false;
+    if (Number(m.target.x) !== Number(boss.x) || Number(m.target.y) !== Number(boss.y)) return false;
+    var actual = (m.heroIds || []).map(Number).filter(Boolean);
+    return !actual.length || (actual.length === wantedHeroes.length && wantedHeroes.every(function (id) { return actual.indexOf(id) >= 0; }));
+  };
+  var outcome = await executePreparedAttack(
+    {
+      coordinator: loadout,
+      send: async function () {
+        var pushed = [];
+        var offInfo = march.onInfo(function (m) {
+          if (beforeIds.indexOf(String(m.id)) < 0 && matches(m)) pushed.push(m);
+        });
+        try {
+          return { ret: await march.attack({ marchType: MARCH_TYPE, target: { x: boss.x, y: boss.y }, data: plan }), pushed: pushed };
+        } finally {
+          offInfo();
+        }
+      },
+      resolveMarchId: async function (ret, sent) {
+        var payload = parseData(ret && ret.data) || {};
+        var id = payload.marchInfo && payload.marchInfo.marchId != null
+          ? String(payload.marchInfo.marchId)
+          : payload.marchId != null ? String(payload.marchId) : null;
+        if (!id) {
+          var pushIds = sent.pushed.map(function (m) { return String(m.id); }).filter(function (value, i, all) { return all.indexOf(value) === i; });
+          if (pushIds.length === 1) id = pushIds[0];
+        }
+        if (!id) {
+          var after = await march.confirmedList();
+          if (after !== null) {
+            var diff = after.filter(function (m) { return beforeIds.indexOf(String(m.id)) < 0 && matches(m); });
+            if (diff.length === 1) id = String(diff[0].id);
+          }
+        }
+        return id;
+      },
+      onCommitted: function () { markAttacked(boss.bossId); },
+    },
+    {
+      heroList: plan.heroList,
+      manageHeroSkills: cfg.switchToSkillGroup2,
+      targetSkillGroup: 2,
+      restoreSkillGroup: 1,
+      componentIndex: cfg.componentIndex,
+      defaultComponentIndex: cfg.defaultComponentIndex,
+      featureId: 'allianceBoss',
+      target: { x: boss.x, y: boss.y },
+      marchType: MARCH_TYPE,
+      beforeIds: beforeIds,
+    },
+  );
   if (!aliveFn()) return;
-
-  if (ret.ok) {
-    // 一次即收：不论战斗期还是损毁期，同一型号当日只成功发起一次
-    markAttacked(boss.bossId);
-    log.info(
-      'attack sent. bossId=%d;state=%d;preset=%d;armies=%d;x=%d;y=%d',
-      boss.bossId,
-      boss.state,
-      cfg.preset,
-      plan.armyListNew.length,
-      boss.x,
-      boss.y,
-    );
+  if (outcome.status === 'accepted') {
+    log.info('attack sent. bossId=%d;state=%d;preset=%d;armies=%d;x=%d;y=%d;marchId=%s', boss.bossId, boss.state, cfg.preset, plan.armyListNew.length, boss.x, boss.y, outcome.marchId || '-');
   } else {
-    // 被拒不落账：多半是行军槽/体力/服务器换态瞬间的时序问题，下轮再补；持续失败由慢查档自然收敛
-    log.info(
-      'attack rejected. bossId=%d;x=%d;y=%d;code=%d;data=%s',
-      boss.bossId,
-      boss.x,
-      boss.y,
-      ret.code,
-      ret.data,
-    );
+    log.info('alliance boss attack not committed. bossId=%d;status=%s', boss.bossId, outcome.status);
   }
 }
 
@@ -755,6 +839,9 @@ function configure(partial) {
   if (Array.isArray(partial.donateRules)) cfg.donateRules = normalizeRules(partial.donateRules);
   if (typeof partial.preset === 'number')
     cfg.preset = partial.preset >= 0 && partial.preset <= 8 ? partial.preset | 0 : 0;
+  cfg.componentIndex = Number.isInteger(partial.componentIndex) && partial.componentIndex >= 0 && partial.componentIndex <= 3 ? partial.componentIndex : null;
+  cfg.defaultComponentIndex = Number.isInteger(partial.defaultComponentIndex) && partial.defaultComponentIndex >= 0 && partial.defaultComponentIndex <= 3 ? partial.defaultComponentIndex : 0;
+  cfg.switchToSkillGroup2 = !!partial.switchToSkillGroup2;
   return cfg;
 }
 
@@ -785,6 +872,9 @@ function install(ctx) {
     return false;
   }
 
+  heroLoadout.install(ctx);
+  // 模块求值时后加载但未启用的功能可能覆盖共享适配器；安装成功后重登完整依赖，确保英雄可读且可切换。
+  getSharedLoadoutCoordinator({ heroes: heroLoadoutAdapter, components: componentLoadout });
   installed = true;
   log.info('installed.');
   return true;
@@ -804,6 +894,8 @@ async function run(ctx) {
     cfg.preset,
   );
 
+  var reconciled = await loadout.reconcile();
+  if (!reconciled.confirmed) log.warn('loadout reconcile unavailable; switched attacks remain fail-closed.');
   await loadDaily();
   if (!aliveFn()) return;
 
@@ -837,6 +929,9 @@ reactor.register({
     // 默认一条兵底规则（[0, 不封顶) → 3 枚，含每日免费那枚），不捐就改成 0 枚或删行
     donateRules: [{ from: 0, to: 0, count: 3 }],
     preset: 0, // 攻打预设队号 0-8，0=不攻打
+    componentLoadout: -1,
+    defaultComponentLoadout: 0,
+    switchToSkillGroup2: false,
   },
   fields: (function () {
     var options = [{ value: 0, label: '不攻打' }];
@@ -871,6 +966,28 @@ reactor.register({
       },
       { key: 'preset', label: '攻击部队', section: '攻打', type: 'select', options: options },
       {
+        key: 'componentLoadout',
+        label: '战斗强化套组',
+        section: '攻打',
+        type: 'select',
+        options: [{ value: -1, label: '禁用自动切换' }, { value: 0, label: '第1套' }, { value: 1, label: '第2套' }, { value: 2, label: '第3套' }, { value: 3, label: '第4套' }],
+      },
+      {
+        key: 'defaultComponentLoadout',
+        label: '默认强化套组',
+        section: '攻打',
+        type: 'select',
+        showIf: function (c) { return Number(c.componentLoadout) >= 0; },
+        options: [{ value: 0, label: '第1套' }, { value: 1, label: '第2套' }, { value: 2, label: '第3套' }, { value: 3, label: '第4套' }],
+      },
+      {
+        key: 'switchToSkillGroup2',
+        label: '切换技能组 2',
+        section: '攻打',
+        type: 'checkbox',
+        hint: '出兵前切到技能组 2，相关行军回城后恢复技能组 1',
+      },
+      {
         key: 'attackState',
         label: '本轮攻打',
         section: '攻打',
@@ -882,7 +999,13 @@ reactor.register({
     ];
   })(),
   toModuleCfg: function (c) {
-    return { donateRules: normalizeRules(c.donateRules), preset: c.preset | 0 };
+    return {
+      donateRules: normalizeRules(c.donateRules),
+      preset: c.preset | 0,
+      componentIndex: Number(c.componentLoadout) >= 0 && Number(c.componentLoadout) <= 3 ? Number(c.componentLoadout) | 0 : null,
+      defaultComponentIndex: Number(c.defaultComponentLoadout) >= 0 && Number(c.defaultComponentLoadout) <= 3 ? Number(c.defaultComponentLoadout) | 0 : 0,
+      switchToSkillGroup2: !!c.switchToSkillGroup2,
+    };
   },
   install: install,
   configure: configure,
