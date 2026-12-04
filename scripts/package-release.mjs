@@ -110,8 +110,10 @@ await cp(`${root}extension/assets`, `${outDir}/assets`, { recursive: true });
 //    发布通道的 ID 放在 extension/channel-keys.json（只有公钥派生物、不含私钥）。
 //    扩展 ID 由 key 派生 ⇒ 改任何一条等于换一个全新实例（storage 从零开始），所以三条线一旦定稿就别再动。
 const manifest = JSON.parse(await readFile(`${root}extension/manifest.json`, 'utf8'));
+const packageName = argVal('package-name');
 manifest.version = builtVersion;
-if (PKG_NAMES[channel]) manifest.name = PKG_NAMES[channel];
+if (packageName !== undefined) manifest.name = packageName;
+else if (PKG_NAMES[channel]) manifest.name = PKG_NAMES[channel];
 if (channel !== 'dev') {
   const keys = JSON.parse(await readFile(`${root}extension/channel-keys.json`, 'utf8'));
   if (!keys[channel]) {
