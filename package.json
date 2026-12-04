@@ -11,6 +11,7 @@
     "build:release": "node esbuild.config.mjs --release",
     "pack:release": "node scripts/package-release.mjs --channel=release",
     "pack:snapshot": "node scripts/package-release.mjs --channel=snapshot",
+    "pack:branch": "node scripts/package-branch.mjs",
     "publish:release": "node scripts/publish-oss.mjs --channel=release",
     "publish:snapshot": "node scripts/publish-oss.mjs --channel=snapshot",
     "watch": "node esbuild.config.mjs --watch",
