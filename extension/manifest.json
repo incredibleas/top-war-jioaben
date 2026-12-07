@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "口袋控制中心（开发版）",
   "version": "1.0.1",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv88quauxH1VnnsrwjhVd0DoJ/bXkJJVHLx3VtzCBCo0uXVL6kd+ALWz2dpZpNonOox/N5pQL92fiQ/S7S9eP4hkPHJWIBCKuAxmeB6/TxDYbfc6xCyhEnQvBVBmeCOq5N0QC36wQLAzFvcVmQewKc27LOp1UeixJtUg5rSeZnnr4brvG+stRz3s1nMsg0FPXwuZj+r2AOn/6RaZJdA43EkNSVDZxcNo7X1+M17QXbTFFtrFe/7yjpdqZqOTIip8qrAtxpzNQIDZmn+Ikn6KnxL83AvYA30kBkKF1UAcLqj8Uu49g9vW89y0j4KwISpSAkg4m1hLhSAfWx8ePx1bO/wIDAQAB",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr3h3rnJxDO38Bw8kayKGDKmg6ppsgR7bMX9HLWeX8PYlGjhm3CztzSliiUCzbQJJSa/zoe55f/j2XD2lKip49/oTlw2Z53vxfEgBnZg1RSFQmo5YL9LaL6z2GV2+Os5MKi6as2At7qsGe2QBcvd2h/Kg/CuR9UEDs0IekgNq4Iht1yA8mkzuYo+Y8vLzQr9z90vLyzTL2NPmTa4OfvW4qdcQjrNI54uIIMnTgyDG/ldoVL6ffsB65+Y9DzCk4qqhgl2nGi93uqzyZoOyInBThs+/Z45Fwal73ssAjR066dDaGH/nIjn7emfiMXfv+BEdwjUu2BevW57zD2mSS101lQIDAQAB",
   "description": "口袋控制中心 (pocketcc) — 口袋奇兵 H5 页游辅助：免扫码自动登录、自动重连、芯片祝福、泰坦祝福、联盟帮助、领域寻宝",
   "icons": {
     "16": "assets/icon16.png",

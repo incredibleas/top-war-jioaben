@@ -24,7 +24,7 @@ globalThis.chrome = globalThis.chrome || {
 const { TeamEngine, sanitizeTeamUids, sanitizeTeamPresets, teamMarchPayload } =
   await import('../../extension/src/feats/activity/secret-realm/team.js');
 const { Battle } = await import('../../extension/src/core/battle.js');
-const { battlePreset } = await import('../../extension/src/core/game-api.js');
+const { battlePreset, l10n } = await import('../../extension/src/core/game-api.js');
 const { game } = await import('../../extension/src/core/game.js');
 const { reprobe } = await import('../../extension/src/core/acl-engine.js');
 const { secretRealm } = await import('../../extension/src/feats/activity/secret-realm/api.js');
@@ -345,6 +345,424 @@ test('Battle.buildMany：重算不可用时 fail closed，不降级拼接三份�
   const { recalc } = stubBattlePresets(t, () => null);
   assert.deepEqual(new Battle().plan().presets([1, 2, 3]).buildMany(), []);
   assert.equal(recalc.mock.callCount(), 1);
+});
+
+test('Battle preset 策略：机甲替换、雷神同军种补位与独立军阵顺序', (t) => {
+  const raw = {
+    Armys: [
+      { ArmyId: 5001, Num: 1, Pos: 0, mechaId: 1001, isMecha: true },
+      { ArmyId: 501, Num: 10, Pos: 1 },
+      { ArmyId: 601, Num: 10, Pos: 2 },
+    ],
+    HeroIds: [11],
+    extraArmy: [{ ArmyId: 501, Num: 2 }],
+  };
+  const qualities = { 5001: 1, 9002: 1, 501: 5, 601: 1 };
+  const types = { 5001: 1, 9002: 1, 501: 2, 601: 2 };
+  const formation = { calls: [] };
+  const controller = {
+    getPreMarchByIndex: () => raw,
+    getFormationByIndex: () => 3,
+    getFormationV2ByIndex: () => 99,
+  };
+  const mecha = { ArmyId: 123456, mechaServerData: { marching: false } };
+  t.mock.method(l10n, 'tableRow', (_name, id) => ({ quality: qualities[id], type: types[id] }));
+  t.mock.method(l10n, 'tableRows', (name) =>
+    name === 'army' ? [{ id: 9002, mecha_id: 1002, level: 80, type: 101 }] : [],
+  );
+  t.mock.method(game, 'get', (name) => {
+    if (name === 'PresetMarchController') return { default: { instance: controller } };
+    if (name === 'DataCenter') {
+      return {
+        DATA: {
+          UserData: {
+            Level: 80,
+            userArmyForEach: (fn) =>
+              [{ ArmyId: 601, Normal: true, CanBattle: true, Data: { level: 2 } }].forEach(fn),
+          },
+        },
+      };
+    }
+    if (name === 'MechaController') {
+      return {
+        MechaController: {
+          getInstance: () => ({
+            getMyMechaList: (id) => (id === 1002 ? [mecha] : []),
+            getMechaStateByMecha: () => 3,
+          }),
+        },
+      };
+    }
+    if (name === 'FightFormationAdvController') {
+      return {
+        default: {
+          Instance: {
+            getAdvFormationMarching(id) {
+              formation.calls.push(id);
+              return id === 7;
+            },
+          },
+        },
+      };
+    }
+    return null;
+  });
+
+  const plan = new Battle().plan().preset(1, 0, {
+    mechas: [1002, 0, 0],
+    formations: [7, 8, 0],
+    skipLeiShen: true,
+  });
+  const built = plan.build();
+  assert.deepEqual(
+    built.armyListNew.map((item) => item.armyId),
+    [9002, 601, 601],
+  );
+  assert.equal(built.extraArmy.armyId, 601);
+  assert.equal(built.formationV2, 8);
+  assert.deepEqual(formation.calls, [7, 8]);
+
+  const independent = new Battle()
+    .plan()
+    .preset(1, 0, {
+      mechas: [0, 1002, 0],
+      formations: [8, 0, 0],
+      skipLeiShen: false,
+    })
+    .build();
+  assert.equal(independent.armyListNew[0].armyId, 9002, '跳过空档后仍选择首个可用机甲');
+  assert.equal(independent.formationV2, 8, '机甲与军阵配置分别独立生效');
+});
+
+test('Battle preset 机甲：严格使用配置中第一个可用项，不保留低优先级预设机甲', (t) => {
+  const controller = {
+    getPreMarchByIndex: () => ({
+      Armys: [{ ArmyId: 9202, Num: 1, Pos: 0, mechaId: 1002, isMecha: true }],
+      HeroIds: [],
+    }),
+    getFormationByIndex: () => 0,
+    getFormationV2ByIndex: () => 0,
+  };
+  const mechas = {
+    1001: { ArmyId: 111111, mechaServerData: { marching: false }, state: 3 },
+    1002: { ArmyId: 222222, mechaServerData: { marching: false }, state: 3 },
+  };
+  t.mock.method(l10n, 'tableRows', (name) =>
+    name === 'army'
+      ? [
+          { id: 9201, mecha_id: 1001, level: 80, type: 101 },
+          { id: 9202, mecha_id: 1002, level: 80, type: 101 },
+        ]
+      : [],
+  );
+  t.mock.method(game, 'get', (name) => {
+    if (name === 'PresetMarchController') return { default: { instance: controller } };
+    if (name === 'DataCenter') return { DATA: { UserData: { Level: 80 } } };
+    if (name === 'MechaController') {
+      return {
+        MechaController: {
+          getInstance: () => ({
+            getMyMechaList: (id) => (mechas[id] ? [mechas[id]] : []),
+            getMechaStateByMecha: (mecha) => mecha.state,
+          }),
+        },
+      };
+    }
+    return null;
+  });
+
+  const built = new Battle()
+    .plan()
+    .preset(1, 0, { mechas: [1001, 1002] })
+    .build();
+  assert.equal(built.armyListNew[0].armyId, 9201);
+});
+
+test('Battle preset 机甲：状态或权威 army 映射不匹配时按配置顺延并最终回退普通兵', (t) => {
+  let firstState = 0;
+  let firstArmyId = 9301;
+  let firstType = 101;
+  let firstLevel = 80;
+  let secondType = 101;
+  const controller = {
+    getPreMarchByIndex: () => ({
+      Armys: [{ ArmyId: 9300, Num: 1, Pos: 0, mechaId: 1000, isMecha: true }],
+      HeroIds: [],
+    }),
+    getFormationByIndex: () => 0,
+    getFormationV2ByIndex: () => 0,
+  };
+  t.mock.method(l10n, 'tableRow', () => ({ type: 1 }));
+  t.mock.method(l10n, 'tableRows', (name) =>
+    name === 'army'
+      ? [
+          { id: firstArmyId, mecha_id: 1001, level: firstLevel, type: firstType },
+          { id: 9302, mecha_id: 1002, level: 80, type: secondType },
+        ]
+      : [],
+  );
+  t.mock.method(game, 'get', (name) => {
+    if (name === 'PresetMarchController') return { default: { instance: controller } };
+    if (name === 'DataCenter') {
+      return {
+        DATA: {
+          UserData: {
+            Level: 80,
+            userArmyForEach: (fn) => [{ ArmyId: 9350, Normal: true, CanBattle: true }].forEach(fn),
+          },
+        },
+      };
+    }
+    if (name === 'MechaController') {
+      return {
+        MechaController: {
+          getInstance: () => ({
+            getMyMechaList: (id) => {
+              if (id === 1001)
+                return [
+                  { ArmyId: 111111, mechaServerData: { marching: false }, state: firstState },
+                ];
+              if (id === 1002)
+                return [{ ArmyId: 222222, mechaServerData: { marching: false }, state: 3 }];
+              return [];
+            },
+            getMechaStateByMecha: (mecha) => mecha.state,
+          }),
+        },
+      };
+    }
+    return null;
+  });
+
+  const selectedArmyId = () =>
+    new Battle()
+      .plan()
+      .preset(1, 0, { mechas: [1001, 1002] })
+      .build().armyListNew[0].armyId;
+
+  for (const state of [0, 1, 2, 4, 5, 99]) {
+    firstState = state;
+    assert.equal(selectedArmyId(), 9302, `状态 ${state} 必须顺延到第二候选`);
+  }
+  firstState = 3;
+  firstType = 1;
+  assert.equal(selectedArmyId(), 9302, '错误 type 的映射必须顺延到第二候选');
+
+  firstType = 101;
+  firstLevel = 79;
+  assert.equal(selectedArmyId(), 9302, '错误等级的映射必须顺延到第二候选');
+
+  firstLevel = 80;
+  firstArmyId = 0;
+  assert.equal(selectedArmyId(), 9302, '缺失 row.id 的映射必须顺延到第二候选');
+
+  firstType = 1;
+  secondType = 1;
+  assert.equal(selectedArmyId(), 9350, '全部候选无权威映射时必须回退同军种普通兵');
+});
+
+test('Battle preset 狂鲨：复用已有补位，否则用首个普通兵作种子并采用原生重算数量', (t) => {
+  let rawExtra = [];
+  let expectedSeed = { armyId: 9401, armyNum: 1 };
+  const controller = {
+    getPreMarchByIndex: () => ({
+      Armys: [
+        { ArmyId: 9403, Num: 8, Pos: 3 },
+        { ArmyId: 9401, Num: 8, Pos: 1 },
+      ],
+      HeroIds: [],
+      extraArmy: rawExtra,
+    }),
+    getFormationByIndex: () => 0,
+    getFormationV2ByIndex: () => 0,
+  };
+  t.mock.method(game, 'get', (name) => {
+    if (name === 'PresetMarchController') return { default: { instance: controller } };
+    if (name === 'FightFormationAdvController') {
+      return { default: { Instance: { getAdvFormationMarching: () => false } } };
+    }
+    return null;
+  });
+  t.mock.method(battlePreset, 'ok', () => true);
+  t.mock.method(battlePreset, 'recalc', (entry) => {
+    assert.deepEqual(entry.extraArmy, expectedSeed);
+    entry.extraArmy.armyNum = 37;
+    return entry;
+  });
+
+  const generated = new Battle()
+    .plan()
+    .preset(1, 0, { formations: [1001] })
+    .adjust()
+    .build();
+  assert.equal(generated.formationV2, 1001);
+  assert.deepEqual(generated.extraArmy, { armyId: 9401, armyNum: 37 });
+
+  rawExtra = [{ ArmyId: 9499, Num: 4 }];
+  expectedSeed = { armyId: 9499, armyNum: 4 };
+  const reused = new Battle()
+    .plan()
+    .preset(1, 0, { formations: [1001] })
+    .adjust()
+    .build();
+  assert.deepEqual(reused.extraArmy, { armyId: 9499, armyNum: 37 });
+});
+
+test('Battle preset 狂鲨：重算不可用或未产生正数补位时 fail closed', (t) => {
+  const controller = {
+    getPreMarchByIndex: () => ({
+      Armys: [{ ArmyId: 9501, Num: 8, Pos: 0 }],
+      HeroIds: [],
+      extraArmy: [],
+    }),
+    getFormationByIndex: () => 0,
+    getFormationV2ByIndex: () => 0,
+  };
+  t.mock.method(game, 'get', (name) => {
+    if (name === 'PresetMarchController') return { default: { instance: controller } };
+    if (name === 'FightFormationAdvController') {
+      return { default: { Instance: { getAdvFormationMarching: () => false } } };
+    }
+    return null;
+  });
+  let recalcAvailable = false;
+  t.mock.method(battlePreset, 'ok', () => recalcAvailable);
+  assert.deepEqual(
+    new Battle()
+      .plan()
+      .preset(1, 0, { formations: [1001] })
+      .adjust()
+      .build().armyListNew,
+    [],
+  );
+
+  recalcAvailable = true;
+  t.mock.method(battlePreset, 'recalc', (entry) => {
+    entry.extraArmy = null;
+    return entry;
+  });
+  assert.deepEqual(
+    new Battle()
+      .plan()
+      .preset(1, 0, { formations: [1001] })
+      .adjust()
+      .build().armyListNew,
+    [],
+  );
+});
+
+test('Battle preset 策略：预设仅雷神时从账号可用普通兵池按同军种补位', (t) => {
+  const controller = {
+    getPreMarchByIndex: () => ({ Armys: [{ ArmyId: 501, Num: 10, Pos: 0 }], HeroIds: [] }),
+    getFormationByIndex: () => 0,
+    getFormationV2ByIndex: () => 0,
+  };
+  const armies = [
+    { ArmyId: 701, Normal: true, CanBattle: true },
+    { ArmyId: 601, Normal: true, CanBattle: true },
+  ];
+  const rows = {
+    501: { quality: 5, type: 2 },
+    601: { quality: 1, type: 2 },
+    701: { quality: 1, type: 1 },
+  };
+  t.mock.method(l10n, 'tableRow', (_name, id) => rows[id] || null);
+  t.mock.method(game, 'get', (name) => {
+    if (name === 'PresetMarchController') return { default: { instance: controller } };
+    if (name === 'DataCenter') {
+      return { DATA: { UserData: { userArmyForEach: (fn) => armies.forEach(fn) } } };
+    }
+    return null;
+  });
+  const built = new Battle().plan().preset(1, 0, { skipLeiShen: true }).build();
+  assert.equal(built.armyListNew.length, 1);
+  assert.equal(built.armyListNew[0].armyId, 601);
+});
+
+test('Battle preset 策略：账号确无可用普通兵时 fail closed 为空阵', (t) => {
+  const controller = {
+    getPreMarchByIndex: () => ({ Armys: [{ ArmyId: 501, Num: 10, Pos: 0 }], HeroIds: [] }),
+    getFormationByIndex: () => 0,
+    getFormationV2ByIndex: () => 0,
+  };
+  const armies = [
+    { ArmyId: 501, Normal: true, CanBattle: true },
+    { ArmyId: 601, Normal: true, CanBattle: false },
+    { ArmyId: 701, Normal: false, CanBattle: true },
+  ];
+  t.mock.method(l10n, 'tableRow', (_name, id) => ({ quality: id === 501 ? 5 : 1, type: 2 }));
+  t.mock.method(game, 'get', (name) => {
+    if (name === 'PresetMarchController') return { default: { instance: controller } };
+    if (name === 'DataCenter') {
+      return { DATA: { UserData: { userArmyForEach: (fn) => armies.forEach(fn) } } };
+    }
+    return null;
+  });
+  assert.equal(
+    new Battle().plan().preset(1, 0, { skipLeiShen: true }).build().armyListNew.length,
+    0,
+  );
+});
+
+test('Battle minimal：不上雷神过滤 quality=5，且始终无机甲军阵', (t) => {
+  const armies = [
+    { ArmyId: 501, Normal: true, CanBattle: true, Data: { level: 1 } },
+    { ArmyId: 601, Normal: true, CanBattle: true, Data: { level: 2 } },
+  ];
+  t.mock.method(l10n, 'tableRow', (_name, id) => ({ quality: id === 501 ? 5 : 1 }));
+  t.mock.method(game, 'get', (name) =>
+    name === 'DataCenter'
+      ? { DATA: { UserData: { userArmyForEach: (fn) => armies.forEach(fn) } } }
+      : null,
+  );
+  const built = new Battle()
+    .plan()
+    .minimal({
+      mechas: [1001],
+      formations: [7],
+      skipLeiShen: true,
+    })
+    .build();
+  assert.equal(built.armyListNew[0].armyId, 601);
+  assert.equal(built.armyListNew[0].armyNum, 1);
+  assert.equal(built.formationV2, 0);
+  assert.deepEqual(built.heroList, []);
+});
+
+test('Battle preset 策略：军阵入选后在发送前二次占用则清零', (t) => {
+  let checks = 0;
+  const controller = {
+    getPreMarchByIndex: () => ({ Armys: [{ ArmyId: 601, Num: 10, Pos: 0 }], HeroIds: [] }),
+    getFormationByIndex: () => 0,
+    getFormationV2ByIndex: () => 0,
+  };
+  t.mock.method(l10n, 'tableRow', () => ({ quality: 1, type: 2 }));
+  t.mock.method(game, 'get', (name) => {
+    if (name === 'PresetMarchController') return { default: { instance: controller } };
+    if (name === 'MechaController') {
+      return {
+        MechaController: {
+          getInstance: () => ({
+            getMyMechaList: () => [{ ArmyId: 9001 }],
+            getMechaStateByMecha: () => 3,
+          }),
+        },
+      };
+    }
+    if (name === 'FightFormationAdvController') {
+      return { default: { Instance: { getAdvFormationMarching: () => ++checks > 1 } } };
+    }
+    return null;
+  });
+  t.mock.method(battlePreset, 'ok', () => true);
+  t.mock.method(battlePreset, 'recalc', (entry) => entry);
+  const built = new Battle()
+    .plan()
+    .preset(1, 0, { mechas: [1001], formations: [8] })
+    .adjust()
+    .build();
+  assert.equal(built.formationV2, 0);
+  assert.equal(checks, 2);
 });
 
 test('队长只审批勾选 UID；已加入 applicants 下一轮不再重复审批', async (t) => {

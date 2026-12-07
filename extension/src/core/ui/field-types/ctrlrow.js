@@ -85,7 +85,7 @@ function renderCtrlRow(val, fd, c, fid) {
       : '';
   // fd.label 缺位时不出标签格（整行宽度给控件），行名交 section 小标题承担
   const row =
-    `<div class="pc-row">` +
+    `<div class="pc-row${fd.stackNarrow ? ' pc-crstack' : ''}">` +
     (fd.label ? `<span class="pc-triolab">${fd.label}</span>` : '') +
     `<span class="pc-trio">${cells}</span></div>`;
   // 带列头：单根包裹头行+数据行（showIf data-dep 只标首根，双根直出会藏头不藏身）；无列头形态不变
