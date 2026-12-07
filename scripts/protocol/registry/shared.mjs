@@ -54,6 +54,11 @@ export default [
       },
       {
         name: 'CMD_PLAYER_INFO',
+        feat: 'secret-realm',
+        file: 'feats/activity/secret-realm/team.js',
+      },
+      {
+        name: 'CMD_PLAYER_INFO',
         feat: 'ui/field-types/uid-core',
         file: 'core/ui/field-types/uid-core.js',
       },
@@ -441,7 +446,7 @@ export default [
   {
     cmd: 10264,
     dir: 'S2C',
-    note: 'push 单封邮件（「遗迹区域刷新」开田信号，载荷是邮件本体）',
+    note: 'push 单封新邮件到达：载荷是邮件本体（mailType/title/sendTime…）。既当「有新邮件」唤醒信号（邮件自动已读），也当「遗迹区域刷新」开田信号（auto-farm）',
     src: '',
     fields: '',
     usages: [
@@ -454,6 +459,11 @@ export default [
         name: 'PUSH_SINGLE_MAIL',
         feat: 'domain-treasure',
         file: 'feats/activity/domain-treasure/constants.js',
+      },
+      {
+        name: 'PUSH_SINGLE_MAIL',
+        feat: 'mail-auto-read',
+        file: 'feats/player/mail-auto-read/constants.js',
       },
       {
         name: 'PUSH_SINGLE_MAIL',

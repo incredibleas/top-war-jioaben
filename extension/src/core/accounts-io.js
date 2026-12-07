@@ -45,7 +45,14 @@ export function parseToken(token) {
     const issuedAt = /^\d{13}$/.test(fields[4] || '') ? Number(fields[4]) : null;
     return { ok: !!(uid && platform), uid, serverId, platform, accountKey, issuedAt };
   } catch (e) {
-    return { ok: false, uid: null, serverId: null, platform: null, accountKey: null, issuedAt: null };
+    return {
+      ok: false,
+      uid: null,
+      serverId: null,
+      platform: null,
+      accountKey: null,
+      issuedAt: null,
+    };
   }
 }
 
@@ -252,16 +259,16 @@ export function mergeRecords(doc, records, now) {
 
 /**
  * 单账号导出（旧脚本 .txt 字段与顺序）：Uid 在安全整数内转数字，lastLoginTime 回秒。
+ * 不再写冗余的 `token` 别名（与 `serverInfoToken` 同值）：pocketcc 导入侧早已认 serverInfoToken，
+ * 旧脚本格式的文件仍需导入兼容，但导出不再面向旧外部工具。
  * @param {object} rec 库记录
  * @param {number} [now] updateTime 兜底
  * @returns {object}
  */
 export function serializeAccount(rec, now) {
-  const uidNum = /^\d+$/.test(rec.uid) && Number.isSafeInteger(Number(rec.uid))
-    ? Number(rec.uid)
-    : rec.uid;
+  const uidNum =
+    /^\d+$/.test(rec.uid) && Number.isSafeInteger(Number(rec.uid)) ? Number(rec.uid) : rec.uid;
   return {
-    token: rec.serverInfoToken,
     serverInfoToken: rec.serverInfoToken,
     serverId: Number(rec.serverId) || 0,
     platform: rec.platform || '',
