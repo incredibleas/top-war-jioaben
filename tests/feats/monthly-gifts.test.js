@@ -44,6 +44,7 @@ const orig = {
   tableRows: l10n.tableRows,
   dataGet: storage.data.get,
   dataSet: storage.data.set,
+  reactorIsRunning: reactor.isRunning,
 };
 
 const DAY_START = 1794585600; // 2026-11-14 00:00:00 服务器秒（UTC+8）
@@ -66,6 +67,10 @@ let roundController;
 function nextReset(from) {
   const t = from == null ? now : Number(from) || 0;
   return t ? t - ((t - 57600) % 86400) + 86400 : 0;
+}
+
+function nextWeek(from) {
+  return gameData.nextWeeklyResetTs(from == null ? now : from);
 }
 
 function applyStubs() {
@@ -124,7 +129,7 @@ beforeEach(() => {
   };
   monthly.resetForTest();
   refresh.resetForTest();
-  reactor.isRunning = reactorIsRunning;
+  reactor.isRunning = orig.reactorIsRunning;
 });
 
 afterEach(() => {
@@ -137,6 +142,7 @@ afterEach(() => {
   Object.assign(l10n, { tableReady: orig.tableReady, tableRows: orig.tableRows });
   storage.data.get = orig.dataGet;
   storage.data.set = orig.dataSet;
+  reactor.isRunning = orig.reactorIsRunning;
 });
 
 test('面板集成：至尊月卡与定时刷新已注册且挂入对应菜单分组', () => {
