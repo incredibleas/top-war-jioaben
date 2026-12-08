@@ -84,6 +84,11 @@ export default [
       },
       {
         name: 'CMD_ITEM_USE',
+        feat: 'quick-attack',
+        file: 'feats/battle/quick-attack/constants.js',
+      },
+      {
+        name: 'CMD_ITEM_USE',
         feat: 'quick-repair',
         file: 'feats/player/quick-repair/constants.js',
       },
@@ -275,6 +280,25 @@ export default [
     ],
   },
   {
+    cmd: 1026,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_GET_JION_ALL_RCTIME',
+        feat: 'fear-star-rally',
+        file: 'feats/player/fear-star-rally/constants.js',
+      },
+      {
+        name: 'CMD_GET_JION_ALL_RCTIME',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1205,
     dir: null,
     note: '',
@@ -290,6 +314,25 @@ export default [
         name: 'CMD_ALLIANCE_DEFEND',
         feat: 'quick-attack',
         file: 'feats/battle/quick-attack/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1345,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_CHANGE_HERO_SKILLS_INDEX',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+      {
+        name: 'CMD_CHANGE_HERO_SKILLS_INDEX',
+        feat: 'hero-loadout',
+        file: 'core/hero-loadout.js',
       },
     ],
   },
@@ -488,6 +531,25 @@ export default [
         name: 'CMD_PUSH_ONE_ACTIVITY',
         feat: 'activity-hub',
         file: 'core/activity-hub.js',
+      },
+    ],
+  },
+  {
+    cmd: 10906,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_HERO_INFO',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+      {
+        name: 'PUSH_HERO_INFO',
+        feat: 'hero-loadout',
+        file: 'core/hero-loadout.js',
       },
     ],
   },
