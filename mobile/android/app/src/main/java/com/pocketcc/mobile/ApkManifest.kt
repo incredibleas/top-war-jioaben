@@ -4,14 +4,10 @@ import org.json.JSONObject
 import java.io.IOException
 
 /**
- * APK 更新清单（OSS 上 mobile/<channel>/apk.json）的模型与校验。
+ * APK 更新清单（固定 custom-main 目录下 apk.json）的模型与校验。
  *
- * 校验刻意从严（Android 端尚未公开发布，不背历史包袱）：
- * - 通道必须与构建通道一致，防止把 snapshot 清单传到 release 目录；
- * - versionCode 必须与三段式版本号自洽；
- * - 发布件名必须与清单内容绑定（release：pocketcc-<ver>.apk.bin；
- *   snapshot：pocketcc-<ver>-<sha8>.apk.bin，sha8 与 sha256 前 8 位一致；
- *   .bin 后缀为绕开 OSS 默认域名对 .apk 的分发拦截，内容仍是 APK）。
+ * 通道必须严格为 custom-main，versionCode 必须与版本号自洽，发布件名必须采用
+ * pocketcc-<ver>-<sha8>.apk.bin 并与完整 sha256 绑定。
  *
  * 任一条不满足整份清单拒收，不做「猜一个」的兼容。
  */
@@ -32,7 +28,9 @@ data class ApkManifest(
      * @throws IOException 任一字段不合法
      */
     fun validate(expectedChannel: String): ApkManifest {
-        if (channel != expectedChannel) throw IOException("清单通道不符：$channel")
+        if (expectedChannel != ApkUpdatePolicy.CHANNEL || channel != ApkUpdatePolicy.CHANNEL) {
+            throw IOException("清单通道不符：$channel")
+        }
         val code = ApkUpdatePolicy.versionCodeOf(version) ?: throw IOException("版本号非法：$version")
         if (versionCode != code) throw IOException("versionCode 与版本号不符")
         if (!SHA256_RE.matches(sha256)) throw IOException("sha256 非法")

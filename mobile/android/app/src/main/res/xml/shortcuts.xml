@@ -11,7 +11,7 @@
         <intent
             android:action="com.pocketcc.mobile.action.CREDENTIALS"
             android:targetClass="com.pocketcc.mobile.MainActivity"
-            android:targetPackage="com.pocketcc.mobile" />
+            android:targetPackage="com.incredibleas.pocketcc" />
     </shortcut>
 
     <!-- 长按桌面图标 → 清除本机缓存的账号登录。 -->
@@ -24,7 +24,7 @@
         <intent
             android:action="com.pocketcc.mobile.action.CLEAR_LOGIN"
             android:targetClass="com.pocketcc.mobile.MainActivity"
-            android:targetPackage="com.pocketcc.mobile" />
+            android:targetPackage="com.incredibleas.pocketcc" />
     </shortcut>
 
     <!-- 长按桌面图标 → 导出 dashcam 录制/日志（排障用，不依赖游戏页）。 -->
@@ -37,10 +37,10 @@
         <intent
             android:action="com.pocketcc.mobile.action.EXPORT_DASHCAM"
             android:targetClass="com.pocketcc.mobile.MainActivity"
-            android:targetPackage="com.pocketcc.mobile" />
+            android:targetPackage="com.incredibleas.pocketcc" />
     </shortcut>
 
-    <!-- 长按桌面图标 → 检查 APK 更新（snapshot/release 通道生效，dev 包会提示不启用）。 -->
+    <!-- 长按桌面图标 → 从固定 custom-main 通道检查 APK 更新。 -->
     <shortcut
         android:shortcutId="check_update"
         android:enabled="true"
@@ -50,7 +50,7 @@
         <intent
             android:action="com.pocketcc.mobile.action.CHECK_UPDATE"
             android:targetClass="com.pocketcc.mobile.MainActivity"
-            android:targetPackage="com.pocketcc.mobile" />
+            android:targetPackage="com.incredibleas.pocketcc" />
     </shortcut>
 
 </shortcuts>

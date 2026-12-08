@@ -15,8 +15,10 @@ import javax.net.ssl.HttpsURLConnection
  */
 object PccHttps {
 
-    /** 升级通道所在 OSS 桶；换桶时与 PccBridge 同步。 */
-    const val ALLOWED_HOST = "pocketcc.oss-cn-beijing.aliyuncs.com"
+    /** 旧正文桶继续保留；APK 只允许杭州桶的固定 custom-main 目录。 */
+    const val BODY_HOST = "pocketcc.oss-cn-beijing.aliyuncs.com"
+    const val APK_HOST = "czc-topwar-jiaoben-update.oss-cn-hangzhou.aliyuncs.com"
+    const val APK_PATH_PREFIX = "/mobile/android/custom/main/"
 
     /**
      * 同步 GET（调用方自己放后台线程）。
@@ -92,14 +94,7 @@ object PccHttps {
 
     /** 建立连接并做基址白名单校验。 */
     private fun open(url: String, timeoutMs: Int): HttpsURLConnection {
-        val parsed = URL(url)
-        if (parsed.protocol != "https") throw IOException("https only")
-        if (!parsed.host.equals(ALLOWED_HOST, ignoreCase = true)) {
-            throw IOException("host not allowed: ${parsed.host}")
-        }
-        if (parsed.port != -1 && parsed.port != 443) {
-            throw IOException("port not allowed: ${parsed.port}")
-        }
+        val parsed = validateUrl(url)
         return (parsed.openConnection() as HttpsURLConnection).apply {
             connectTimeout = minOf(5000, timeoutMs)
             readTimeout = timeoutMs
@@ -107,6 +102,25 @@ object PccHttps {
             useCaches = false
             setRequestProperty("Cache-Control", "no-cache")
         }
+    }
+
+    /** URL 白名单：北京正文桶可沿用原路径；杭州 APK 桶必须位于固定目录且不带查询或片段。 */
+    internal fun validateUrl(url: String): URL {
+        val parsed = URL(url)
+        if (parsed.protocol != "https") throw IOException("https only")
+        if (parsed.port != -1 && parsed.port != 443) throw IOException("port not allowed: ${parsed.port}")
+        val bodyHost = parsed.host.equals(BODY_HOST, ignoreCase = true)
+        val apkHost = parsed.host.equals(APK_HOST, ignoreCase = true)
+        if (!bodyHost && !apkHost) throw IOException("host not allowed: ${parsed.host}")
+        val apkName = parsed.path.removePrefix(APK_PATH_PREFIX)
+        val allowedApkName = apkName == "apk.json" ||
+            Regex("^pocketcc-[0-9]+\\.[0-9]+\\.[0-9]+-[0-9a-f]{8}\\.apk\\.bin$").matches(apkName)
+        if (apkHost &&
+            (!parsed.path.startsWith(APK_PATH_PREFIX) || !allowedApkName || parsed.query != null || parsed.ref != null)
+        ) {
+            throw IOException("APK path not allowed: ${parsed.path}")
+        }
+        return parsed
     }
 
     /** 校验响应码并返回正文流。 */
