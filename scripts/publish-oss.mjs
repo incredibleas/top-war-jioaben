@@ -1,7 +1,7 @@
 // OSS 发布一条龙（仅构建期，零第三方依赖）：
 //   npm run publish:release      # 正式通道
 //   npm run publish:snapshot     # 快照通道
-// 职责：跑一次 release 构建 → 对远程体算 sha256/HMAC → 落「待上传件」到该通道的目录 → 生成/合并 latest.json
+// 职责：构建正文并生成 SHA-256、ECDSA 签名和旧壳兼容 HMAC，再落盘待上传的正文与 latest.json。
 //      → 自检升级地址三处同值 → 打印 OSS 控制台的上传清单与顺序。
 // 本脚本不直连 OSS：AccessKey 不落脚本、不进仓库，上传由控制台或 ossutil 手动执行（一次性配置见 extension/README.md）。
 // 清单判据（字段名、versions 归并、相对路径合法性、字段缺省）一律复用客户端的 core/update.js，两侧不留第二套口径。
@@ -11,10 +11,11 @@
 //   所以快照不会推给正式版用户。两条通道的**发布身份**不同：正式按版本号（升不升号由你拿主意，转正就重跑一次 publish:release），
 //   快照按「版本号@摘要前 8 位」：版本号可以长期钉在同一个号上，每次重发都是一份新正文（文件名与清单标签都跟着摘要走）。
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { assertUrl, makeLatest, parseLatest, shaTag } from '../extension/src/core/update.js';
+import { assertUrl, makeLatest, parseLatest, shaTag, verifyIntegrity } from '../extension/src/core/update.js';
+import { UPDATE_PUBKEY_SPKI, UPDATE_SIG_ALG } from '../extension/src/core/update-keys.js';
 
 /** @type {string} 仓库根目录（正斜杠、带尾斜杠） */
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -132,12 +133,10 @@ if (channel !== 'release' && pkgDir === PKG_DEFAULT) {
 /** @type {string} 真实分发壳目录（仅供展示；干跑时构建会被引到临时位，这里仍指人手上那一份） */
 const pkgReal = pkgDir;
 
-// 干跑绝不碰分发壳：出壳那一步会把本次传入的验签密钥一并内联进壳（dist/background.js），
-// 拿一把试跑的钥干跑一次，人手上那批壳就作废了（扩展 ID 没变、装上却恒定验签失败，属最难查的一类问题）。
-// 所以干跑时把壳构建到一个固定的临时位，只为取到那份与待传件同批的 remote.js 算摘要。
+// 干跑只在临时目录构建壳，不覆盖分发壳。
 if (dryRun) pkgDir = `${root}.reviewtmp/dryrun-pkg-${channel}`;
 
-/** @type {string} HMAC 密钥：同一个值既内联进壳、又用来签清单，缺一侧即客户端恒定验签失败 */
+/** @type {string} 仅用于为已分发的旧壳生成 HMAC 兼容字段，不下传到构建。 */
 const key = String(argVal('update-key') || process.env.PCC_UPDATE_KEY || '').trim();
 if (!key) {
   die(
@@ -146,14 +145,25 @@ if (!key) {
   );
 }
 
-/**
- * @type {string[]} 下发给构建的覆写参数：探测与正式构建共用同一份，保证「读到的配置」就是「构建用的配置」。
- *   通道一律显式传（目录与基址都由它派生），密钥也显式传（不依赖环境变量能否穿透两层 spawn），基址只在人显式给了才传。
- */
+const signKeyPath =
+  resolvePath(argVal('sign-key')) ||
+  resolvePath(process.env.PCC_SIGN_KEY_FILE) ||
+  `${root}.update-sign-key.pem`;
+const signPem = await mustRead(signKeyPath, '请通过 --sign-key 或 PCC_SIGN_KEY_FILE 指定现有正文签名私钥');
+let signingPrivateKey;
+let signingPublicKey;
+try {
+  signingPrivateKey = createPrivateKey(signPem);
+  signingPublicKey = createPublicKey(signingPrivateKey).export({ type: 'spki', format: 'der' }).toString('base64');
+} catch {
+  die('正文签名私钥不是合法的 PEM');
+}
+if (signingPublicKey !== UPDATE_PUBKEY_SPKI) die('正文签名私钥与客户端内置公钥不匹配');
+
+/** @type {string[]} 探测与正式构建共用同一份参数；不向构建传递签名密钥。 */
 const overrides = [`--channel=${channel}`];
 if (argVal('oss-base') !== undefined) overrides.push(`--oss-base=${argVal('oss-base')}`);
 if (pkgDir !== pkgDefault) overrides.push(`--out-dir=${pkgDir}`);
-overrides.push(`--update-key=${key}`);
 
 /**
  * 直跑一个 node 脚本并回 stdout；非零退出即中断
@@ -183,14 +193,14 @@ const probed = run(
   .split('\n')
   .pop();
 
-/** @type {{version?:string, channel?:string, ossBase?:string, keyConfigured?:boolean}} */
+/** @type {{version?:string, channel?:string, ossBase?:string, pubkeyConfigured?:boolean}} */
 let cfg;
 try {
   cfg = JSON.parse(probed || '{}');
 } catch {
   die(`读取升级配置失败：esbuild --print-update-config 输出不是 JSON（原文：${probed}）`);
 }
-if (!cfg.keyConfigured) die('构建侧没吃到密钥（检查 --update-key= 传参是否被截断）。');
+if (!cfg.pubkeyConfigured) die('构建侧未配置正文验签公钥');
 
 /** @type {string} 升级基址（客户端唯一信任的地址来源，永远来自壳内常量而非清单） */
 const base = String(cfg.ossBase || '');
@@ -247,6 +257,13 @@ if (!text.trim()) die('远程体为空，拒绝发布');
 const sha256 = createHash('sha256').update(text, 'utf8').digest('hex');
 const hmac = createHmac('sha256', key).update(text, 'utf8').digest('hex');
 const size = Buffer.byteLength(text, 'utf8');
+// WebCrypto 接收 IEEE P1363 格式，不接收 Node 默认的 DER 格式。
+const sig = sign('sha256', Buffer.from(`${version}\n${sha256}`, 'utf8'), {
+  key: signingPrivateKey,
+  dsaEncoding: 'ieee-p1363',
+}).toString('base64');
+const integrity = await verifyIntegrity(text, version, { sha256, sig });
+if (!integrity.ok) die(`正文签名自检失败：${integrity.reason}`);
 
 // ---- 4. 正文文件名：拿到摘要才定得了名，所以必放在 §3 之后 ----
 // 正式通道：名字只含版本号，一号一份，「你在用哪版」由版本号回答；同号重发属误操作（下面 §6 会给出警告）。
@@ -313,10 +330,12 @@ const manifestJson = makeLatest({
   file: file,
   sha256: sha256,
   hmac: hmac,
+  sig: sig,
+  sigAlg: UPDATE_SIG_ALG,
   size: size,
   notes: notes,
   prev: prev,
-  added: [{ ver: version, file: file, notes: notes, sha256: sha256, hmac: hmac }],
+  added: [{ ver: version, file: file, notes: notes, sha256: sha256, hmac: hmac, sig: sig }],
   publishedAt: new Date().toISOString(),
 });
 

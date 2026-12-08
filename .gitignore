@@ -4,6 +4,8 @@ extension/dist/
 # extension 的分发出口（extension/out/<通道>/{pocketcc-extension, oss}），不入公开仓库；dev 不出包，构建输出另在 extension/dist/
 extension/out/
 /release/
+/.update-sign-key.pem
+/.update-hmac-key
 
 # 临时/工具产物（逆向探测、IDE 快照、Windows 保留名误生成）
 ref_probe.mjs

@@ -28,18 +28,21 @@ function manifest(over = {}) {
     file: 'pocketcc-remote-1.0.0-aa11bb22.js',
     sha256: SHA_B,
     hmac: 'bb',
+    sig: 'BcD=',
     versions: [
       {
         ver: '1.0.0',
         file: 'pocketcc-remote-1.0.0-aa11bb22.js',
         sha256: SHA_B,
         hmac: 'bb',
+        sig: 'BcD=',
       },
       {
         ver: '1.0.0',
         file: 'pocketcc-remote-1.0.0-03b39054.js',
         sha256: SHA_A,
         hmac: 'aa',
+        sig: 'AbC=',
       },
     ],
     ...over,
@@ -179,9 +182,14 @@ test('tagsFor：同号多份正文靠 file 定位，标签不会张冠李戴', (
   assert.deepEqual(U.tagsFor(latest, '1.0.0', 'pocketcc-remote-1.0.0-03b39054.js'), {
     sha256: U.shaTag(SHA_A) + SHA_A.slice(8),
     hmac: 'aa',
+    sig: 'AbC=',
   });
   // 只给版本时命中顶层（=刚发的那一份），与 pickBundle 选目标同口径
-  assert.equal(U.tagsFor(latest, '1.0.0').sha256, U.shaTag(SHA_B) + SHA_B.slice(8));
+  assert.deepEqual(U.tagsFor(latest, '1.0.0'), {
+    sha256: U.shaTag(SHA_B) + SHA_B.slice(8),
+    hmac: 'bb',
+    sig: 'BcD=',
+  });
 });
 
 test('mergeVersions：同号不同摘要是两条发布物，都得留着；同摘要才以新为准', () => {

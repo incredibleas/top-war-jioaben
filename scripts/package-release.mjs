@@ -106,15 +106,18 @@ await cp(`${root}extension/assets`, `${outDir}/assets`, { recursive: true });
 
 // 5. manifest：version 以构建版本覆写（单一真相源仍是根 package.json），name 按通道覆写。
 //    名字与 ID 无关（ID 只由 key 派生），改名字不会换实例；tracked 那份写「（开发版）」，因为那个目录就是 dev 实体。
-//    key 也在此按通道注入：tracked 的 extension/manifest.json 存的是 dev key（日常加载的就是那个目录），
+//    key 优先采用显式 --manifest-key；未提供时仍按通道注入：tracked 的 extension/manifest.json 存的是 dev key，
 //    发布通道的 ID 放在 extension/channel-keys.json（只有公钥派生物、不含私钥）。
 //    扩展 ID 由 key 派生 ⇒ 改任何一条等于换一个全新实例（storage 从零开始），所以三条线一旦定稿就别再动。
 const manifest = JSON.parse(await readFile(`${root}extension/manifest.json`, 'utf8'));
 const packageName = argVal('package-name');
+const manifestKey = argVal('manifest-key');
 manifest.version = builtVersion;
 if (packageName !== undefined) manifest.name = packageName;
 else if (PKG_NAMES[channel]) manifest.name = PKG_NAMES[channel];
-if (channel !== 'dev') {
+if (manifestKey !== undefined) {
+  manifest.key = manifestKey;
+} else if (channel !== 'dev') {
   const keys = JSON.parse(await readFile(`${root}extension/channel-keys.json`, 'utf8'));
   if (!keys[channel]) {
     console.error(

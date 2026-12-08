@@ -258,20 +258,21 @@ test('shouldCheck：手动放行，定时轮受自动开关与最小间隔约束
 
 test('tagsFor：latest 用顶层标签，versions 条目用自己的，查不到则空', () => {
   const latest = manifest({
-    versions: [{ ver: '1.4.2', file: 'v.js', sha256: 'CC', hmac: 'DD' }],
+    sig: ' AbC= ',
+    versions: [{ ver: '1.4.2', file: 'v.js', sha256: 'CC', hmac: 'DD', sig: ' XyZ= ' }],
   });
-  assert.deepEqual(U.tagsFor(latest, '1.5.0'), { sha256: 'aa', hmac: 'bb' });
-  assert.deepEqual(U.tagsFor(latest, '1.4.2'), { sha256: 'cc', hmac: 'dd' }); // 小写口径
-  assert.deepEqual(U.tagsFor(latest, '1.0.0'), { sha256: '', hmac: '' });
-  assert.deepEqual(U.tagsFor(null, '1.5.0'), { sha256: '', hmac: '' });
+  const top = { sha256: 'aa', hmac: 'bb', sig: 'AbC=' };
+  const old = { sha256: 'cc', hmac: 'dd', sig: 'XyZ=' };
+  const empty = { sha256: '', hmac: '', sig: '' };
+  assert.deepEqual(U.tagsFor(latest, '1.5.0'), top);
+  assert.deepEqual(U.tagsFor(latest, '1.4.2'), old);
+  assert.deepEqual(U.tagsFor(latest, '1.0.0'), empty);
+  assert.deepEqual(U.tagsFor(null, '1.5.0'), empty);
   // 带 file 时按名字精确定位（快照通道同号多份靠这一维分开）：先命中顶层，再命中条目
-  assert.deepEqual(U.tagsFor(latest, 'whatever', 'pocketcc-remote-1.5.0.js'), {
-    sha256: 'aa',
-    hmac: 'bb',
-  });
-  assert.deepEqual(U.tagsFor(latest, 'whatever', 'v.js'), { sha256: 'cc', hmac: 'dd' });
+  assert.deepEqual(U.tagsFor(latest, 'whatever', 'pocketcc-remote-1.5.0.js'), top);
+  assert.deepEqual(U.tagsFor(latest, 'whatever', 'v.js'), old);
   // file 对不上时回落到按版本，旧调用方式行为不变
-  assert.deepEqual(U.tagsFor(latest, '1.4.2', 'nope.js'), { sha256: 'cc', hmac: 'dd' });
+  assert.deepEqual(U.tagsFor(latest, '1.4.2', 'nope.js'), old);
 });
 
 test('mergeVersions：同版本以新为准、降序排列、只留最近几条', () => {
@@ -302,6 +303,7 @@ test('makeLatest ↔ parseLatest：发布侧产物被客户端原样读回（清
     file: 'pocketcc-remote-1.5.0.js',
     sha256: 'DEADBEEF',
     hmac: 'CAFEBABE',
+    sig: ' AbC= ',
     size: 1234,
     notes: '修了个坑',
     min: '1.2.0',
@@ -335,7 +337,7 @@ test('makeLatest ↔ parseLatest：发布侧产物被客户端原样读回（清
     ['1.5.0', '1.4.0'],
   );
   // 客户端拿这份清单要能真跑出「下 1.5.0」的决策，并取到完整性标记与可拼地址
-  assert.deepEqual(U.tagsFor(back, '1.5.0'), { sha256: 'deadbeef', hmac: 'cafebabe' });
+  assert.deepEqual(U.tagsFor(back, '1.5.0'), { sha256: 'deadbeef', hmac: 'cafebabe', sig: 'AbC=' });
   const d = U.pickBundle({ readyVer: '1.4.0', latest: back, shellVer: '1.4.0' });
   assert.equal(d.action, 'download');
   assert.equal(
