@@ -423,6 +423,10 @@ export const PANEL_CSS = `
     .pc-fval{font-variant-numeric:tabular-nums;color:#9ecbff;opacity:.9;flex:0 0 auto;
       text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
     .pc-trio span.pc-ftri{flex:1 1 0;min-width:0;width:auto;text-align:right;}
+    @media (max-width:560px){
+      .pc-row.pc-crstack{flex-direction:column;align-items:stretch;gap:4px;}
+      .pc-row.pc-crstack > .pc-trio{width:100%;}
+    }
     /* 只读 text 字段的多行变体（fd.multiline，如次元矿洞今日进度）：标签在上、值整行，pre-line 保留换行不截断 */
     .pc-rowcol{flex-direction:column;align-items:flex-start;gap:2px;}
     .pc-fvalml{white-space:pre-line;overflow:visible;text-overflow:clip;text-align:left;flex:0 0 auto;width:100%;line-height:1.6;}

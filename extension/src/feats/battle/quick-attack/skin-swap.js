@@ -8,8 +8,8 @@
  *   A 预切（发兵前穿「出征皮」，让重算器吃到高上限）→ B 出征（902/1205）→ C 在途回切（行军一回包立刻穿「主战皮」，
  *   部队到达时身上是主战 buff）→ D 归位（按面板「待机皮肤」切回；普通出征挂在开始返程 state 3，
  *   驻留型增援/驻军不会返程——挂在到达后的首个非在途态：城市增援 2=ARRIVED、塔驻军 11=OCCUPY）。
- * 三连只有波1 是满编预设（有效战力），波2/波3 是 minimal 陪次数：不切皮、不入在途账本。
- * 每波恒 ≤2 发 855，只是落在 A 还是 D（待机=出征皮时 A 变 no-op、D 才发）。
+ * 三连以整批为切皮单位：开始只做一次 A，三条成功行军发送完只做一次 C；所有成功 marchId 都入账，
+ * 最后一条返程才做 D。波2/波3 的 minimal 不单独切皮，但必须入账以防第一队返程时提前归位。
  *
  * 报文实证 dashcam 20261126T011550-城皮切换（uid 14179309129759）：
  *   - 855 USE_CASTLE_FACE req {skinId, special:0} → resp {ret:0}；RT 49/50/56/61/65/71/128ms（7 样本，中位 61）；
@@ -108,6 +108,14 @@ const log = createLog('QUICK_ATTACK');
  * @type {Map<string, {skinId:number, since:number}>}
  */
 var pending = new Map();
+/** 当前快捷攻击批次仍在发送部队；批次开放期间即使账本暂空也不得提前切回待机皮。 */
+var batchOpen = false;
+/** 当前批次是否启用了有效切皮链；无效配置保持原流程零发包。 */
+var batchActive = false;
+/** 当前批次成功登记的行军数。 */
+var batchSuccess = 0;
+/** 畸形成功应答缺 marchId 时的占位序号；交给看门狗兜底，避免提前归位。 */
+var missingMarchSeq = 0;
 /** @type {Function|null} march.onStateChange 退订句柄（run 挂、pause 摘，防 resume 后重复注册） */
 var offMarch = null;
 /** @type {number} 相位 D 看门狗托管句柄（ctx.setTimeout 产物；-1=未挂） */
@@ -427,13 +435,70 @@ export async function afterMarchSwap(ctxC) {
     out.reason = r.skipped ? REASON.ALREADY : r.ok ? REASON.SWITCH : REASON.REJECTED;
     if (!r.ok) log.info('855 back-swap failed. code=%d;rt=%dms', r.code, r.rtMs);
   }
-  // 账本按「波1 已发出」记，与回切是否成功无关：相位 D 的待机皮归位必须发生
+  // 兼容单波旧入口：成功行军入账，与回切是否成功无关。
   if (trackMarch(o.marchId, plan.targetSkin, o.stay)) out.tracked = true;
   return out;
 }
 
 /**
- * 登记一条在途行军（满编波成功后的 marchId）。空 id 忽略（应答畸形不记账，防账本永挂）。
+ * 开启一串快捷攻击批次：只执行一次相位 A，并用 batchOpen 挡住发送期间的提前归位。
+ * @param {object} o preMarchSwap 的依赖面
+ * @returns {Promise<object>} preMarchSwap 结果
+ */
+export async function beginMarchBatch(o) {
+  batchOpen = false;
+  batchActive = false;
+  batchSuccess = 0;
+  var r = await preMarchSwap(o);
+  batchActive = !r.skipped || r.reason === REASON.ALREADY;
+  batchOpen = batchActive;
+  return r;
+}
+
+/**
+ * 把批次内每条成功行军立即登记。成功应答缺 id 时放入占位条目，防止在真实部队返程前切待机皮；
+ * 占位条目无法匹配 10019，只由 15 分钟看门狗清理。
+ * @param {string|number|null} marchId
+ * @param {boolean} [stay]
+ * @returns {boolean}
+ */
+export function trackBatchMarch(marchId, stay) {
+  if (!batchActive) return false;
+  var id = marchId;
+  if (id == null || id === '') {
+    id = '__missing_march_' + ++missingMarchSeq;
+    log.warn('successful march response without marchId, watchdog will restore idle skin');
+  }
+  var tracked = trackMarch(id, SKIN_UNSET, stay);
+  if (tracked) batchSuccess++;
+  return tracked;
+}
+
+/**
+ * 结束发送批次：所有部队都已完成发送后只执行一次相位 C；账本为空（零成功或发送期间已全部返程）时再归位。
+ * @param {object} o afterMarchSwap 的依赖面（无需 marchId）
+ * @returns {Promise<object>}
+ */
+export async function finishMarchBatch(o) {
+  var active = batchActive;
+  var success = batchSuccess;
+  batchOpen = false;
+  batchActive = false;
+  batchSuccess = 0;
+  if (!active) {
+    return { reason: 'batch-inactive', code: 0, rtMs: 0, landed: false, tracked: false };
+  }
+  if (!success) {
+    if (!pending.size) finishPending();
+    return { reason: 'batch-empty', code: 0, rtMs: 0, landed: false, tracked: false };
+  }
+  var r = await afterMarchSwap(Object.assign({}, o, { marchId: null }));
+  if (!pending.size) finishPending();
+  return r;
+}
+
+/**
+ * 登记一条在途行军（单波旧入口或批次内成功 marchId）。空 id 忽略；批次入口会先转成看门狗占位键。
  * stay=true 表示驻留型（增援/驻军）：部队到达目标就停在那里、不会自己返程，相位 D 改在到达后的
  * 首个非在途态销账（state 2=ARRIVED / 11=OCCUPY），而不是等 state 3/4。
  * @param {string|number|null} marchId 902/1205 应答 marchInfo.marchId
@@ -469,20 +534,23 @@ function armWatchdog() {
     watchdogId = -1;
     if (!pending.size) return;
     log.info('skin swap watchdog fired, ledger not empty. pending=%d', pending.size);
-    finishPending();
+    batchOpen = false;
+    batchActive = false;
+    batchSuccess = 0;
+    finishPending(true);
   }, PENDING_WATCHDOG_MS);
 }
 
 /**
  * 按待机档归位（相位 D 与「本波没打出去」两条入口共用）。
- * 账本非空 = 还有自己的满编波在途等它返程归位，此处绝不抢先（否则会抢在部队打到目标前把皮换掉）。
+ * 批次仍发送或账本非空 = 还有自己的部队待发送/在途，此处绝不抢先（否则会抢在部队打到目标前换皮）。
  * @param {object} o 依赖面 {cfg, net, signal?, gameData?, owned?}
  * @returns {Promise<{send:boolean, reason:string, code:number, rtMs:number, landed:boolean}>}
  */
 export async function restoreIdleSkin(o) {
   var oc = o || {};
   var out = { send: false, reason: 'pending-in-flight', code: 0, rtMs: 0, landed: false };
-  if (pending.size) return out;
+  if (batchOpen || pending.size) return out;
   var gd = oc.gameData || realGameData;
   var plan = decide(PHASE.home, oc, gd, true);
   out.reason = plan.reason;
@@ -496,9 +564,13 @@ export async function restoreIdleSkin(o) {
   return out;
 }
 
-/** 账本清空 → 按待机模式归位（planSwaps 在「待机=主战皮且已在主战皮」时直接判 skip，零发包） */
-function finishPending() {
+/** 账本清空 → 按待机模式归位（批次发送中除非看门狗强制收尾，否则保持出征皮） */
+function finishPending(force) {
+  if (batchOpen && !force) return;
   pending.clear();
+  if (host && host.ctx && watchdogId >= 0 && host.ctx.clearTimeout)
+    host.ctx.clearTimeout(watchdogId);
+  watchdogId = -1;
   var h = host;
   if (!h || !h.cfg || (h.alive && !h.alive())) return;
   restoreIdleSkin({
@@ -607,7 +679,7 @@ export function arm(h) {
       return;
     }
     pending.delete(id);
-    if (pending.size) return;
+    if (pending.size || batchOpen) return;
     if (watchdogId >= 0 && host.ctx && host.ctx.clearTimeout) host.ctx.clearTimeout(watchdogId);
     watchdogId = -1;
     finishPending();
@@ -625,6 +697,9 @@ export function disarm() {
   if (host && host.ctx && watchdogId >= 0) host.ctx.clearTimeout(watchdogId);
   watchdogId = -1;
   pending.clear();
+  batchOpen = false;
+  batchActive = false;
+  batchSuccess = 0;
   host = null;
 }
 

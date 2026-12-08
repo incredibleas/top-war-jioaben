@@ -72,6 +72,8 @@ import './feats/player/birthday-bless/index.js';
 import './feats/battle/quick-attack/index.js';
 import './feats/battle/imperial-decree/index.js';
 import './feats/battle/auto-defense/index.js';
+// 城堡原生弹窗内展示跨战区演习防守队列，并随弹窗生命周期注入/清理查看按钮。
+import './feats/battle/city-defense-intel/index.js';
 import './feats/system/chat/index.js';
 import './feats/system/scheduled-refresh/index.js';
 import './feats/system/map/global-map.js';

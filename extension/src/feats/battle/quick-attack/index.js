@@ -81,8 +81,9 @@
  * 而服务器按「发出时刻的上限」收兵、按「到达时刻的皮肤」结算。故面板开启后每满编波走四相位：
  *   A 预切出征皮（重算器吃到高上限）→ B 902 出征 → C 受理立即切回主战皮（部队带着主战 buff 到达）
  *   → D 开始返程按面板「待机皮肤」归位（比到家早 6–15s）；协议、RT 实测与全部取舍见同目录 skin-swap.js 头注释（报文实证）。
- * 三连只有波1 是满编有效战力（走 A→D 并入在途账本），波2/波3 的 minimal 陪次数不切皮；
- * 未启用/未选皮/两皮相同/皮未拥有 → 整条链短路（一个 855 也不发），行为与开关不存在时逐字节一致。
+ * 三连按整批走切皮链：批次开始只做一次 A，三个成功部队全部发送后只做一次 C；每条成功行军都登记在途，
+ * 最后一条返程后才做 D。波2/波3 的 minimal 只负责陪次数，不单独切皮；未启用/未选皮/两皮相同/皮未拥有
+ * → 整条链短路（一个 855 也不发），行为与开关不存在时逐字节一致。
  * 节奏（报文实证 dashcam 20261126T025211 / 031109 / 034023 / 035440-城皮切换）：服务器把 855 换皮也计入 902 那条
  * `march_time_control_info001`（“操作过快”）全局节奏，且是**一条全局时钟**：距上一发被受理的 855 ≤1.863s 的 902 全拒、
  * ≥2.012s 的全过（15 样本零重叠）。反向：855→855 实测 2.05s / 4.16s 均 ret=0（四场 21 发零被拒），
@@ -92,7 +93,7 @@
  * 两个间隔定档 2000（五场 15 样本按结果分隔干净：≤1.863s 全拒、≥2.012s 全过；探测档 1800 已被 dashcam
  * 20261126T035440 证伪：since855 1.37/1.82/1.86s 三发全限流）；每波 902 上线时
  * 把实际间隔记成 `since855` 进日志，日后想再压档直接按「间隔 → 过/拒」对表；仍撞限流 → 同一载荷退避重发（不限流类拒绝依旧“被拒即中止”，不拿空兵白打）；
- * 本波确定没打出去 → 按待机档归位（revertSkinOnAbort），不让皮整场停在出征皮。
+ * 批次零成功或中途终止 → finally 按待机档归位，不让皮整场停在出征皮。
  */
 import { sleep, parseData } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
@@ -102,6 +103,7 @@ import { reactor } from '../../../core/reactor.js';
 import { isTypingTarget } from '../../../core/hotkeys.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
+import { item } from '../../../core/item.js';
 import { SKIN_MARCH_GAP_MS } from '../../../core/march-rhythm.js';
 import { createTouchBar, normalizeTouchBarMode, normalizeTouchBarSlots } from './touch-bar.js';
 
@@ -110,15 +112,18 @@ import {
   CMD_ALLIANCE_DEFEND,
   CMD_GET_ASSISTANCE_DATA,
   CMD_ALLIANCE_GET_A_BUILDING_INFO,
+  CMD_ITEM_USE,
 } from './constants.js';
+import { createPanelButtonsController } from './panel-buttons.js';
+import { normalizeCastleQuickAttackPlan, buildButtonPlanList } from './plans.js';
 import {
   IDLE_MODE,
   SKIN_UNSET,
   REASON,
   normalizeSkinSwapCfg,
-  preMarchSwap,
-  afterMarchSwap,
-  restoreIdleSkin,
+  beginMarchBatch,
+  trackBatchMarch,
+  finishMarchBatch,
   loadOf,
   arm as armSkinSwap,
   disarm as disarmSkinSwap,
@@ -1245,7 +1250,13 @@ const MARCH_FALLBACK = {
 };
 
 /** @type {number} 三连次间间隔（毫秒，内置常量，不在面板配置）；与节奏闸同属一条服务器窗，取同档 2000 */
-const TRIPLE_INTERVAL_MS = 2000;
+const TRIPLE_INTERVAL_MS = 1200;
+
+/** 行动力池与自动打野共用的体力药候选；按库存最多者逐枚使用。 */
+const ACTION_ENERGY_TYPE = 1;
+const STAMINA_POTS = [600002, 600001, 700003, 700004];
+const ENERGY_REFILL_WAIT_MS = 3000;
+const ENERGY_REFILL_POLL_MS = 100;
 
 /**
  * 902 拒绝载荷里的「操作过快」限流键（报文实证 dashcam 20261126T025211-城皮切换：`code=3`、
@@ -1309,17 +1320,34 @@ function rejectErrKey(data) {
  *   与旧版无面板字段时的行为逐字节一致（零回归）。
  * @returns {object} { tripleIntervalMs, targets: { <key>: { enabled, marchTypes } }, skinSwap }
  */
+function normalizePvpId(value) {
+  var n = Number(value);
+  return isFinite(n) && n >= 0 && n <= 2147483647 ? Math.floor(n) : 0;
+}
+
 function buildModuleCfg(c) {
   var targets = {};
   QUICK_ATTACK_TARGETS.forEach(function (spec) {
     targets[spec.key] = { enabled: true, marchTypes: Object.assign({}, spec.marchTypes) };
   });
+  c = c || {};
   return {
     tripleIntervalMs: TRIPLE_INTERVAL_MS,
     touchBar: normalizeTouchBarMode(c && c.touchBar),
     touchBarSlots: normalizeTouchBarSlots(c && c.touchBarSlots),
     targets: targets,
-    skinSwap: normalizeSkinSwapCfg(c || {}),
+    castleQuickAttackPlans: [
+      normalizeCastleQuickAttackPlan(c.castleQuickAttack1Plan, 1),
+      normalizeCastleQuickAttackPlan(c.castleQuickAttack2Plan, 2),
+      normalizeCastleQuickAttackPlan(c.castleQuickAttack3Plan, 3),
+    ],
+    autoRefillStamina: !!c.quickAttackAutoRefillStamina,
+    battleStrategy: {
+      mechas: [c.PvpMecha1, c.PvpMecha2, c.PvpMecha3].map(normalizePvpId),
+      formations: [c.PvpAdvFormation1, c.PvpAdvFormation2, c.PvpAdvFormation3].map(normalizePvpId),
+      skipLeiShen: !!c.PvpSkipLeiShenArmy,
+    },
+    skinSwap: normalizeSkinSwapCfg(c),
   };
 }
 
@@ -1359,6 +1387,16 @@ var retryTimer = -1;
 
 /** @type {{spec:object, comp:object, target:object}|null} 当前在场面板；一次只展示一个，故单引用 */
 var activePanel = null;
+/** @type {ReturnType<createPanelButtonsController>|null} 目标面板四按钮控制器 */
+var panelButtons = null;
+/** @type {number} 当前出兵会话；目标切换/隐藏/pause 递增即取消所有 await 后续 */
+var dispatchSession = 0;
+/** @type {boolean} 任一键盘或面板出兵链正在执行 */
+var dispatchBusy = false;
+/** @type {{session:number,comp:object}|null} 原生一键上阵从目标弹窗切到 BattleEmPanel 的当前过渡 */
+var nativeAutoTransition = null;
+/** @type {number} 新版遗迹场景扫描定时器 */
+var ruinedScanTimer = -1;
 
 /** @type {ReturnType<createTouchBar>|null} 触屏快捷条实例（run 建 / pause 毁；DOM 生命周期跟 feat 运行态） */
 var touchBar = null;
@@ -1409,6 +1447,354 @@ function detachKey() {
   keyListening = false;
 }
 
+function cancelDispatch() {
+  dispatchSession++;
+  dispatchBusy = false;
+  if (panelButtons) panelButtons.setBusy(false);
+}
+
+function flowAlive(session) {
+  return aliveFn() && session === dispatchSession;
+}
+
+function actionEnergy() {
+  var energy = gameData.energy(ACTION_ENERGY_TYPE);
+  return energy && Number.isFinite(Number(energy.point)) ? Number(energy.point) : null;
+}
+
+/**
+ * 当前快攻目标的可靠行动力成本。老插件实证只对普通地图敌城读取
+ * UserData.getAttackCostEnergy(false)；跨服赛事不消费该池，其他目标也没有统一成本来源。
+ */
+function actionEnergyCost(spec, branch) {
+  if (!spec || spec.key !== 'city' || branch !== 'attack') return null;
+  var flags = marchApi.flags();
+  if (flags && (flags.tm || flags.master || flags.teamLegend || flags.ava || flags.eni))
+    return null;
+  var user = dataCenter && dataCenter.UserData;
+  if (!user || typeof user.getAttackCostEnergy !== 'function') return null;
+  try {
+    var cost = Number(user.getAttackCostEnergy(false));
+    return Number.isFinite(cost) && cost > 0 ? cost : null;
+  } catch (err) {
+    log.warn('read attack energy cost failed. %s', err && err.message);
+    return null;
+  }
+}
+
+async function waitEnergyIncrease(before, session) {
+  var deadline = Date.now() + ENERGY_REFILL_WAIT_MS;
+  while (flowAlive(session) && Date.now() < deadline) {
+    var current = actionEnergy();
+    if (current != null && current > before) return true;
+    await sleep(ENERGY_REFILL_POLL_MS, ctxRef && ctxRef.signal);
+  }
+  return false;
+}
+
+/**
+ * 首波上线前预留整批体力；不足时按自动打野口径逐枚补药，每枚状态落地后继续判断总额。
+ * @param {number} [waves] 本批直发行军波数；auto 单步缺省为 1
+ */
+async function ensureActionEnergy(spec, branch, session, waves) {
+  var perWave = actionEnergyCost(spec, branch);
+  if (perWave == null) return true;
+  var cost = perWave * Math.max(1, Number(waves) || 1);
+  while (flowAlive(session)) {
+    var current = actionEnergy();
+    if (current == null) {
+      log.warn('action energy unavailable, keep original march flow. key=%s', spec.key);
+      return true;
+    }
+    if (current >= cost) return true;
+    if (!cfg.autoRefillStamina) {
+      log.info('action energy insufficient, abort. current=%d;cost=%d;refill=off', current, cost);
+      return false;
+    }
+    var pot = item.pickMostHeld(STAMINA_POTS);
+    if (!pot) {
+      log.info(
+        'action energy insufficient and no stamina potion held. current=%d;cost=%d',
+        current,
+        cost,
+      );
+      return false;
+    }
+    var ret = await net.sendGuarded(CMD_ITEM_USE, { itemid: pot.itemId, amount: 1 });
+    if (!flowAlive(session)) return false;
+    if (!ret || !ret.ok) {
+      log.info(
+        'stamina potion rejected, abort march. itemId=%d;code=%s;data=%s',
+        pot.itemId,
+        ret && ret.code,
+        ret && ret.data,
+      );
+      return false;
+    }
+    log.info('used stamina potion for quick attack. itemId=%d', pot.itemId);
+    if (!(await waitEnergyIncrease(current, session))) {
+      log.info('stamina update timeout, abort march. itemId=%d;before=%d', pot.itemId, current);
+      return false;
+    }
+  }
+  return false;
+}
+
+function findNamedNode(root, names) {
+  if (!root) return null;
+  if (names.indexOf(root.name) >= 0) return root;
+  var children = root.children || [];
+  for (var i = 0; i < children.length; i++) {
+    var found = findNamedNode(children[i], names);
+    if (found) return found;
+  }
+  return null;
+}
+
+function buttonNodeOf(value) {
+  return value && value.node ? value.node : value || null;
+}
+
+function buttonUsable(node) {
+  if (!node || node.activeInHierarchy === false || node.active === false) return false;
+  var button =
+    typeof cc !== 'undefined' && cc.Button && node.getComponent
+      ? node.getComponent(cc.Button)
+      : null;
+  return !!button && button.interactable !== false;
+}
+
+/** 原生战斗面板初始化的最长等待时间；兼容同步 onShow 与异步 prefab/UI 加载。 */
+const NATIVE_AUTO_PANEL_TIMEOUT_MS = 2000;
+/** StartFight 后原生风险确认框的出现窗口（老插件同口径，只检查一次）。 */
+const NATIVE_AUTO_CONFIRM_DELAY_MS = 500;
+
+/**
+ * 原生一键上阵的普通兵候选池。不上雷神必须在 BattleItemData 创建前过滤，
+ * 让 QuickArmyEnterBtn 从源头看不到 quality=5；不能等 StartFight 生成阵容后删格，否则 UI、容量和请求会失配。
+ */
+function nativeAutoArmies(WorldUtils, skipLeiShen) {
+  var armies = WorldUtils.getAttackerMyArmys();
+  if (!skipLeiShen) return armies;
+  if (!Array.isArray(armies)) return [];
+  return armies.filter(function (item) {
+    var army = item && item.ArmyData;
+    if (!army) return false;
+    return Number(army.quality != null ? army.quality : army.Quality) !== 5;
+  });
+}
+
+/**
+ * 一键上阵只走游戏已验证的 PVP 原生链：构造 BattleData(PVP) →
+ * WorldUtils.startBattleWithCampMarchCheck → 等 BattleEmPanel.onShow →
+ * QuickArmyEnterBtn.onClick → StartFight。任一运行时符号或面板契约漂移均停，不降级为 PocketCC 发包链。
+ */
+async function runNativeAutoStep(spec, comp, session, stepNo) {
+  var battlePanelMod = game.get('BattleEmPanel');
+  var BattleEmPanel = battlePanelMod && battlePanelMod.default;
+  var modelMod = game.get('NWorldMapModel');
+  var marchCommon = game.get('NWorldMapMarchCommon');
+  var worldUtilsMod = game.get('WorldUtils');
+  var battleMod = game.get('BattleData');
+  var WorldUtils = worldUtilsMod && worldUtilsMod.default;
+  var BattleData = battleMod && battleMod.BattleData;
+  var BattleItemData = battleMod && battleMod.BattleItemData;
+  var BattleType = battleMod && battleMod.BattleType;
+  var tile = comp && comp.tileInfo;
+  var user = dataCenter && dataCenter.UserData;
+  var cityModel = modelMod && modelMod.default && modelMod.default.instance;
+  var marchType = marchCommon && marchCommon.NMarchType;
+
+  if (
+    spec.key !== 'city' ||
+    !BattleEmPanel ||
+    !BattleEmPanel.prototype ||
+    !WorldUtils ||
+    typeof WorldUtils.getAttackerMyArmys !== 'function' ||
+    typeof WorldUtils.startBattleWithCampMarchCheck !== 'function' ||
+    !BattleData ||
+    !BattleItemData ||
+    !BattleType ||
+    !cityModel ||
+    typeof cityModel.getCityInfoByTileId !== 'function' ||
+    !marchType ||
+    marchType.ATTACK_PLAYER == null ||
+    !tile ||
+    tile.id == null ||
+    tile.tileX == null ||
+    tile.tileY == null ||
+    !user ||
+    typeof cc === 'undefined' ||
+    typeof cc.v2 !== 'function'
+  ) {
+    log.warn(
+      'native auto unavailable: PVP runtime contract missing. key=%s;step=%d',
+      spec.key,
+      stepNo,
+    );
+    return false;
+  }
+
+  var city = cityModel.getCityInfoByTileId(tile.id);
+  if (!city) {
+    log.warn('native auto unavailable: city info missing. key=%s;step=%d', spec.key, stepNo);
+    return false;
+  }
+
+  var panel = null;
+  var resolvePanel;
+  var panelReady = new Promise(function (resolve) {
+    resolvePanel = resolve;
+  });
+  var restore = wrapProto(BattleEmPanel.prototype, 'onShow', function (shown) {
+    if (!panel) {
+      panel = shown;
+      resolvePanel(shown);
+    }
+  });
+  var transition = { session: session, comp: comp };
+  nativeAutoTransition = transition;
+  try {
+    var attackerArmies = nativeAutoArmies(WorldUtils, cfg.battleStrategy.skipLeiShen);
+    if (!attackerArmies.length) {
+      log.warn('native auto unavailable: no eligible army. key=%s;step=%d', spec.key, stepNo);
+      return false;
+    }
+    var attacker = new BattleItemData(user.UID, user.Name, 0, null, user.ICONURL, attackerArmies);
+    var defender = new BattleItemData(0, city.name, 0, null, city.Avatarurl, []);
+    var otherData = {
+      targetPos: cc.v2(tile.tileX, tile.tileY),
+      enemyInfo: city,
+      marchType: marchType.ATTACK_PLAYER,
+    };
+    var battleData = new BattleData(BattleType.PVP, attacker, defender, otherData);
+    WorldUtils.startBattleWithCampMarchCheck(battleData);
+
+    panel = await Promise.race([
+      panelReady,
+      sleep(NATIVE_AUTO_PANEL_TIMEOUT_MS).then(function () {
+        return null;
+      }),
+    ]);
+    if (!flowAlive(session)) return false;
+    if (!panel) {
+      log.warn('native auto BattleEmPanel timed out. key=%s;step=%d', spec.key, stepNo);
+      return false;
+    }
+
+    var quickNode = panel.QuickArmyEnterBtnNode;
+    var quick = quickNode && quickNode._components && quickNode._components[0];
+    if (!quick || typeof quick.onClick !== 'function' || typeof panel.StartFight !== 'function') {
+      log.warn('native auto panel contract missing. key=%s;step=%d', spec.key, stepNo);
+      return false;
+    }
+
+    quick.onClick.call(quick);
+    if (!flowAlive(session)) return false;
+    panel.StartFight.call(panel);
+    log.info('native auto dispatched. key=%s;step=%d', spec.key, stepNo);
+
+    await sleep(NATIVE_AUTO_CONFIRM_DELAY_MS);
+    if (!flowAlive(session) || typeof cc.find !== 'function') return true;
+    var confirmNode = cc.find('UICanvas/TipsLayer/ConfirmPanel');
+    var confirm =
+      confirmNode && confirmNode.getComponent && confirmNode.getComponent('ConfirmPanel');
+    if (confirm && confirm.MarkToggle && typeof confirm.OnSureClick === 'function') {
+      confirm.MarkToggle.isChecked = true;
+      confirm.OnSureClick();
+      log.info('native auto confirmation accepted. key=%s;step=%d', spec.key, stepNo);
+    }
+    return true;
+  } catch (err) {
+    log.warn('native auto transition threw. key=%s;step=%d', spec.key, stepNo, err);
+    return false;
+  } finally {
+    restore();
+    if (nativeAutoTransition === transition) nativeAutoTransition = null;
+  }
+}
+
+function mountButtons(spec, comp) {
+  if (!panelButtons || !comp || !comp.node) return;
+  // 四按钮只进入已取得真实结构证据的敌城与遗迹攻击面板；其它目标继续保留原键盘能力。
+  if (spec.key !== 'city' && spec.key !== 'site' && spec.key !== 'siteDetail') {
+    panelButtons.hide();
+    return;
+  }
+  var root = comp.node;
+  var attack =
+    buttonNodeOf(comp.BtnAttack || comp.btnAttack) ||
+    findNamedNode(root, ['BtnAttack', 'btnAttack']);
+  var layout =
+    buttonNodeOf(comp.BtnLayout) ||
+    findNamedNode(root, ['BtnLayout', 'btnLayout']) ||
+    (attack && attack.parent);
+  if (!layout || !buttonUsable(attack)) {
+    panelButtons.hide();
+    return;
+  }
+  if (spec.key === 'city' && Number(comp._btnType) !== 0) {
+    panelButtons.hide();
+    return;
+  }
+  if ((spec.key === 'site' || spec.key === 'siteDetail') && spec.gate) {
+    try {
+      var branch = spec.branchOf ? spec.branchOf(comp) : null;
+      // WorldSiteDetailPanel 只给遗迹视图挂按钮；堡垒等其它视图仍保留原键盘能力。
+      if (
+        (spec.key === 'siteDetail' && branch !== 'relic') ||
+        (spec.branchOf && !branch) ||
+        spec.gate(comp, branch)
+      ) {
+        panelButtons.hide();
+        return;
+      }
+    } catch (err) {
+      log.warn('site button gate threw, hide buttons. key=%s', spec.key, err);
+      panelButtons.hide();
+      return;
+    }
+  }
+  panelButtons.show(comp, layout, attack);
+}
+
+function scanRuinedPanel() {
+  if (!aliveFn() || typeof cc === 'undefined' || !cc.director) return;
+  var scene = cc.director.getScene();
+  if (!scene) return;
+  var stack = [scene];
+  var spec = QUICK_ATTACK_TARGETS.filter(function (item) {
+    return item.key === 'site';
+  })[0];
+  while (stack.length) {
+    var root = stack.pop();
+    if (!root) continue;
+    var children = root.children || [];
+    for (var j = 0; j < children.length; j++) stack.push(children[j]);
+    if (root.name !== 'WorldRuinedbuildPanel' || root.activeInHierarchy === false) continue;
+    var comps = root._components || [];
+    for (var i = 0; i < comps.length; i++) {
+      var comp = comps[i];
+      var site = comp && comp._siteData;
+      if (!site || Number(site.State) !== WORLD_SITE_STATE_FIGHT) continue;
+      var attack =
+        buttonNodeOf(comp.BtnAttack || comp.btnAttack) ||
+        findNamedNode(root, ['BtnAttack', 'btnAttack']);
+      // 新版遗迹没有稳定类名和已验证动作实现，只在“战斗态 + 原生攻击按钮可见可点”双证据下登记。
+      if (!buttonUsable(attack)) continue;
+      var target = readSiteTarget(comp);
+      if (!target) continue;
+      if (!activePanel || activePanel.comp !== comp) {
+        cancelDispatch();
+        activePanel = { spec: spec, comp: comp, target: target, ruined: true };
+        mountButtons(spec, comp);
+      }
+      return;
+    }
+  }
+  if (activePanel && activePanel.ruined) onPanelDisable(activePanel.comp);
+}
+
 // ── 面板 onShow / onDisable 包装（拦在面板自己身上）─────────────────────
 /**
  * 面板出现：让游戏原 onShow 先跑（填好 tileInfo / _siteData），再把目标登记进 activePanel。
@@ -1433,8 +1819,10 @@ function onPanelShow(spec, comp) {
     return;
   }
 
-  // 监听已由 run 常驻挂载（window 捕获），这里只登记面板；悬空引用由按键时的在场校验兜底
+  // 目标切换必须取消旧会话；迟到应答不能继续向新目标发送后续波次。
+  if (!activePanel || activePanel.comp !== comp) cancelDispatch();
   activePanel = { spec: spec, comp: comp, target: target };
+  mountButtons(spec, comp);
   // info：每次手动开面板一条，是「按键为什么有/没有反应」的第一现场（debug 档默认不进日志流）
   log.info(
     'panel active. key=%s;x=%d;y=%d;siteId=%s',
@@ -1470,10 +1858,17 @@ function readTileTarget(tile) {
  * @param {object} comp 面板组件实例（this）
  */
 function onPanelDisable(comp) {
-  if (activePanel && activePanel.comp === comp) {
-    activePanel = null;
-    syncTouchBar();
-  }
+  if (!activePanel || activePanel.comp !== comp) return;
+  var nativeTransition =
+    nativeAutoTransition &&
+    nativeAutoTransition.comp === comp &&
+    nativeAutoTransition.session === dispatchSession;
+  activePanel = null;
+  syncTouchBar();
+  // 原生 BtnAttack 正常会先关闭目标弹窗再同步打开 BattleEmPanel；只有这一个当前会话的过渡不自取消。
+  // pause 仍直接 cancelDispatch；期间若出现另一目标，onPanelShow 因 activePanel 为空也会取消当前会话。
+  if (!nativeTransition) cancelDispatch();
+  if (panelButtons) panelButtons.hide(comp);
 }
 
 /**
@@ -1573,6 +1968,8 @@ function unhookAll() {
   hooks.clear();
   detachKey();
   activePanel = null;
+  cancelDispatch();
+  if (panelButtons) panelButtons.hide();
 }
 
 // ── 键盘分派 ───────────────────────────────────────────────────────────
@@ -1656,6 +2053,64 @@ function adoptLivePanel() {
   return null;
 }
 
+function dispatchPlans(spec, target, comp, planList) {
+  if (dispatchBusy) return false;
+  var branch = null;
+  if (spec.branchOf) {
+    try {
+      branch = spec.branchOf(comp) || null;
+    } catch (err) {
+      log.warn('branch resolver threw, skip. key=%s', spec.key, err);
+      return false;
+    }
+    if (!branch) return false;
+  }
+  if (spec.gate) {
+    var why = null;
+    try {
+      why = spec.gate(comp, branch);
+    } catch (err) {
+      log.warn('panel gate threw, send anyway. key=%s', spec.key, err);
+    }
+    if (why) {
+      log.info(
+        'attack blocked by panel gate. key=%s;branch=%s;reason=%s;x=%d;y=%d',
+        spec.key,
+        branch || 'attack',
+        why,
+        target.x,
+        target.y,
+      );
+      return false;
+    }
+  }
+  var session = ++dispatchSession;
+  dispatchBusy = true;
+  if (panelButtons) panelButtons.setBusy(true);
+  attackFlow(spec, target, planList, branch, comp, session)
+    .catch(function (err) {
+      log.warn('attack flow threw!', err);
+    })
+    .finally(function () {
+      if (session !== dispatchSession) return;
+      dispatchBusy = false;
+      if (panelButtons) panelButtons.setBusy(false);
+    });
+  return true;
+}
+
+function onPanelButton(index) {
+  if (!activePanel || !aliveFn()) return;
+  var values =
+    index < 3 ? [cfg.castleQuickAttackPlans[index]] : cfg.castleQuickAttackPlans.slice(0, 3);
+  dispatchPlans(
+    activePanel.spec,
+    activePanel.target,
+    activePanel.comp,
+    buildButtonPlanList(values),
+  );
+}
+
 /**
  * keydown 分派：校验在场面板 -> 解热键 -> 交给 dispatchFire（与触屏快捷条共用执行体）。
  * @param {KeyboardEvent} e 键盘事件
@@ -1675,6 +2130,7 @@ function onKeyDown(e) {
       return;
     }
     activePanel = adopted;
+    mountButtons(adopted.spec, adopted.comp);
     log.info(
       'panel adopted at keypress. key=%s;x=%d;y=%d',
       adopted.spec.key,
@@ -1726,53 +2182,13 @@ function dispatchFire(digit, triple) {
   var target = activePanel.target;
   var comp = activePanel.comp;
 
-  // 面板态分支（可选 spec.branchOf）：一个面板吃两个动作时先定本轮发哪个行军类型（如钢铁战车上阵/进攻），
-  // 再连同分支一起交给前置闸与发包链。判据抛错/无动作时直接收摊：发错动作比不发难查得多。
-  var branch = null;
-  if (spec.branchOf) {
-    try {
-      branch = spec.branchOf(comp) || null;
-    } catch (err) {
-      log.warn('branch resolver threw, skip. key=%s', spec.key, err);
-      return;
-    }
-    if (!branch) {
-      log.info('panel offers no action, skip. key=%s', spec.key);
-      return;
-    }
-  }
-
-  // 面板态前置闸（可选 spec.gate，收 branch）：游戏自己就会拦的场景（次数用完/黑名单/非本服飞船）不白发 902。
-  // 闸内只读面板已有数据，抛错时按放行处理（宁被服务器拒也不因判据异常而静默失灵）。
-  if (spec.gate) {
-    var why = null;
-    try {
-      why = spec.gate(comp, branch);
-    } catch (err) {
-      log.warn('panel gate threw, send anyway. key=%s', spec.key, err);
-    }
-    if (why) {
-      log.info(
-        'attack blocked by panel gate. key=%s;branch=%s;reason=%s;x=%d;y=%d',
-        spec.key,
-        branch || 'attack',
-        why,
-        target.x,
-        target.y,
-      );
-      return;
-    }
-  }
-
   var planList = [{ kind: 'preset', index: digit }];
   // Shift/长按 = 三连；一键一包的场景（spec.noTriple，如钢铁战车同地块重复派必被游戏自拦）让位，不白掉两波队列名额
   if (triple && !spec.noTriple) {
     planList.push({ kind: 'minimal' }, { kind: 'minimal' });
   }
 
-  attackFlow(spec, target, planList, branch, comp).catch(function (err) {
-    log.warn('attack flow threw!', err);
-  });
+  dispatchPlans(spec, target, comp, planList);
 }
 
 /**
@@ -1827,33 +2243,6 @@ function barWatch() {
 }
 
 /**
- * 本波确定没打出去时的收尾：A 相真切过出征皮就把皮按待机档归位。
- * 报文实证 dashcam 20261126T025211：902 被拒时相位 C（只在回包 ok 时跑）不执行，皮整场停在出征皮
- * ——下一波只能拿一行 `pre skip already-on-target` 兼说“其实上一波没打”。
- * 账本里还有在途波次时 restoreIdleSkin 自己会让位给相位 D，不抢切。
- * @param {boolean} full 本波是否满编（只有满编波才会走 A 相）
- * @param {object|null} swap preMarchSwap 产物
- * @returns {Promise<void>}
- */
-async function revertSkinOnAbort(full, swap) {
-  if (!full || !swap || swap.skipped || swap.reason !== REASON.SWITCH) return;
-  var r = await restoreIdleSkin({
-    cfg: cfg.skinSwap,
-    net: net,
-    signal: ctxRef && ctxRef.signal,
-  });
-  // 真发了包（切成果/被拒）才 info；链不在场、已在目标皮、账本非空（交相位 D）都是循环态 no-op
-  var emit = r.reason === REASON.SWITCH || r.reason === REASON.REJECTED ? log.info : log.debug;
-  emit(
-    'skin revert after abort. reason=%s;landed=%s;code=%d;rt=%dms',
-    r.reason,
-    r.landed,
-    r.code,
-    r.rtMs,
-  );
-}
-
-/**
  * 一串行军流程：串行逐发、同步等待回包，永不 reject。每发前复查闸门（存活/行军槽/902 在途/兵量），
  * 发空兵或被拒即中止后续（不派空兵打世界目标）；**例外**：`march_time_control_info001` 是服务器瞬时限流，
  * 同一载荷退避重发最多 RATE_RETRY_MAX 次（不拉黑、不掉整串三连）；本发回包后 sleep(tripleIntervalMs) 再发下一发。
@@ -1863,9 +2252,17 @@ async function revertSkinOnAbort(full, swap) {
  * @param {string} [branch] 面板态分支键（spec.branchOf 给出）；缺省时按地块实体类型分流
  * @param {object} [comp] 面板组件实例（capacity 读取器要现读面板字段）
  */
-async function attackFlow(spec, target, planList, branch, comp) {
-  var t = (cfg.targets[spec.key] && cfg.targets[spec.key].marchTypes) || {};
+async function attackFlow(spec, target, planList, branch, comp, session) {
   var key = branch || pickBranch(spec, target);
+  // auto 不依赖 PocketCC 的 marchType、容量读取、编队构造或发包链；无论成败都在本步结束整串。
+  if (planList.length && planList[0].kind === 'auto') {
+    if (await ensureActionEnergy(spec, key, session)) {
+      await runNativeAutoStep(spec, comp, session, 1);
+    }
+    return;
+  }
+
+  var t = (cfg.targets[spec.key] && cfg.targets[spec.key].marchTypes) || {};
   var base = t[key] | 0;
   if (!base) {
     log.warn('no marchType configured, abort. key=%s;branch=%s', spec.key, key);
@@ -1898,7 +2295,7 @@ async function attackFlow(spec, target, planList, branch, comp) {
     } catch (err) {
       log.warn('capacity reader threw, send without cap. key=%s;branch=%s', spec.key, key, err);
     }
-    if (!aliveFn()) return;
+    if (!flowAlive(session)) return;
     if (cap && cap.blocked) {
       log.info('target not reinforceable, abort. key=%s;branch=%s', spec.key, key);
       return;
@@ -1927,208 +2324,222 @@ async function attackFlow(spec, target, planList, branch, comp) {
     }
   }
 
-  for (var i = 0; i < planList.length; i++) {
-    if (!aliveFn()) return;
+  // 首波前一次性预留整批体力，避免 815 后的本地快照只够下一波、第三波才被服务器拒绝。
+  // auto 会调用游戏原生出征并结束本串，但它本身同样消耗一波体力，故计入 energyWaveCount；
+  // 它不经本模块的 902 回包链，仍不计入切皮账本使用的 directWaveCount。
+  var directWaveCount = 0;
+  var energyWaveCount = 0;
+  var presetIndex = null;
+  for (var p = 0; p < planList.length; p++) {
+    energyWaveCount++;
+    if (planList[p].kind === 'auto') break;
+    directWaveCount++;
+    if (presetIndex == null && planList[p].kind === 'preset') presetIndex = planList[p].index;
+  }
+  if (
+    energyWaveCount &&
+    (!(await ensureActionEnergy(spec, key, session, energyWaveCount)) || !flowAlive(session))
+  )
+    return;
 
-    if (!march.canMarch()) {
-      log.info('no free march slot, abort. key=%s;step=%d', spec.key, i + 1);
-      return;
-    }
-    if (net.isSending(cmd)) {
-      log.info('march in flight, abort. key=%s;step=%d;cmd=%d', spec.key, i + 1, cmd);
-      return;
-    }
-    // 同地块唯一闸（spec.uniqueTarget）：面板自己的第一道闸就是「该点已有本人行军」→ xl_fight_error_03 且不发。
-    // 放在切皮之前查，免得白切一趟城皮；gate 是同步的，这条要 await march 快照，故落在流程里。
-    if (unique && (await busyMarchAt(target, spec.uniqueTypes, spec.uniqueScope))) {
-      log.info(
-        'own march already on this tile, abort. key=%s;step=%d;x=%d;y=%d',
-        spec.key,
-        i + 1,
-        target.x,
-        target.y,
-      );
-      return;
-    }
-
-    var step = planList[i];
-    // 三连只有波1 是满编预设（有效战力）：切皮只跟满编波走，陪次数的 minimal 波照发不切、不入账。
-    // 增援（defend/1205）与攻打同属满编出征：A 相预切让重算器吃到出征皮上限（多带兵，随后仍按容量截断），
-    // C 相回切让到达时刻按主战皮结算 buff——增援驻防同样适用，故不再按动词排除。
-    var full = step.kind === 'preset';
-
-    // ── 相位 A 预切（仅满编波）：切出征皮 → 等兵数重算膨胀；未落地一律照常出征。
-    // 未启用/未选皮/两皮相同/未拥有时 preMarchSwap 自己短路（零发包），这里只留一行 debug 原因。
-    var swap = null;
-    if (full) {
-      swap = await preMarchSwap({
-        cfg: swapCfg,
-        net: net,
-        signal: ctxRef && ctxRef.signal,
-        presetIndex: step.index,
-      });
-      if (!aliveFn()) return;
-      if (swap.skipped) {
-        log.debug('skin swap pre skip. key=%s;step=%d;reason=%s', spec.key, i + 1, swap.reason);
-      } else {
-        log.info(
-          'skin swap pre. key=%s;step=%d;reason=%s;landed=%s;code=%d;rt=%dms;base=%s;load=%s',
-          spec.key,
-          i + 1,
-          swap.reason,
-          swap.landed,
-          swap.code,
-          swap.rtMs,
-          swap.base,
-          swap.load,
-        );
-      }
-    }
-
-    // 行军节奏闸：902 必须距「我们最后一发真上线的 855」凑满 SKIN_MARCH_GAP_MS（实测分隔带 (1.863s, 2.012s]，定档 2000）。
-    // 不区分是哪一相位发的：待机归位(D) / 在途回切(C) / 放弃回切(revert) 占同一条全局时钟——
-    // 「待机=出征皮」时 A 相 no-op，玩家一见部队返程就按键，撞的正是 D 相刚发的那发，只看本波 A 相兜不住。
-    // 从未发过 855（未启用/未选皮）= Infinity → 零等待，与无切皮功能时逐字节一致。
-    if (!(await waitMarchRhythm(spec.key, i + 1))) return;
-
-    var plan = new Battle().plan();
-    if (step.kind === 'preset') plan.preset(step.index).adjust();
-    else plan.minimal();
-    var marchData = plan.build();
-
-    if (!marchData.armyListNew.length) {
-      log.warn('no army to dispatch, abort. key=%s;step=%d;kind=%s', spec.key, i + 1, step.kind);
-      await revertSkinOnAbort(full, swap);
-      return;
-    }
-    // 容量闸：士兵数单位按剩余容量逐格截断本波（与游戏 QuickArmyEnterBtn 同口径），
-    // 队伍数单位只看条数（一发一队）；截到空 = 目标已无驻军空间，本串中止。
-    if (cap) {
-      if (cap.unit === 'march') {
-        if (remain < 1) {
-          log.info('target march cap reached, abort. key=%s;step=%d', spec.key, i + 1);
-          await revertSkinOnAbort(full, swap);
-          return;
-        }
-        remain -= 1;
-      } else {
-        var waveLoad = sumTroops(marchData);
-        if (remain < waveLoad) {
-          var cut = truncateTroops(marchData, remain);
-          log.info(
-            'trim to target capacity. key=%s;step=%d;wave=%d;remain=%d;trimmed=%d',
-            spec.key,
-            i + 1,
-            waveLoad,
-            remain,
-            cut,
-          );
-          if (cut <= 0) {
-            log.info('no troop room on target, abort. key=%s;step=%d', spec.key, i + 1);
-            await revertSkinOnAbort(full, swap);
-            return;
-          }
-          remain = 0;
-        } else {
-          remain -= waveLoad;
-        }
-      }
-    }
-    var sentLoad = loadOf(marchData);
-
-    // since855：902 上线时距上一发 855 的真实毫秒数（-1 = 本场未切过皮），节奏常量定档用的读数
-    var sentGap855 = gapSinceSkinSend();
-    var ret = await (verb === 'defend' ? march.defend : march.attack)({
-      marchType: marchType,
-      target: target,
-      data: marchData,
+  // 整批只做一次 A 相预切；每条成功行军立即入账，finally 在全部发送结束后只做一次 C 相回切。
+  var batchSwap = null;
+  if (directWaveCount) {
+    batchSwap = await beginMarchBatch({
+      cfg: swapCfg,
+      net: net,
+      signal: ctxRef && ctxRef.signal,
+      presetIndex: presetIndex,
     });
-    if (!aliveFn()) return;
-
-    // 限流（操作过快）不是“这波不能打”，只是“这一刻不给打”：同一载荷退避重发，最多 RATE_RETRY_MAX 次。
-    // 不拉黑目标、不中止整串三连（目标仍然有效）；非限流拒 / 退避耗尽才落到下面的终拒分支。
-    for (var attempt = 0; !ret.ok && attempt < RATE_RETRY_MAX; attempt++) {
-      if (rejectErrKey(ret.data) !== ERR_RATE_LIMIT) break;
+    if (batchSwap.skipped) {
+      log.debug('skin swap batch pre skip. key=%s;reason=%s', spec.key, batchSwap.reason);
+    } else {
       log.info(
-        'march rate limited, retry same wave. cmd=%d;key=%s;step=%d;attempt=%d;wait=%dms;since855=%d;data=%s',
-        cmd,
+        'skin swap batch pre. key=%s;reason=%s;landed=%s;code=%d;rt=%dms;base=%s;load=%s',
         spec.key,
-        i + 1,
-        attempt + 1,
-        RATE_RETRY_MS,
-        sentGap855,
-        ret.data,
+        batchSwap.reason,
+        batchSwap.landed,
+        batchSwap.code,
+        batchSwap.rtMs,
+        batchSwap.base,
+        batchSwap.load,
       );
-      await sleep(RATE_RETRY_MS, ctxRef && ctxRef.signal);
-      if (!aliveFn()) return;
-      if (!march.canMarch()) {
-        log.info('no free march slot before retry, abort. key=%s;step=%d', spec.key, i + 1);
-        await revertSkinOnAbort(full, swap);
+    }
+  }
+
+  try {
+    for (var i = 0; i < planList.length; i++) {
+      if (!flowAlive(session)) return;
+      var step = planList[i];
+      if (step.kind === 'auto') {
+        await runNativeAutoStep(spec, comp, session, i + 1);
         return;
       }
-      // 退避窗内又发过 855（相位 D 归位/C 相回切落在睡眠里）→ 时钟已被重置，重发前重新凑满间隔，否则这一发照样限流
-      if (!(await waitMarchRhythm(spec.key, i + 1))) return;
-      sentGap855 = gapSinceSkinSend();
-      ret = await (verb === 'defend' ? march.defend : march.attack)({
+
+      if (!march.canMarch()) {
+        log.info('no free march slot, abort. key=%s;step=%d', spec.key, i + 1);
+        return;
+      }
+      if (net.isSending(cmd)) {
+        log.info('march in flight, abort. key=%s;step=%d;cmd=%d', spec.key, i + 1, cmd);
+        return;
+      }
+      // 同地块唯一闸（spec.uniqueTarget）：面板自己的第一道闸就是「该点已有本人行军」→ xl_fight_error_03 且不发。
+      // 放在切皮之前查，免得白切一趟城皮；gate 是同步的，这条要 await march 快照，故落在流程里。
+      var occupied = unique && (await busyMarchAt(target, spec.uniqueTypes, spec.uniqueScope));
+      if (!flowAlive(session)) return;
+      if (occupied) {
+        log.info(
+          'own march already on this tile, abort. key=%s;step=%d;x=%d;y=%d',
+          spec.key,
+          i + 1,
+          target.x,
+          target.y,
+        );
+        return;
+      }
+
+      // 行军节奏闸：902 必须距「我们最后一发真上线的 855」凑满 SKIN_MARCH_GAP_MS（实测分隔带 (1.863s, 2.012s]，定档 2000）。
+      // 不区分是哪一相位发的：待机归位(D) / 在途回切(C) / 放弃回切(revert) 占同一条全局时钟——
+      // 「待机=出征皮」时 A 相 no-op，玩家一见部队返程就按键，撞的正是 D 相刚发的那发，只看本波 A 相兜不住。
+      // 从未发过 855（未启用/未选皮）= Infinity → 零等待，与无切皮功能时逐字节一致。
+      if (!(await waitMarchRhythm(spec.key, i + 1)) || !flowAlive(session)) return;
+
+      var plan = new Battle().plan();
+      if (step.kind === 'preset') plan.preset(step.index, 0, cfg.battleStrategy).adjust();
+      else plan.minimal(cfg.battleStrategy);
+      var marchData = plan.build();
+
+      if (!marchData.armyListNew.length) {
+        log.warn('no army to dispatch, abort. key=%s;step=%d;kind=%s', spec.key, i + 1, step.kind);
+        return;
+      }
+      // 容量闸：士兵数单位按剩余容量逐格截断本波（与游戏 QuickArmyEnterBtn 同口径），
+      // 队伍数单位只看条数（一发一队）；截到空 = 目标已无驻军空间，本串中止。
+      if (cap) {
+        if (cap.unit === 'march') {
+          if (remain < 1) {
+            log.info('target march cap reached, abort. key=%s;step=%d', spec.key, i + 1);
+            return;
+          }
+          remain -= 1;
+        } else {
+          var waveLoad = sumTroops(marchData);
+          if (remain < waveLoad) {
+            var cut = truncateTroops(marchData, remain);
+            log.info(
+              'trim to target capacity. key=%s;step=%d;wave=%d;remain=%d;trimmed=%d',
+              spec.key,
+              i + 1,
+              waveLoad,
+              remain,
+              cut,
+            );
+            if (cut <= 0) {
+              log.info('no troop room on target, abort. key=%s;step=%d', spec.key, i + 1);
+              return;
+            }
+            remain = 0;
+          } else {
+            remain -= waveLoad;
+          }
+        }
+      }
+      var sentLoad = loadOf(marchData);
+
+      // since855：902 上线时距上一发 855 的真实毫秒数（-1 = 本场未切过皮），节奏常量定档用的读数
+      var sentGap855 = gapSinceSkinSend();
+      var ret = await (verb === 'defend' ? march.defend : march.attack)({
         marchType: marchType,
         target: target,
         data: marchData,
       });
-      if (!aliveFn()) return;
-    }
-
-    if (ret.ok) {
-      log.info(
-        'march ok. cmd=%d;key=%s;step=%d/%d;marchType=%d(base=%d);x=%d;y=%d;load=%d;preSwapBase=%s;since855=%d',
-        cmd,
-        spec.key,
-        i + 1,
-        planList.length,
-        marchType,
-        base,
-        target.x,
-        target.y,
-        sentLoad,
-        swap && swap.base != null ? swap.base : '-',
-        sentGap855,
-      );
-      // ── 相位 C 在途回切：行军一回包就穿回主战皮（不等到达），并把本波登记进在途账本等相位 D ──
-      if (full) {
-        var dret = parseData(ret.data);
-        var c = await afterMarchSwap({
-          cfg: swapCfg,
-          net: net,
-          signal: ctxRef && ctxRef.signal,
-          marchId: (dret && dret.marchInfo && dret.marchInfo.marchId) || null,
-          stay: stay,
-        });
-        var line = 'skin swap post. key=%s;step=%d;reason=%s;landed=%s;code=%d;rt=%dms;tracked=%s';
-        // 真发了包（切成果 / 被服务器拒）才 info；链不在场与零发包 no-op 走 debug（循环态降噪）
-        var emit =
-          c.reason === REASON.SWITCH || c.reason === REASON.REJECTED ? log.info : log.debug;
-        emit(line, spec.key, i + 1, c.reason, c.landed, c.code, c.rtMs, c.tracked);
-        if (!aliveFn()) return;
+      if (ret.ok) {
+        var firstData = parseData(ret.data);
+        trackBatchMarch(firstData && firstData.marchInfo && firstData.marchInfo.marchId, stay);
       }
-    } else {
-      log.info(
-        'march rejected, abort combo. cmd=%d;key=%s;step=%d;code=%d;marchType=%d;base=%d;flags=%s;since855=%d;data=%s',
-        cmd,
-        spec.key,
-        i + 1,
-        ret.code,
-        marchType,
-        base,
-        JSON.stringify(marchApi.flags()),
-        sentGap855,
-        ret.data,
-      );
-      await revertSkinOnAbort(full, swap);
-      return;
-    }
+      if (!flowAlive(session)) return;
 
-    if (i < planList.length - 1) {
-      await sleep(cfg.tripleIntervalMs, ctxRef && ctxRef.signal);
+      // 限流（操作过快）不是“这波不能打”，只是“这一刻不给打”：同一载荷退避重发，最多 RATE_RETRY_MAX 次。
+      // 不拉黑目标、不中止整串三连（目标仍然有效）；非限流拒 / 退避耗尽才落到下面的终拒分支。
+      for (var attempt = 0; !ret.ok && attempt < RATE_RETRY_MAX; attempt++) {
+        if (rejectErrKey(ret.data) !== ERR_RATE_LIMIT) break;
+        log.info(
+          'march rate limited, retry same wave. cmd=%d;key=%s;step=%d;attempt=%d;wait=%dms;since855=%d;data=%s',
+          cmd,
+          spec.key,
+          i + 1,
+          attempt + 1,
+          RATE_RETRY_MS,
+          sentGap855,
+          ret.data,
+        );
+        await sleep(RATE_RETRY_MS, ctxRef && ctxRef.signal);
+        if (!flowAlive(session)) return;
+        if (!march.canMarch()) {
+          log.info('no free march slot before retry, abort. key=%s;step=%d', spec.key, i + 1);
+          return;
+        }
+        // 退避窗内又发过 855（相位 D 归位/C 相回切落在睡眠里）→ 时钟已被重置，重发前重新凑满间隔，否则这一发照样限流
+        if (!(await waitMarchRhythm(spec.key, i + 1)) || !flowAlive(session)) return;
+        sentGap855 = gapSinceSkinSend();
+        ret = await (verb === 'defend' ? march.defend : march.attack)({
+          marchType: marchType,
+          target: target,
+          data: marchData,
+        });
+        if (ret.ok) {
+          var retryData = parseData(ret.data);
+          trackBatchMarch(retryData && retryData.marchInfo && retryData.marchInfo.marchId, stay);
+        }
+        if (!flowAlive(session)) return;
+      }
+
+      if (ret.ok) {
+        log.info(
+          'march ok. cmd=%d;key=%s;step=%d/%d;marchType=%d(base=%d);x=%d;y=%d;load=%d;preSwapBase=%s;since855=%d',
+          cmd,
+          spec.key,
+          i + 1,
+          planList.length,
+          marchType,
+          base,
+          target.x,
+          target.y,
+          sentLoad,
+          batchSwap && batchSwap.base != null ? batchSwap.base : '-',
+          sentGap855,
+        );
+      } else {
+        log.info(
+          'march rejected, abort combo. cmd=%d;key=%s;step=%d;code=%d;marchType=%d;base=%d;flags=%s;since855=%d;data=%s',
+          cmd,
+          spec.key,
+          i + 1,
+          ret.code,
+          marchType,
+          base,
+          JSON.stringify(marchApi.flags()),
+          sentGap855,
+          ret.data,
+        );
+        return;
+      }
+
+      if (i < planList.length - 1) {
+        await sleep(cfg.tripleIntervalMs, ctxRef && ctxRef.signal);
+      }
     }
+  } finally {
+    var post = await finishMarchBatch({
+      cfg: swapCfg,
+      net: net,
+      signal: ctxRef && ctxRef.signal,
+    });
+    var postLine = 'skin swap batch post. key=%s;reason=%s;landed=%s;code=%d;rt=%dms';
+    var postEmit =
+      post.reason === REASON.SWITCH || post.reason === REASON.REJECTED ? log.info : log.debug;
+    postEmit(postLine, spec.key, post.reason, post.landed, post.code, post.rtMs);
   }
 }
 
@@ -2203,6 +2614,15 @@ function configure(partial) {
       }
     });
   }
+  if (Array.isArray(partial.castleQuickAttackPlans)) {
+    cfg.castleQuickAttackPlans = [0, 1, 2].map(function (index) {
+      return normalizeCastleQuickAttackPlan(partial.castleQuickAttackPlans[index], index + 1);
+    });
+  }
+  if (typeof partial.autoRefillStamina === 'boolean') {
+    cfg.autoRefillStamina = partial.autoRefillStamina;
+  }
+  if (partial.battleStrategy) cfg.battleStrategy = partial.battleStrategy;
   // 城皮切换：只认归一后的区段（normalizeSkinSwapCfg 幂等，面板键形态与已归一形态都吃得下）
   if (partial.skinSwap) cfg.skinSwap = normalizeSkinSwapCfg(partial.skinSwap);
   // 触屏快捷条三态：配置热更即时生效（auto/on/off 切换后无需重开面板）
@@ -2226,6 +2646,8 @@ function configure(partial) {
  */
 function install(ctx) {
   ctxRef = ctx;
+  if (!panelButtons)
+    panelButtons = createPanelButtonsController({ cc: globalThis.cc, onAction: onPanelButton });
   if (installed) return true;
 
   var missing = [];
@@ -2266,10 +2688,14 @@ function install(ctx) {
 function run(ctx) {
   ctxRef = ctx;
   activePanel = null;
+  cancelDispatch();
+  if (panelButtons) panelButtons.hide();
   // 触屏快捷条：DOM 生命周期跟 run/pause（pause 销毁、resume 重建），点击回 barFire 走同一条发包链
   touchBar = createTouchBar({ onFire: barFire, slots: cfg.touchBarSlots });
   // 面板关闭的漏触发兜底：条最迟半个周期内跟着面板收起（托管定时器，pause 自动清）
   ctx.setInterval(barWatch, BAR_WATCH_MS);
+  // 新版遗迹没有稳定类名，运行期只按已证实节点名和 _siteData 扫描。
+  ruinedScanTimer = ctxRef.setInterval(scanRuinedPanel, 500);
   // 按键监听运行期常驻：与面板开关解耦，覆盖「feat 恢复前已打开面板」的时序缺口
   attachKey();
   QUICK_ATTACK_TARGETS.forEach(hookSpec);
@@ -2303,11 +2729,78 @@ function pause() {
     touchBar.destroy();
     touchBar = null;
   }
+  if (ruinedScanTimer >= 0 && ctxRef) ctxRef.clearInterval(ruinedScanTimer);
+  ruinedScanTimer = -1;
+  cancelDispatch();
+  activePanel = null;
+  syncTouchBar();
+  if (panelButtons) panelButtons.hide();
   // 门控暂停：按键监听一并摘（resume 由 run 重挂）；暂停期按键本就该无反应，不留常驻监听空转
   detachKey();
 }
 
-// ── 面板 descriptor（「城皮切换」区段）───────────────────────────────────
+// ── 面板 descriptor（「城堡快攻 / 城皮切换」区段）─────────────────────────
+/** 城堡快攻三档共用方案；存储值保持兼容，仅调整用户可见文案。 */
+const CASTLE_QUICK_ATTACK_PLAN_OPTIONS = [
+  { value: 'preset:1', label: '编队1' },
+  { value: 'preset:2', label: '编队2' },
+  { value: 'preset:3', label: '编队3' },
+  { value: 'preset:4', label: '编队4' },
+  { value: 'preset:5', label: '编队5' },
+  { value: 'preset:6', label: '编队6' },
+  { value: 'preset:7', label: '编队7' },
+  { value: 'preset:8', label: '编队8' },
+  { value: 'minimal', label: '单兵' },
+  { value: 'auto', label: '一键上阵' },
+];
+
+const CASTLE_QUICK_ATTACK_FIELDS = [
+  {
+    key: 'PvpSkipLeiShenArmy',
+    type: 'checkbox',
+    label: '不上雷神',
+  },
+  {
+    key: '_castleQuickAttackNote',
+    type: 'note',
+    section: '城堡快攻',
+    text: '目标弹窗上的快攻1～3按所选方案真实出兵；“一键三连”依次执行三个槽位。',
+  },
+  {
+    key: 'castleQuickAttack1Plan',
+    type: 'select',
+    label: '快攻1',
+    section: '城堡快攻',
+    options: CASTLE_QUICK_ATTACK_PLAN_OPTIONS,
+  },
+  {
+    key: 'castleQuickAttack2Plan',
+    type: 'select',
+    label: '快攻2',
+    section: '城堡快攻',
+    options: CASTLE_QUICK_ATTACK_PLAN_OPTIONS,
+  },
+  {
+    key: 'castleQuickAttack3Plan',
+    type: 'select',
+    label: '快攻3',
+    section: '城堡快攻',
+    options: CASTLE_QUICK_ATTACK_PLAN_OPTIONS,
+  },
+  {
+    key: 'quickAttackAutoRefillStamina',
+    type: 'checkbox',
+    label: '体力不足时自动补药',
+    section: '城堡快攻',
+  },
+  {
+    key: '_castleQuickAttackPlanNote',
+    type: 'note',
+    section: '城堡快攻',
+    text: '快攻按钮保留原生攻击按钮显示的本次行动体力消耗；普通地图攻打敌城时逐波检查体力，开启自动补药后按库存最多的体力药逐枚补充。「单兵」只派最低级可用兵种1个；「一键上阵」依赖游戏自动编队能力，两者互不等同。',
+  },
+];
+
 /**
  * 「出征皮肤 / 主战皮肤」下拉数据源：哨兵项（未选择 = 整条切皮链短路）+ gameData.castleFaces() 逐项。
  * 同步求值、**不发包**（它是 buildPanelHTML 求值链上的一环，口径同 potion-craft 的 formulaOptions）；
@@ -2366,6 +2859,52 @@ const TOUCH_BAR_FIELDS = [
  * 三张皮的选择**不做 showIf 收起**：玩家要在翻开关之前就能先把皮挑好（选项表同步读本地数据，不发包）。
  * @type {Array<object>}
  */
+/** PVP 机甲与军阵的稳定数值 ID；名称只用于展示，存档仍保持数值。 */
+const PVP_MECHA_OPTIONS = [
+  { value: 0, label: '不指定' },
+  { value: 1008, label: '重装航母' },
+  { value: 1007, label: '刃天使' },
+  { value: 1006, label: '流光骑士' },
+  { value: 1005, label: '噩运锯刃' },
+  { value: 1004, label: '破浪突袭者' },
+  { value: 1003, label: '赤色疾风' },
+  { value: 1002, label: '震地者' },
+];
+
+const PVP_FORMATION_OPTIONS = [
+  { value: 0, label: '不指定' },
+  { value: 1001, label: '狂鲨' },
+  { value: 1002, label: '毒蝎' },
+  { value: 1003, label: '战鹰' },
+];
+
+const PVP_ARMY_FIELDS = [
+  {
+    key: '_pvpMechaOrder',
+    type: 'ctrlrow',
+    label: '机甲顺序',
+    section: 'PVP 编队',
+    stackNarrow: true,
+    cells: [
+      { key: 'PvpMecha1', title: '第一机甲', options: PVP_MECHA_OPTIONS },
+      { key: 'PvpMecha2', title: '第二机甲', options: PVP_MECHA_OPTIONS },
+      { key: 'PvpMecha3', title: '第三机甲', options: PVP_MECHA_OPTIONS },
+    ],
+  },
+  {
+    key: '_pvpAdvFormationOrder',
+    type: 'ctrlrow',
+    label: '军阵顺序',
+    section: 'PVP 编队',
+    stackNarrow: true,
+    cells: [
+      { key: 'PvpAdvFormation1', title: '第一军阵', options: PVP_FORMATION_OPTIONS },
+      { key: 'PvpAdvFormation2', title: '第二军阵', options: PVP_FORMATION_OPTIONS },
+      { key: 'PvpAdvFormation3', title: '第三军阵', options: PVP_FORMATION_OPTIONS },
+    ],
+  },
+];
+
 const SKIN_SWAP_FIELDS = [
   { key: 'skinSwapEnabled', type: 'checkbox', label: '出征自动切城皮', section: '城皮切换' },
   {
@@ -2437,13 +2976,27 @@ reactor.register({
     touchBar: 'auto',
     // 按钮布局：默认只放常用的 1-3（3×3 九宫格行优先，0=空位；玩家可在面板里拖拽增删）
     touchBarSlots: [1, 2, 3, 0, 0, 0, 0, 0, 0],
+    // 城堡快攻：三个槽位分别驱动目标弹窗的真实出兵按钮
+    castleQuickAttack1Plan: 'preset:1',
+    castleQuickAttack2Plan: 'preset:2',
+    castleQuickAttack3Plan: 'preset:3',
+    quickAttackAutoRefillStamina: false,
+    PvpMecha1: 0,
+    PvpMecha2: 0,
+    PvpMecha3: 0,
+    PvpAdvFormation1: 0,
+    PvpAdvFormation2: 0,
+    PvpAdvFormation3: 0,
+    PvpSkipLeiShenArmy: false,
     // 城皮切换：默认关 + 两皮未选（哨兵）+ 待机回主战皮——未动面板时行为与改前逐字节一致
     skinSwapEnabled: false,
     swapSkinMarch: SKIN_UNSET,
     swapSkinBattle: SKIN_UNSET,
     swapIdleMode: IDLE_MODE.BATTLE,
   },
-  fields: TOUCH_BAR_FIELDS.concat(SKIN_SWAP_FIELDS),
+  fields: CASTLE_QUICK_ATTACK_FIELDS.concat(PVP_ARMY_FIELDS, SKIN_SWAP_FIELDS).concat(
+    TOUCH_BAR_FIELDS,
+  ),
   toModuleCfg: buildModuleCfg,
   install: install,
   configure: configure,

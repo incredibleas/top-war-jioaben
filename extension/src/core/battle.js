@@ -10,7 +10,7 @@
  * 依赖游戏运行时模块经 core/game.js 软获取，缺失即 null，各入口自行降级。
  */
 import { game } from './game.js';
-import { battlePreset } from './game-api.js';
+import { battlePreset, l10n } from './game-api.js';
 import { createLog } from './log.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=BATTLE） */
@@ -161,13 +161,25 @@ function getAvailableArmyNum(armyId) {
  * 可派遣判据与 getCanUseArmyLenByArmyId 一致：army.Normal && army.CanBattle；等级取 army.Data.level。
  * @returns {{armyId:number, level:number}|null} 无可用部队时返回 null
  */
-function findLowestLevelAvailableArmy() {
+function armyConfig(armyId) {
+  return l10n.tableRow('ARMY', armyId) || l10n.tableRow('army', armyId);
+}
+function armyType(armyId) {
+  var row = armyConfig(armyId);
+  return row && Number(row.type != null ? row.type : row.Type);
+}
+function isLeiShenArmy(armyId) {
+  var row = armyConfig(armyId);
+  return !!row && Number(row.quality != null ? row.quality : row.Quality) === 5;
+}
+function findLowestLevelAvailableArmy(skipLeiShen) {
   var u = userData();
   if (!u || typeof u.userArmyForEach !== 'function') return null;
   var best = null;
   u.userArmyForEach(function (army) {
     if (!army || !army.ArmyId) return;
     if (!army.Normal || !army.CanBattle) return; // 与 getCanUseArmyLenByArmyId 同判据
+    if (skipLeiShen && isLeiShenArmy(army.ArmyId)) return;
     var level = (army.Data && army.Data.level) | 0;
     if (!best || level < best.level) best = { armyId: army.ArmyId, level: level };
   });
@@ -188,7 +200,8 @@ function getMyMechaList(mechaId) {
   return (inst && inst.getMyMechaList(mechaId)) || [];
 }
 /**
- * 机甲战斗状态：0 未开放 / 2 不能战斗 / 3 可战斗 / 4 已出征(行军中) / 5 损坏
+ * 机甲战斗状态：0 未开放 / 1 当前样本语义未知 / 2 不能战斗 / 3 可战斗 / 4 已出征(行军中) / 5 损坏。
+ * 仅 3 可用；未知值、控制器缺失及未拥有均按不可上阵处理。
  * @param {object} mecha 机甲对象（非 cfg id）
  * @returns {number}
  */
@@ -204,9 +217,8 @@ function isFormationMarching(formationCode) {
 }
 
 /**
- * 机甲是否可随军出征：先排除已出征（行军中），再以状态=可战斗兜底。
- * 已出征的机甲（mechaServerData.marching=true）getMechaStateByMecha 会返回 MARCHING(4)，
- * 不等于 CAN_FIGHT(3)，故一并被过滤掉。
+ * 机甲是否可随军出征：必须已拥有、服务器明确标记 marching=false，且运行时状态为可战斗。
+ * marching 缺失/非 false 或状态不是 CAN_FIGHT(3) 均按不可用处理。
  * @param {number} mechaId 机甲 cfg id
  * @returns {boolean}
  */
@@ -215,7 +227,7 @@ function isMechaCanFight(mechaId) {
   var mecha = getMyMechaList(mechaId)[0];
   if (!mecha) return false;
   var sd = mecha.mechaServerData;
-  if (sd && sd.marching) return false; // 已出征（行军中）
+  if (!sd || sd.marching !== false) return false; // 仅接受服务器明确标记为未出征
   return getMechaState(mecha) === MECHA_CAN_FIGHT;
 }
 
@@ -397,29 +409,131 @@ function readPreset(index, type) {
  * @param {number} type  预设类型：0 战斗 / 1 采集
  * @returns {object|null} {source,armyInfo,heroIds,formationV2,extraRaw}；读取失败返回 null
  */
-function loadPreset(index, type) {
+function strategyIds(values) {
+  return (Array.isArray(values) ? values : [])
+    .map(function (value) {
+      return Number(value) | 0;
+    })
+    .filter(function (value) {
+      return value > 0;
+    });
+}
+function availableNormalArmyPool(skipLeiShen) {
+  var u = userData();
+  var pool = [];
+  if (!u || typeof u.userArmyForEach !== 'function') return pool;
+  u.userArmyForEach(function (army) {
+    if (!army || !army.ArmyId || !army.Normal || !army.CanBattle) return;
+    if (army.isMecha || army.mechaId || (army.Data && (army.Data.isMecha || army.Data.mechaId)))
+      return;
+    if (skipLeiShen && isLeiShenArmy(army.ArmyId)) return;
+    pool.push({ ArmyId: army.ArmyId, type: armyType(army.ArmyId) });
+  });
+  return pool;
+}
+function firstArmyByType(pool, wantedType) {
+  for (var i = 0; i < pool.length; i++) {
+    if (pool[i].type === wantedType) return pool[i];
+  }
+  return pool[0] || null;
+}
+function mechaArmyId(mechaId) {
+  var u = userData();
+  if (!u) return 0;
+  var rows = l10n.tableRows('army') || [];
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    if (row && row.mecha_id === mechaId && row.level === u.Level && row.type === 101) return row.id;
+  }
+  return 0;
+}
+function loadPreset(index, type, strategy) {
   var rp = readPreset(index, type);
   if (!rp) return null;
+  strategy = strategy || {};
+  var skipLeiShen = !!strategy.skipLeiShen;
+  var normalPool = availableNormalArmyPool(skipLeiShen);
+  if (skipLeiShen && !normalPool.length) return null;
+
+  var mechaIds = strategyIds(strategy.mechas);
+  var customMecha = mechaIds.length > 0;
+  var chosenMecha = null;
+  for (var mechaIndex = 0; mechaIndex < mechaIds.length; mechaIndex++) {
+    var mechaId = mechaIds[mechaIndex];
+    var mecha = getMyMechaList(mechaId)[0];
+    if (!mecha || !isMechaCanFight(mechaId)) continue;
+    var selectedArmyId = mechaArmyId(mechaId);
+    if (!selectedArmyId) continue;
+    chosenMecha = { id: mechaId, armyId: selectedArmyId };
+    break;
+  }
   var armyInfo = [];
   (rp.rawArmys || []).forEach(function (item) {
     if (!item || !item.ArmyId) return;
+    var selected = item;
+    var presetMechaId = Number(item.mechaId) || 0;
+    if (customMecha && (item.isMecha || presetMechaId)) {
+      if (chosenMecha) {
+        selected = {
+          ...item,
+          ArmyId: chosenMecha.armyId,
+          mechaId: chosenMecha.id,
+          isMecha: true,
+        };
+      } else selected = firstArmyByType(normalPool, armyType(item.ArmyId));
+    } else if (skipLeiShen && isLeiShenArmy(item.ArmyId)) {
+      selected = firstArmyByType(normalPool, armyType(item.ArmyId));
+    }
+    if (!selected) return;
     armyInfo.push({
-      armyId: item.ArmyId,
+      armyId: selected.ArmyId,
       num: item.Num | 0,
       pos: item.Pos | 0,
       heroCap: item.heroCap || 0,
       skinId: item.skinId,
-      mechaId: item.mechaId || 0,
-      isMecha: !!(item.isMecha || item.mechaId),
+      mechaId: selected.mechaId || 0,
+      isMecha: !!(selected.isMecha || selected.mechaId),
     });
   });
+  var formationV2 = rp.formationV2 | 0;
+  var formations = strategyIds(strategy.formations);
+  var customFormation = formations.length > 0;
+  if (customFormation) {
+    formationV2 = 0;
+    for (var i = 0; i < formations.length; i++) {
+      if (!isFormationMarching(formations[i])) {
+        formationV2 = formations[i];
+        break;
+      }
+    }
+  }
+  var extraRaw = rp.rawExtra;
+  var extraList = Array.isArray(extraRaw) ? extraRaw : extraRaw ? [extraRaw] : [];
+  if (skipLeiShen && extraList[0] && isLeiShenArmy(extraList[0].ArmyId)) {
+    var extraReplacement = firstArmyByType(normalPool, armyType(extraList[0].ArmyId));
+    extraRaw = extraReplacement ? [{ ...extraList[0], ArmyId: extraReplacement.ArmyId }] : null;
+    extraList = extraRaw || [];
+  }
+  var requireSharkExtra = customFormation && formationV2 === 1001;
+  if (requireSharkExtra && !(extraList[0] && extraList[0].ArmyId)) {
+    var extraSeed = armyInfo
+      .slice()
+      .sort(function (a, b) {
+        return a.pos - b.pos;
+      })
+      .find(function (item) {
+        return item.armyId && !item.isMecha;
+      });
+    extraRaw = extraSeed ? [{ ArmyId: extraSeed.armyId, Num: 1 }] : null;
+  }
   return {
     source: 'preset',
     armyInfo: armyInfo,
     heroIds: (rp.rawHeroIds || []).slice(),
     formation: rp.formation | 0,
-    formationV2: rp.formationV2 | 0,
-    extraRaw: rp.rawExtra,
+    formationV2: formationV2,
+    extraRaw: extraRaw,
+    requireSharkExtra: requireSharkExtra,
   };
 }
 
@@ -428,8 +542,8 @@ function loadPreset(index, type) {
  * 不查在途额度（快速派兵语义）。
  * @returns {object} 完备集
  */
-function loadMinimal() {
-  var found = findLowestLevelAvailableArmy();
+function loadMinimal(strategy) {
+  var found = findLowestLevelAvailableArmy(strategy && strategy.skipLeiShen);
   return {
     source: 'minimal',
     armyInfo: found ? [{ armyId: found.armyId, num: 1, pos: MINIMAL_GRID_POS }] : [],
@@ -553,10 +667,10 @@ class MarchPlan {
    * @param {number|boolean} [type] 预设类型：0 战斗（默认）/ 1 采集；传 true 等价采集
    * @returns {MarchPlan} this
    */
-  preset(index, type) {
+  preset(index, type, strategy) {
     var idx = (index == null ? 1 : index | 0) - 1;
     var t = type == null ? PRESET_TYPE.BATTLE : type === true ? PRESET_TYPE.GATHER : type | 0;
-    this.#data = loadPreset(idx, t);
+    this.#data = loadPreset(idx, t, strategy);
     this.#many = null;
     return this;
   }
@@ -578,8 +692,8 @@ class MarchPlan {
    * 覆盖式装载最简出征为完备集（0 英雄/0 军阵/0 陷阱，最低级可派遣部队 1 个；无可用则派空）
    * @returns {MarchPlan} this
    */
-  minimal() {
-    this.#data = loadMinimal();
+  minimal(strategy) {
+    this.#data = loadMinimal(strategy);
     this.#many = null;
     return this;
   }
@@ -607,6 +721,7 @@ class MarchPlan {
     if (this.#many) return emptyMarchData(); // 多队列必须走 buildMany，不能把第一槽当单队列误发
     var d = this.#data;
     if (!d) return emptyMarchData();
+    if (d.requireSharkExtra && !this.#recalc) return emptyMarchData();
     if (d.source === 'minimal' || !this.#recalc) return projectRaw(d);
     var excl = this.#recalc.excludeMarched;
     var out = recalcData(d, excl);
@@ -616,8 +731,14 @@ class MarchPlan {
       if (excl && out.formationV2 && isFormationMarching(out.formationV2)) {
         out.formationV2 = 0; // 军阵在途 → 置 0（活动口径 excl=false 不兜，名额由池来源决定）
       }
+      if (
+        d.requireSharkExtra &&
+        (out.formationV2 !== 1001 || !out.extraArmy.armyId || out.extraArmy.armyNum <= 0)
+      )
+        return emptyMarchData();
       return out;
     }
+    if (d.requireSharkExtra) return emptyMarchData();
     // 有兵却没走成重算器才算真降级；完备集本就空属「无兵可派」，不贴降级标记
     var degraded = !!(d.armyInfo && d.armyInfo.length);
     if (degraded && !battlePreset.ok()) noteDegrade(excl); // 抛错分支已在 ACL 层 warn，此处只补「静默不可用」这一路

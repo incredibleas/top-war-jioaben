@@ -18,3 +18,6 @@ export const CMD_GET_ASSISTANCE_DATA = 222;
 
 /** @type {number} RequestId.ALLIANCE_GET_A_BUILDING_INFO：联盟保卫战堡垒驻军兵力（{id} → {march.army_size}） */
 export const CMD_ALLIANCE_GET_A_BUILDING_INFO = 1156;
+
+/** @type {number} RequestId.ITEM_USE：使用一枚体力道具 `{itemid,amount:1}` */
+export const CMD_ITEM_USE = 815;

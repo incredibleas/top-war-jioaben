@@ -1762,6 +1762,17 @@ test('ctrlrow render：非表格变体 label.pc-row + 子下拉 data-key（无�
   assert.doesNotMatch(html, /data-fkey/);
 });
 
+test('ctrlrow render：stackNarrow 仅追加窄屏纵排类', () => {
+  const fd = {
+    key: 'row',
+    label: '顺序',
+    stackNarrow: true,
+    cells: [{ key: 'lv', options: [{ value: 1, label: '一' }] }],
+  };
+  const html = ctrlrowType.render(null, fd, { lv: 1 }, 'fid');
+  assert.match(html, /class="pc-row pc-crstack"/);
+});
+
 test('ctrlrow render：fd.head 列头行与数据行同构（标签隐藏复刻等宽），无 head 形态不变', () => {
   const cells = [
     { key: 'a', options: [{ value: 'follow', label: '跟随' }] },

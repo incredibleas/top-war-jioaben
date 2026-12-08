@@ -47,6 +47,9 @@ const {
   loadOf,
   preMarchSwap,
   afterMarchSwap,
+  beginMarchBatch,
+  trackBatchMarch,
+  finishMarchBatch,
   restoreIdleSkin,
   trackMarch,
   pendingCount,
@@ -542,6 +545,84 @@ test('preMarchSwap：待机=出征皮时当前已在出征皮 → skip(already-o
   assert.equal(r.skipped, true);
   assert.equal(r.reason, 'already-on-target');
   assert.equal(net.calls.length, 0);
+});
+
+// ── 批次切皮：三连只做一次 A / C，全部返程后才做 D ──────────────────
+test('三连批次：发送中返程不提前归位，全部发送后切主战，最后一队返程才切待机', async () => {
+  resetThrottle();
+  disarm();
+  const gd = fakeGameData({ using: BATTLE_SKIN });
+  const net = fakeNet({ gameData: gd });
+  let edgeCb = null;
+  arm({
+    net,
+    ctx: { setTimeout: () => 11, clearTimeout() {}, signal: null },
+    cfg: () => cfg({ idleMode: IDLE_MODE.MARCH }),
+    alive: () => true,
+    gameData: gd,
+    march: { State: MARCH_STATE, onStateChange: (cb) => ((edgeCb = cb), () => (edgeCb = null)) },
+  });
+  class BatchBattle {
+    plan() {
+      return this;
+    }
+    preset() {
+      return this;
+    }
+    adjust() {
+      return this;
+    }
+    build() {
+      return { armyListNew: [{ armyCount: gd.state.using === MARCH_SKIN ? 20 : 10 }] };
+    }
+  }
+
+  await beginMarchBatch({
+    cfg: cfg({ idleMode: IDLE_MODE.MARCH }),
+    net,
+    gameData: gd,
+    Battle: BatchBattle,
+    presetIndex: 1,
+    gapMs: 0,
+    ...fast,
+  });
+  assert.deepEqual(
+    net.calls.map((x) => x.body.skinId),
+    [MARCH_SKIN],
+    '批次开始只切一次出征皮',
+  );
+
+  trackBatchMarch('801');
+  edgeCb(marchEdge('801'));
+  assert.equal(pendingCount(), 0);
+  assert.equal(net.calls.length, 1, '批次仍在发送时即使账本暂空也不能切待机皮');
+  trackBatchMarch('802');
+  trackBatchMarch('803');
+
+  await finishMarchBatch({
+    cfg: cfg({ idleMode: IDLE_MODE.MARCH }),
+    net,
+    gameData: gd,
+    gapMs: 0,
+    ...fast,
+  });
+  assert.deepEqual(
+    net.calls.map((x) => x.body.skinId),
+    [MARCH_SKIN, BATTLE_SKIN],
+    '三个部队发送结束后只切一次主战皮',
+  );
+
+  edgeCb(marchEdge('802'));
+  assert.equal(net.calls.length, 2, '仍有部队在途时不切待机皮');
+  resetThrottle();
+  edgeCb(marchEdge('803'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(
+    net.calls.map((x) => x.body.skinId),
+    [MARCH_SKIN, BATTLE_SKIN, MARCH_SKIN],
+    '最后一队返程才切回待机皮',
+  );
+  disarm();
 });
 
 // ── afterMarchSwap（相位 C）+ 在途账本（相位 D）────────────────────────
