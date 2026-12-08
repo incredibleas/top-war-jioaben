@@ -516,11 +516,11 @@ export function chooseReady({ cached, baseline } = {}) {
 
 /**
  * 下载决策：本次检查要不要拉包、拉哪个版本、还是被版本闸拦下。
- * 判据顺序即优先级：通道未配置 → 壳过旧（刷新无用，必须换壳）→ 清单无可用版本 → 已吊销 → 用户锁定 → 已最新 → 下载。
+ * 判据顺序即优先级：通道未配置 → 壳过旧（刷新无用，必须换壳）→ 清单无可用版本 → 已隔离 → 已最新 → 下载。
  * 「已最新」的判据随通道而变：正式通道只要目标版本不比本地高就算最新；
  * 快照通道同版本号还可以有不同的正文，故「不比本地高」**且**「摘要与本地就绪那份相同」才算了结——
  * 否则同一号下的新快照永不会被下载，而号不膨胀正是快照通道的设计前提。
- * @param {{readyVer?:string, readySha?:string, latest?:ReturnType<parseLatest>, shellVer?:string, locked?:boolean, blockedId?:string}} p 上下文
+ * @param {{readyVer?:string, readySha?:string, latest?:ReturnType<parseLatest>, shellVer?:string, blockedId?:string}} p 上下文
  *   readySha：本地就绪那份正文的摘要（快照通道靠它判断同号下是否已持有同一份）
  *   blockedId：上次执行抛错而被隔离的**发布身份**，不再重复下发（否则刷新即崩循环）
  * @returns {{action:'stay'|'download'|'block-shell'|'block-unsupported', ver:string, file:string, reason:string}}
@@ -530,7 +530,6 @@ export function pickBundle({
   readySha = '',
   latest = null,
   shellVer = '',
-  locked = false,
   blockedId = '',
 } = {}) {
   if (!configured()) return { action: 'stay', ver: readyVer, file: '', reason: 'unconfigured' };
@@ -550,7 +549,6 @@ export function pickBundle({
   if (blockedId && identityOf(target.ver, target.sha256) === blockedId) {
     return { action: 'stay', ver: readyVer, file: '', reason: 'quarantined' };
   }
-  if (locked) return { action: 'stay', ver: readyVer, file: '', reason: 'locked' };
   const d = cmpVer(target.ver, readyVer);
   if (d < 0) return { action: 'stay', ver: readyVer, file: '', reason: 'uptodate' };
   // 目标版本不比本地高：正式通道到此为止；快照通道还要问一句「本地那份就是同一正文吗」
@@ -636,34 +634,29 @@ export function isIntegrityReason(reason) {
 }
 
 /**
- * 是否该提示「已就绪待刷新」：确有另一份发布物已下载、未锁定、且未被用户「稍后」掉。
+ * 是否该提示「已就绪待刷新」：确有另一份发布物已下载，且未被用户「稍后」掉。
  * 三个入参统一按**发布身份**说话（由 pendingIdentity 得出），本函数不再自己推版本号高低：
  * 正式通道下身份串就是版本号（行为一字不变），快照通道下同号不同摘要也算「有待生效」。
- * @param {{state?:string, pendingId?:string, locked?:boolean, dismissedId?:string}} p 上下文
+ * @param {{state?:string, pendingId?:string, dismissedId?:string}} p 上下文
  * @returns {boolean}
  */
-export function shouldPromptUpdate({
-  state = '',
-  pendingId = '',
-  locked = false,
-  dismissedId = '',
-} = {}) {
+export function shouldPromptUpdate({ state = '', pendingId = '', dismissedId = '' } = {}) {
   if (state === STATE.UNCONFIGURED) return false;
-  if (locked || !pendingId) return false;
+  if (!pendingId) return false;
   if (dismissedId && dismissedId === pendingId) return false;
   return true;
 }
 
 /**
- * 图标角标是否该亮：有已下载的另一份发布物、且未锁定即为真。
+ * 图标角标是否该亮：有已下载的另一份发布物即为真。
  * 与 shouldPromptUpdate 只差「稍后」这一维——横幅是一次性告知，玩家点了稍后就该消失；
  * 小圆点是常驻的低打扰提醒，留着不至于让已下载的新版彻底隐身。
  * @param {Parameters<typeof shouldPromptUpdate>[0]} p 同 shouldPromptUpdate（dismissedId 本判据不看）
  * @returns {boolean}
  */
-export function shouldBadge({ state = '', pendingId = '', locked = false } = {}) {
+export function shouldBadge({ state = '', pendingId = '' } = {}) {
   if (state === STATE.UNCONFIGURED) return false;
-  return !locked && !!pendingId;
+  return !!pendingId;
 }
 
 /**

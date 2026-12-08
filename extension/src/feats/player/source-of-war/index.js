@@ -4,6 +4,8 @@
  * 本 feat 由「两套独立动作」构成，各持独立计时器、互不牵连（2026-10 由单文件按动作拆分，口径同 mine-cave）：
  *   ① 攻打（AttackFlow，attack.js）  ：窗口内自动派兵打世界 BOSS，每天定额 5 次，自持 scanTimer + 当日额度（落盘）。
  *   ② 领奖（RewardFlow，reward.js）  ：攻击次数奖励三箱，全天独立低频链，自持 claimTimer + 已领镜像（仅内存）。
+ *      9952 成功后经 api.js 捕获并重放游戏原生回调（UserData 已领档位 + 打开中的宝箱 + 活动红点），
+ *      避免直发绕过面板回调导致游戏一直显示待领取；镜像仅在原生回调不可用时兜底。
  * 攻打与领奖是两个真正不相干的时间窗（领奖全天可领、与打不打得到 BOSS 无关），故各跑各的；本层只做：
  *   - 安装共享底座（net/dataCenter）、持有 presets、提供 env（getNet/getData/getPresets/alive）注入两引擎
  *   - 生命周期：install 取底座、configure 写 presets、run 起两引擎
@@ -19,8 +21,14 @@
 import { createLog } from '../../../core/log.js';
 import { game } from '../../../core/game.js';
 import { reactor } from '../../../core/reactor.js';
+import { storage } from '../../../core/storage.js';
+import { march } from '../../../core/march.js';
+import { createHeroLoadout } from '../../../core/hero-loadout.js';
+import { createComponentLoadout } from '../../../core/component-loadout.js';
 import { AttackFlow } from './attack.js';
 import { RewardFlow } from './reward.js';
+import { sowReward } from './api.js';
+import { getSharedLoadoutCoordinator } from './loadout.js';
 
 /** @type {ReturnType<createLog>} 装配层日志器（tag=SOURCE-OF-WAR，与两引擎一致） */
 const log = createLog('SOURCE-OF-WAR');
@@ -33,6 +41,12 @@ const FORM_COUNT = 3;
  * @type {number[]}
  */
 var presets = [0, 0, 0];
+/** 强化部件目标套装（内部 0-3）；null 表示禁用自动切换。 */
+var componentIndex = null;
+/** 最后一支相关行军回城后恢复的强化套组。 */
+var defaultComponentIndex = 0;
+/** 是否在出兵前切到英雄技能组 2。 */
+var switchToSkillGroup2 = false;
 
 /** @type {object|null} 网络底座（promise 封装 pocketcc.net） */
 var net;
@@ -42,6 +56,45 @@ var dataCenter;
 var ctxRef = null;
 /** @type {boolean} install 幂等守卫 */
 var installed = false;
+
+function heroData(heroId) {
+  var u = dataCenter && dataCenter.UserData;
+  var all = u && u.Heros;
+  return all && (all[String(heroId)] || all[heroId]) || null;
+}
+
+const heroLoadout = createHeroLoadout({
+  send: function (cmd, body) {
+    return net.send(cmd, body);
+  },
+  readSkillsIndex: function (heroId) {
+    var hero = heroData(heroId);
+    return hero ? hero._skillsIndex | 0 || 1 : null;
+  },
+});
+const componentLoadout = createComponentLoadout({
+  send: function (cmd, body) {
+    return net.send(cmd, body);
+  },
+});
+const heroLoadoutAdapter = {
+  current: function (heroId) {
+    var hero = heroData(heroId);
+    return hero ? hero._skillsIndex | 0 || 1 : null;
+  },
+  switchTo: function (heroId, index) {
+    return heroLoadout.switchSkillsIndex(heroId, index);
+  },
+};
+const loadout = getSharedLoadoutCoordinator({
+  storage: storage.data,
+  heroes: heroLoadoutAdapter,
+  components: componentLoadout,
+  listMarches: function () {
+    return march.confirmedList();
+  },
+  subscribeHome: march.onHomeReturn,
+});
 
 /**
  * 功能是否仍在运行（两引擎的定时器与在飞流程的存活判定）
@@ -61,6 +114,25 @@ const env = {
   },
   getPresets: function () {
     return presets;
+  },
+  getComponentIndex: function () {
+    return componentIndex;
+  },
+  getDefaultComponentIndex: function () {
+    return defaultComponentIndex;
+  },
+  getSwitchToSkillGroup2: function () {
+    return switchToSkillGroup2;
+  },
+  loadout: loadout,
+  syncClaim: function (tier, data) {
+    return sowReward.syncClaimedTier(tier, data);
+  },
+  flushClaims: function (tiers) {
+    return sowReward.flushClaimedTiers(tiers);
+  },
+  hasPendingClaims: function () {
+    return sowReward.hasPendingClaims();
   },
   alive: aliveFn,
 };
@@ -95,6 +167,10 @@ function install(ctx) {
     return false;
   }
 
+  heroLoadout.install(ctx);
+  // 与自动打野共用的协调器会保留最后登记的依赖；仅在 dataCenter/net 就绪后同时重登英雄与部件适配器，
+  // 避免停用功能的空依赖导致英雄误判或截断 228/227。
+  getSharedLoadoutCoordinator({ heroes: heroLoadoutAdapter, components: componentLoadout });
   installed = true;
   log.info('installed.');
   return true;
@@ -112,7 +188,14 @@ function configure(partial) {
       presets[i] = v >= 0 && v <= 8 ? v : 0;
     }
   }
-  return presets;
+  if (partial && Object.prototype.hasOwnProperty.call(partial, 'componentIndex')) {
+    componentIndex = Number.isInteger(partial.componentIndex) && partial.componentIndex >= 0 && partial.componentIndex <= 3 ? partial.componentIndex : null;
+  }
+  if (partial && Number.isInteger(partial.defaultComponentIndex)) {
+    defaultComponentIndex = partial.defaultComponentIndex >= 0 && partial.defaultComponentIndex <= 3 ? partial.defaultComponentIndex : 0;
+  }
+  if (partial) switchToSkillGroup2 = !!partial.switchToSkillGroup2;
+  return { presets: presets, componentIndex: componentIndex, defaultComponentIndex: defaultComponentIndex, switchToSkillGroup2: switchToSkillGroup2 };
 }
 
 /**
@@ -123,6 +206,8 @@ function configure(partial) {
  */
 async function run(ctx) {
   ctxRef = ctx;
+  var reconciled = await loadout.reconcile();
+  if (!reconciled.confirmed) log.warn('loadout reconcile unavailable; new attacks remain fail-closed.');
   reward.start(ctx); // 订阅 21923/21924 + 试领一轮 + 排全天低频轮询
   await attack.start(ctx); // 订阅 10019 + 读回当日额度 + 首个 tick 立即判位/攻打
 }
@@ -146,6 +231,9 @@ reactor.register({
     armyPreset: 0, // 陆军形态（BOSS.type=0）预设队号 0-8
     oceanPreset: 0, // 海军形态（BOSS.type=1）预设队号 0-8
     airPreset: 0, // 空军形态（BOSS.type=2）预设队号 0-8
+    componentLoadout: -1, // -1=不自动切换；0-3 对应面板第1-4套
+    defaultComponentLoadout: 0,
+    switchToSkillGroup2: false,
   },
   fields: (function () {
     // 0-8 下拉选项：0=不攻打该形态，1-8=预设部队 N。形态名直接做行标签、不分组（pc-row 就是标签靠左+控件靠右的一行）。
@@ -158,6 +246,36 @@ reactor.register({
       mk('armyPreset', '陆军形态'),
       mk('oceanPreset', '海军形态'),
       mk('airPreset', '空军形态'),
+      {
+        key: 'componentLoadout',
+        label: '战斗强化套组',
+        type: 'select',
+        options: [
+          { value: -1, label: '禁用自动切换' },
+          { value: 0, label: '第1套' },
+          { value: 1, label: '第2套' },
+          { value: 2, label: '第3套' },
+          { value: 3, label: '第4套' },
+        ],
+      },
+      {
+        key: 'defaultComponentLoadout',
+        label: '默认强化套组',
+        type: 'select',
+        showIf: function (c) { return Number(c.componentLoadout) >= 0; },
+        options: [
+          { value: 0, label: '第1套' },
+          { value: 1, label: '第2套' },
+          { value: 2, label: '第3套' },
+          { value: 3, label: '第4套' },
+        ],
+      },
+      {
+        key: 'switchToSkillGroup2',
+        label: '切换技能组 2',
+        type: 'checkbox',
+        hint: '出兵前切到技能组 2，相关行军回城后恢复技能组 1',
+      },
       {
         key: 'todayCount',
         label: '今日已打',
@@ -177,7 +295,12 @@ reactor.register({
     ];
   })(),
   toModuleCfg: function (c) {
-    return { presets: [c.armyPreset | 0, c.oceanPreset | 0, c.airPreset | 0] };
+    return {
+      presets: [c.armyPreset | 0, c.oceanPreset | 0, c.airPreset | 0],
+      componentIndex: Number(c.componentLoadout) >= 0 && Number(c.componentLoadout) <= 3 ? Number(c.componentLoadout) | 0 : null,
+      defaultComponentIndex: Number(c.defaultComponentLoadout) >= 0 && Number(c.defaultComponentLoadout) <= 3 ? Number(c.defaultComponentLoadout) | 0 : 0,
+      switchToSkillGroup2: !!c.switchToSkillGroup2,
+    };
   },
   install: install,
   configure: configure,

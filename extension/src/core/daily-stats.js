@@ -2,8 +2,8 @@
  * 当日次数统计公共原语（14 feat 日账口径定稿的下沉件）：
  *   createDailyLedger(name, opts) —— 每 feat 一本「当日日账」{date, counts, seen}，
  *   懒加载 + 跳日归零 + loaded 闸门防内存 0 覆盘 + 读回前增量补算（范式收口自
- *   auto-hunt dailyState / cs-hunt dailyRuns，落盘单飞/看门狗不再自建——
- *   storage.data.set 已按 blob 串行队列落盘，队列尾那笔即最终值，同 cs-hunt ⑤#8 口径）。
+ *   auto-hunt dailyState / ally-rally dailyState，落盘单飞/看门狗不再自建——
+ *   storage.data.set 已按 blob 串行队列落盘，队列尾那笔即最终值）。
  *
  * 口径（与用户定稿一致）：
  *   - 额度类 feat 读服务器权威值（含手动），不进日账；日账只服务「动作类计脚本 / 行军类计奖励到账」。
@@ -65,6 +65,7 @@ export function dailyText(done, limit) {
  * @property {function(string):number} get 读某 key 当日计数（未读回返回 0）
  * @property {function():Object<string,number>} counts 当日计数浅拷贝（面板/日志用）
  * @property {function(string, string|string[], number=):boolean} countOnce 按 id 去重计一次（邮件/到账通道用）；id 已见过返回 false 不计；key 可数组（同事件计多键）
+ * @property {function(string):boolean} hasSeen 只读查询 id 是否已在本日去重账中出现（含读回前增量；顺带懒加载/跳日，不发网络）
  */
 
 /**
@@ -256,5 +257,10 @@ export function createDailyLedger(name, opts) {
       return Object.assign({}, state.counts);
     },
     countOnce: countOnce,
+    hasSeen: function (id) {
+      ensureLoaded();
+      var sid = String(id == null ? '' : id);
+      return !!sid && seenSet.has(sid);
+    },
   };
 }

@@ -11,7 +11,7 @@ import { shouldBadge } from '../update.js';
 import { fetchSnapshot, runSource, updateSnapshot } from '../update-client.js';
 import { iconSVG } from './icon-svg.js';
 import { isCombat, setCombatMode } from '../mode.js';
-import { ICON_SIZE, PANEL_W, POS_KEY } from './consts.js';
+import { iconSize, POS_KEY } from './consts.js';
 import { PANEL_CSS } from './panel-css.js';
 import { clampPos, rescuePos, readIconPos } from './icon-pos.js';
 import {
@@ -19,6 +19,7 @@ import {
   buildUpdateBanner,
   refreshFieldVisibility,
   refreshTabGates,
+  refreshFeatureAvailability,
   refreshTexts,
   rerenderFeatureCard,
   rerenderUpdateSys,
@@ -36,9 +37,23 @@ import { worldState } from '../world/state.js';
 export async function mountUI() {
   if (document.getElementById('pocketcc-host')) return;
 
+  // 支持的 Android Chromium 让软键盘覆盖页面，避免弹出键盘时缩小布局视口。
+  const virtualKeyboard = navigator.virtualKeyboard;
+  if (virtualKeyboard && 'overlaysContent' in virtualKeyboard) {
+    try {
+      virtualKeyboard.overlaysContent = true;
+    } catch {
+      // 内核拒绝设置时，由下方输入态布局锁兜底。
+    }
+  }
+
   const host = document.createElement('div');
   host.id = 'pocketcc-host';
   host.style.cssText = 'all:initial;';
+  // 图标直径随视口短边收敛（手机约 29~34px，桌面 44px）；CSS 变量交给 .pc-icon，SVG 用 100% 跟随。
+  // 旋转/分屏后短边可能变，resize 分支里重算（见下方）。
+  let iconPx = iconSize();
+  host.style.setProperty('--pc-icon-size', `${iconPx}px`);
   const root = host.attachShadow({ mode: 'open' });
 
   const style = document.createElement('style');
@@ -62,7 +77,6 @@ export async function mountUI() {
     return shouldBadge({
       state: s.state,
       pendingId: s.pendingId,
-      locked: s.locked,
     });
   }
 
@@ -71,7 +85,7 @@ export async function mountUI() {
     icon.classList.toggle('combat', isCombat());
     icon.innerHTML =
       '<span class="pc-halo"></span>' +
-      iconSVG(isCombat(), ICON_SIZE) +
+      iconSVG(isCombat(), iconPx) +
       (hasBadge() ? '<span class="pc-badge" title="新版本已就绪"></span>' : '');
   }
   renderIcon();
@@ -87,14 +101,72 @@ export async function mountUI() {
   root.appendChild(panel);
   document.body.appendChild(host);
 
+  // 不支持键盘覆盖模式的浏览器会在软键盘弹出时触发 resize。输入期间锁住面板高度并跳过重排，
+  // 防止 placePanel 重新测量高度、移动窗口或让输入框失焦；键盘收起后再恢复正常自适应。
+  let editingLayoutLocked = false;
+  let editingUnlockTimer = null;
+  function isTextEditor(el) {
+    return (
+      el instanceof Element &&
+      el.matches('input:not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]')
+    );
+  }
+  panel.addEventListener('focusin', (event) => {
+    if (!isTextEditor(event.target)) return;
+    if (editingUnlockTimer) clearTimeout(editingUnlockTimer);
+    editingUnlockTimer = null;
+    if (editingLayoutLocked) return;
+    panel.style.maxHeight = `${panel.getBoundingClientRect().height}px`;
+    editingLayoutLocked = true;
+  });
+  panel.addEventListener('focusout', () => {
+    if (editingUnlockTimer) clearTimeout(editingUnlockTimer);
+    editingUnlockTimer = setTimeout(() => {
+      editingUnlockTimer = null;
+      if (isTextEditor(root.activeElement)) return;
+      editingLayoutLocked = false;
+      if (!panel.hidden) applyPanelHeightLimit();
+    }, 300);
+  });
+
   wirePanel(panel);
+
+  /** @type {number} placePanel 之后抑制 ResizeObserver 重锚的截止时刻（hidden 切换会二次触发观察） */
+  let roSuppressUntil = 0;
+
+  // 面板内容高度变化（切页签/展开卡片/动态字段）后需重新锚定，否则底边可能越出视口——
+  // 壳里 .pc-pane 上限放宽到近视口高，长页签可把面板撑到越过底部。placePanel 自身的
+  // hidden 切换会二次触发观察，用 roSuppressUntil 抑制窗口防「重锚→观察→重锚」死循环。
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => {
+      if (panel.hidden || Date.now() < roSuppressUntil) return;
+      placePanel();
+    }).observe(panel);
+  }
+
+  // 窄屏 TAB 条是单行横滑：两端淡蓝小箭头提示哪边还有未露出的类别（纯视觉，不拦截触摸）。
+  // 面板 hidden 时布局为零量不到溢出，故除 scroll 事件外，开面板/resize 后还要主动重算一次。
+  const tabScroll = panel.querySelector('.pc-tabscroll');
+  const tabbar = panel.querySelector('.pc-tabbar');
+  /** 按横滑位置切换两端箭头：哪边还有内容就亮哪边（桌面纵向 TAB 无横向溢出，永不亮） */
+  function syncTabMore() {
+    if (!tabScroll || !tabbar) return;
+    const max = tabbar.scrollWidth - tabbar.clientWidth;
+    const x = tabbar.scrollLeft;
+    tabScroll.classList.toggle('pc-more-l', max > 1 && x > 1);
+    tabScroll.classList.toggle('pc-more-r', max > 1 && x < max - 1);
+  }
+  if (tabbar) tabbar.addEventListener('scroll', syncTabMore, { passive: true });
+
   refreshFieldVisibility(panel); // 条件字段（fd.showIf）初始态：按当前配置把不该出现的行收起
   refreshTabGates(panel); // 活动型 TAB（CQ26印石）初始可点态；游戏符号未就绪时下面开面板还会再核一次
+  refreshFeatureAvailability(panel); // 功能卡片/子项的可用性（场景/战斗模式/活动闸）初始置灰态
 
   // 战斗模式复选框随模式广播同步（含下面的 F8 热键切换，避免图标翻了但面板未跟着变）
   bus.on(EVT.MODE_CHANGE, () => {
     const cb = panel.querySelector('#pc-combat');
     if (cb) cb.checked = isCombat();
+    if (!panel.hidden) refreshFeatureAvailability(panel); // 战斗态翻转会暂停 offInCombat 功能，卡片跟着置灰
   });
 
   // 世界态胶囊：展示当前 Kind(场景)·Place(地图)。world.change 只在四维翻转才广播（常驻 2s 兜底轮询本就在跑，
@@ -109,6 +181,10 @@ export async function mountUI() {
   }
   renderWorldStatus();
   bus.on(EVT.WORLD_CHANGE, renderWorldStatus);
+  // 世界态翻转同时改变 feat 的可用性（场景/地图不匹配即被 world 门控暂停），面板开着就地重算置灰态
+  bus.on(EVT.WORLD_CHANGE, () => {
+    if (!panel.hidden) refreshFeatureAvailability(panel);
+  });
 
   // 钻石胶囊：纯本地读（余额 + 背包钻石道具货值），零网络请求。数值变化无广播源，
   // 故展开期间 2s 轻刷（与世界态兜底轮询同频），收起零轮询；展开/世界态翻转时立即现读兜底。
@@ -197,6 +273,7 @@ export async function mountUI() {
     if (panel.hidden) return;
     refreshTexts(panel);
     refreshTabGates(panel); // 功能侧推面板时顺带核一次活动闸门（cq26 家族任何一拍 pokePanel 都能把 TAB 灰/亮带回实时态）
+    refreshFeatureAvailability(panel); // 活动开/关也常由功能侧 pokePanel 播报，卡片置灰态同拍跟上
   });
 
   let pos = await readIconPos();
@@ -207,15 +284,26 @@ export async function mountUI() {
   let resizeTimer = null;
   let lastVW = window.innerWidth;
   window.addEventListener('resize', () => {
+    if (editingLayoutLocked) return;
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       resizeTimer = null;
       const nvw = window.innerWidth;
-      const rightGap = lastVW - (pos.x + ICON_SIZE); // 图标右缘到旧视口右边距（拖拽 clampPos 保证 ≥0）
-      pos = clampPos({ x: nvw - rightGap - ICON_SIZE, y: pos.y }); // 新视口过窄时贴左/右缘兜底
+      const rightGap = lastVW - (pos.x + iconPx); // 图标右缘到旧视口右边距（拖拽 clampPos 保证 ≥0）
+      // 短边变化（竖→横/分屏/窗口缩放）会改图标直径：先换尺寸并重出 SVG，右缘仍贴原右距
+      const nextPx = iconSize();
+      if (nextPx !== iconPx) {
+        iconPx = nextPx;
+        host.style.setProperty('--pc-icon-size', `${nextPx}px`);
+        renderIcon();
+      }
+      pos = clampPos({ x: nvw - rightGap - iconPx, y: pos.y }); // 新视口过窄时贴左/右缘兜底
       lastVW = nvw;
       applyPos(rescuePos(pos));
-      if (!panel.hidden) placePanel();
+      if (!panel.hidden) {
+        placePanel(false); // 面板已展开时只修正横向位置和可用高度，顶部锚点保持不变
+        syncTabMore(); // 视口宽变→TAB 条溢出状态/箭头跟着变
+      }
       storage.set(POS_KEY, pos); // x 语义已随视口平移，同步存档
     }, 120);
   });
@@ -235,26 +323,46 @@ export async function mountUI() {
     icon.style.top = `${p.y}px`;
   }
 
+  /** 按当前固定顶部限制面板可用高度；模块内容更长时只在面板内部滚动。 */
+  function applyPanelHeightLimit() {
+    const top = Number.parseFloat(panel.style.top) || 8;
+    panel.style.maxHeight = `${Math.max(80, window.innerHeight - top - 8)}px`;
+  }
+
   /**
-   * 把面板摆到图标上方（放不下则往下），先量高再定位
+   * 首次打开时按当前内容把面板摆到图标附近并锁定顶部。
+   * 移动壳会给面板加 transform:scale（transform-origin:top right），因此按缩放后的视觉尺寸定位；
+   * 已打开后的视口变化只修正横向位置和最大高度，不再因模块内容高度改变顶部位置。
+   * @param {boolean} updateTop 是否重新计算顶部位置
    */
-  function placePanel() {
+  function placePanel(updateTop = true) {
     const rect = icon.getBoundingClientRect();
-    const pw = Math.min(PANEL_W, window.innerWidth - 16); // 与 CSS max-width:calc(100vw-16px) 同式，窄视口下面板已收窄
-    let left = rect.right - pw;
-    if (left < 8) left = 8;
-    if (left + pw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - pw - 8);
-    panel.style.left = `${left}px`;
+    // 面板打开时也可能重锚（切页签/拖图标）：量尺寸要临时显示，量完必须恢复原 hidden 状态
+    const wasHidden = panel.hidden;
+    const prevVis = panel.style.visibility;
+    roSuppressUntil = Date.now() + 150;
     panel.style.visibility = 'hidden';
     panel.hidden = false;
-    const panelH = panel.offsetHeight;
-    panel.hidden = true;
-    panel.style.visibility = '';
-    let top = rect.top - panelH - 12;
-    if (top < 8) top = rect.bottom + 12;
-    // 图标靠下 + 面板较高时上/下两方案都可能探出视口：再钉一次，保证整块可见（CSS 已把面板高限到 100vh-16）
-    top = Math.max(8, Math.min(top, window.innerHeight - panelH - 8));
-    panel.style.top = `${top}px`;
+    const ph = panel.offsetHeight; // 布局高（缩放前）
+    const pw = panel.offsetWidth; // 布局宽（缩放前）
+    // 必须在显示状态下读 transform：[hidden]（display:none）时 computed transform 回落 none
+    const m = /^matrix\(([-\d.]+)/.exec(getComputedStyle(panel).transform);
+    panel.hidden = wasHidden;
+    panel.style.visibility = prevVis;
+    const zoom = m ? Math.abs(parseFloat(m[1])) || 1 : 1;
+    const vw = pw * zoom; // 视觉宽
+    const vh = ph * zoom; // 视觉高
+    // 水平：面板视觉右缘对齐图标右缘，夹在屏内
+    const vLeft = Math.max(8, Math.min(rect.right - vw, window.innerWidth - vw - 8));
+    panel.style.left = `${vLeft + vw - pw}px`;
+    if (updateTop) {
+      // 垂直：优先图标上方 12px，放不下改下方 12px，再钉回可见区
+      let vTop = rect.top - vh - 12;
+      if (vTop < 8) vTop = rect.bottom + 12;
+      vTop = Math.max(8, Math.min(vTop, window.innerHeight - vh - 8));
+      panel.style.top = `${vTop}px`;
+    }
+    applyPanelHeightLimit();
   }
 
   /** 展开面板并刷一次只读字段 */
@@ -265,6 +373,7 @@ export async function mountUI() {
     flushRebuild(); // 收起期间播报过的行集变化，此时才真能重渲染（展开本身不动 DOM 结构）
     refreshTexts(panel);
     refreshTabGates(panel); // 活动开/退常在面板收起期间发生，展开时按实时判据回算左 TAB 可点态
+    refreshFeatureAvailability(panel); // 同上：收起期间场景/战斗态/活动闸可能已翻，展开时补核卡片置灰态
     renderWorldStatus(); // 展开时再核一次世界态（订阅已常驻，此处兜住极早期 world.change 先于挂订阅的窗口）
     renderDiamonds();
     // 升级读数向后台现要一次（4h 一轮的 alarms 之间面板可能已开着）；回执经镜像广播 → renderUpdateUI 自动跟上
@@ -277,16 +386,20 @@ export async function mountUI() {
       el.focus({ preventScroll: true });
       break;
     }
+    syncTabMore(); // 面板由 hidden 转可见后才有布局宽度，此时才能判断 TAB 条是否溢出
   }
   /** 收起面板 */
   function closePanel() {
     panel.hidden = true;
+    panel.style.maxHeight = '';
     icon.setAttribute('aria-expanded', 'false');
     if (gemTimer != null) {
       clearInterval(gemTimer);
       gemTimer = null;
     }
   }
+  // feat 行内「唤出」按钮（聊天/地图/跳转）经 bus 请求收面板（core/ui 不对外导出——ui-only-boot-and-self 红线）
+  bus.on(EVT.PANEL_CLOSE, closePanel);
 
   // Esc 收起面板：监听在 shadow root（图标/面板内的事件都冒到这里）。
   // 下田规则浮层展开时让浏览器先收它（auto popover 的 Esc 是 UA 默认动作，事件仍会冒上来），
@@ -306,7 +419,10 @@ export async function mountUI() {
 
   let dragging = false;
   let moved = false;
-  let suppressClick = false;
+  /** @type {number} 抑制随后 click 的截止时刻。不能用布尔：点击路径可能因游戏 preventDefault 吞掉 click 而无人清除，残留下去就会吞掉用户下一次点图标 */
+  let suppressClickUntil = 0;
+  /** @type {number} 拖拽判定阈值（px）：触摸屏点按抖动常超 5px，太小会把「轻点」误判成拖拽导致点不开面板 */
+  const DRAG_THRESHOLD = 8;
   let startX = 0;
   let startY = 0;
   let originX = 0;
@@ -326,7 +442,7 @@ export async function mountUI() {
     if (!dragging) return;
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
-    if (!moved && Math.hypot(dx, dy) < 5) return;
+    if (!moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
     moved = true;
     pos = clampPos({ x: originX + dx, y: originY + dy });
     applyPos(pos);
@@ -337,29 +453,38 @@ export async function mountUI() {
     if (!dragging) return;
     dragging = false;
     icon.releasePointerCapture(e.pointerId);
+    suppressClickUntil = Date.now() + 350; // 吞掉收尾的 click（拖拽与开合都会跟一次），免得双重开关
     if (moved) {
       storage.set(POS_KEY, pos);
-      suppressClick = true; // 拖拽收尾会紧跟一次 click，须吞掉，免得拖完顺手把面板开关翻了
-    }
-  });
-
-  // 开合走 click：鼠标点击与键盘 Enter/Space 都汇入这里（pointerup 只管落位，不再直接翻面板）
-  icon.addEventListener('click', () => {
-    if (suppressClick) {
-      suppressClick = false;
       return;
     }
+    // 未拖动的点按直接开合：真实触摸下 click 是否产生不受控（游戏常 preventDefault 吞掉），
+    // 不能只依赖 click；click 保留给键盘 Enter/Space（无 pointer 序列）
     panel.hidden ? openPanel() : closePanel();
   });
 
-  // 点击外部收起：shadow DOM 内事件在 document 上 target 被重定向为 host
-  document.addEventListener(
-    'click',
-    (e) => {
-      if (panel.hidden) return;
-      if (e.target === host || host.contains(e.target)) return;
-      closePanel();
-    },
-    true,
-  );
+  icon.addEventListener('pointercancel', () => {
+    dragging = false; // 系统手势接管的半途结束：不 toggle，避免误开/误关
+  });
+
+  // click 只处理键盘 Enter/Space 与未经过 pointer 序列的合成点击；
+  // pointerup 已开合过的情况由 suppressClickUntil 时间窗吞掉（过期自动失效，不会残留）
+  icon.addEventListener('click', () => {
+    if (Date.now() < suppressClickUntil) return;
+    panel.hidden ? openPanel() : closePanel();
+  });
+
+  // 点击外部收起：shadow DOM 内事件在 document 上 target 被重定向为 host（图标/面板/自绘
+  // 下拉菜单都挂在 host 里，点它们不会误触）。移动壳里游戏常在 touchstart 阶段 preventDefault
+  // 吞掉后续 click，PC 的 click 路径在触摸下会失效，故同一判据同时挂 pointerdown/mousedown/
+  // touchstart（模拟器注入的输入不一定有 pointerdown，与 mobile-ui 菜单的收场通道保持一致）。
+  const closeIfOutside = (e) => {
+    if (panel.hidden) return;
+    if (e.target === host || host.contains(e.target)) return;
+    closePanel();
+  };
+  document.addEventListener('pointerdown', closeIfOutside, true);
+  document.addEventListener('mousedown', closeIfOutside, true);
+  document.addEventListener('touchstart', closeIfOutside, { capture: true, passive: true });
+  document.addEventListener('click', closeIfOutside, true);
 }

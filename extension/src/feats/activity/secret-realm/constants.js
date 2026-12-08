@@ -405,6 +405,12 @@ export const ST_BOSS_FIGHTING_END = 28;
 export const ST_BOSS_FEED_END = 29;
 /** @type {number} ST_BOSS_DEAD_END：BOSS 死亡收场 */
 export const ST_BOSS_DEAD_END = 30;
+/**
+ * enigma_realm_boss.region 的「征服者」代号（21）：PabWorldUINew 按 `21===row.region` 判征服者阶段的小地图缩放；
+ *   运行时即**大BOSS**。面板「小BOSS 选择」（boss.pickIds）据此豁免——大BOSS 恒定攻打、不进白名单语义。
+ * @type {number}
+ */
+export const BOSS_REGION_CONQUEROR = 21;
 
 // ─────────── 平台↔BOSS 的区域配对（取自 push 10018 PUSH_TILEINFO 的 `m` 字段）───────────
 /**
@@ -439,17 +445,37 @@ export const TILE_KEY_SET = 'sET';
  * 区域形状（实录实测，901 应答去重 260 个平台格）：176 平台散布在自家锚点周围 1.4~21.2 格的圆环内，
  *   三区互不重叠；「取最近锚点」判区与服务器 esrId 归属 **0/260 不一致** → 几何判区可完全替代 esr 对照
  *   （连 esr 编号都不依赖，服务端改编号也不影响）。
- * 历史用途（已废弃）：曾用于 #zoneAnchor 几何判区，但实测累积池 esrId 恒可用，几何从未触发，代码已删。
- *   保留本表仅作坐标参考（探针工具、未来换图改版时的备用记录）。
- * @type {Array<{x:number,y:number,big:boolean,label:string}>}
+ * 当前用途：面板「小BOSS 位置」的坐标锚点——小BOSS 位置固定（左上 A / 右下 B），玩家按位置勾选、
+ *   引擎用本体 pos 与锚点逐格比对归属（`pabSmallBossPick`），不依赖每场轮换的 bossId。
+ * @type {Array<{x:number,y:number,big:boolean,pick:number,label:string}>}
  */
 export const PAB_BOSS_ZONES = [
-  { x: 203, y: 203, big: true, label: '大BOSS' },
-  { x: 175, y: 177, big: false, label: '小BOSS-A' },
-  { x: 230, y: 234, big: false, label: '小BOSS-B' },
+  { x: 203, y: 203, big: true, pick: 0, label: '大BOSS' },
+  { x: 175, y: 177, big: false, pick: 1, label: '小BOSS-A' },
+  { x: 230, y: 234, big: false, pick: 2, label: '小BOSS-B' },
 ];
 /** @type {number} 判 BOSS 落在哪个区容差：本体 pos 就是锚点格本身，实测偏差 0，4 格防坐标取整/改版微动 */
 export const PAB_BOSS_ZONE_TOL = 4;
+/**
+ * 小BOSS 位置代号（面板「小BOSS 位置」的取值）：1=左上（小BOSS-A），2=右下（小BOSS-B），0=非小BOSS 锚点。
+ *   BOSS 本体坐标与锚点差 ≤ `PAB_BOSS_ZONE_TOL` 即归属该位置；大BOSS / 越界坐标一律 0。
+ * @param {number|string} x BOSS 本体 x
+ * @param {number|string} y BOSS 本体 y
+ * @returns {number} 1|2|0
+ */
+export function pabSmallBossPick(x, y) {
+  const nx = Number(x);
+  const ny = Number(y);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) return 0;
+  for (let i = 0; i < PAB_BOSS_ZONES.length; i++) {
+    const z = PAB_BOSS_ZONES[i];
+    if (z.big) continue;
+    if (Math.abs(nx - z.x) <= PAB_BOSS_ZONE_TOL && Math.abs(ny - z.y) <= PAB_BOSS_ZONE_TOL) {
+      return z.pick;
+    }
+  }
+  return 0;
+}
 /** @type {number} 判平台落在哪个区容差：实测平台距自家锚点最大 21.2，24 留余量；超出则不当本区候选（宁不挪不坐错区） */
 export const PAB_PLANE_ZONE_TOL = 24;
 
@@ -677,6 +703,14 @@ export const TABLE_TIMER = 'enigma_secret_realm_timer';
  */
 export const TABLE_REALM = 'enigma_secret_realm';
 /**
+ * BOSS 定义表名（TableName.enigma_realm_boss）：主键 = 瓦片 viewId = 21535 条目的 `bossId`。
+ * 源码两处交叉证实查法：WIPabBoss 用 `tileInfo.extData.viewId` 查行、PabWorldUINew 用 `bossBaseInfo[].bossId` 查行；
+ *   行字段 `name`（loc 键，NWorldPabCommonPopup 直接 `LOCAL.getText(cfg.name)`）/ `desc` / `small_icon` / `region`（21=征服者=大BOSS）。
+ * ⚠ 本表离线无数据（只有 TableName 枚举与上述 UI 引用）→ 面板选项只能运行时 `l10n.tableRows` 枚举。
+ * @type {string}
+ */
+export const TABLE_BOSS = 'enigma_realm_boss';
+/**
  * 已反出的商店经济映射（**只反出了买过的 3 项**，其余必须运行时读表）。
  * 反法：对每次 8542/8543 后的 21525 背包快照做差分（多会话交叉验证）：
  *   • specId 19 → **41011 全素香肠**，单价 41009 扣 500/件（买 10 次 → 41011 +10、41009 −5000）；
@@ -703,7 +737,7 @@ export const SHOP_SPEC_ECONOMY = {
  * 野怪点勘察消耗的道具 id（**全地形勘察车**，非香肠）。
  * 源码 NWorldPabElementMonsterPopup.spyonClick 花 `getItemNumById(41001)` 做门槛、refreshUI 取 ITEM["41001"]
  *   作花费图标、spyonCostLab="-1"（每次侦察扣 1）；道具由秘境野怪点产出（rss_station 里 item=41001 有 44 个 specId），
- *   **不经商店售卖**→ 只能用多少侦察多少，余量运行时读 getItemNumById(41001)，不写死。
+ *   **不经商店售卖**但产量巨大且不值钱（用户实证）：不设余量预算，库存>0 即可花，余量运行时读 getItemNumById(41001)。
  * @type {number}
  */
 export const ITEM_SCOUT_TOOL = 41001;
@@ -863,6 +897,12 @@ export const REJ_FIGHT_ENDED = 'cab_ui_info_065';
  * @type {object}
  */
 export const tuning = {
+  /**
+   * 场景外长睡（毫秒）：七地图引擎在 `!realmActive()`（未进/已离开秘境图）时的统一兜底节奏。
+   *   场景外一拍只做复检、不发包；进图由 WORLD_CHANGE/场景推送（21520/21529 等）kick 即时唤醒，
+   *   不得再按 active 档（2~5s）空转——那是日志刷屏与无效 CPU 的主源。
+   */
+  realmOffMs: 60000,
   /** 拍宠物：不在拍（capturingPetPos 未置位 / 已收尾）时的长睡（毫秒） */
   feedIdleMs: 5000,
   /**
@@ -911,6 +951,12 @@ export const tuning = {
    * 拾取：连续成功时节拍回落的步长（毫秒），每中一条向 getGapMs 靠近一档（撞拦→退避→再试探的循环）。
    */
   getGapStepMs: 100,
+  /**
+   * 拾取：未上线（NOT_SENT/超时）任务的批内有界重试轮数（首发之外再试几轮）。
+   * 每轮重发前复检 #tileGate（载荷年龄/判死/在位），陈旧即弃；受 staleMaxMs 约束实际能成的重试
+   *   至多一轮（首发超时已吃 4s），取 2 留一档余量，不致把频控窗越撞越密。
+   */
+  getRetryRounds: 2,
   /**
    * 拾取：点位载荷的**最长可用年龄**（毫秒）。超出即作废整批，不再拿陈旧明细发 GET。
    * 必要性：点位明细吃满 62s 时队伍早已开走，继续发就撞 8527 `s=3 d=enigma_realm158`「小队尚未抵达目标点」；
@@ -994,6 +1040,34 @@ export const tuning = {
    *   不用 rejectBlacklistMs（6h）：那是 163「目标点不能行军」的永久错，而本码是阶段态，窗过即可打。
    */
   paramBlacklistMs: 60000,
+  /**
+   * BOSS 攻打：**秒回（战败即弹回平台）**的单轮耗时上限（毫秒）。
+   *   1128 大BOSS 实录：8521 发出后约 2.0s 就回到 176（marchState 2→1 间隔仅 41ms），连 27 轮；
+   *   正常一轮小BOSS 4.6~5.4s、大BOSS 8~11s。低于本值 = 本轮没有形成有效交战，记一次秒回。
+   * @type {number}
+   */
+  bossQuickReturnMs: 3500,
+  /**
+   * BOSS 攻打：秒回判定的**物理下界**（毫秒）。发出后低于本值的「回台」采样不是真回台——
+   *   8521 刚发出时 21521 缓存仍是 ARRIVED，立即结算会把残影记成秒回（12-05 问题6 卡死成因）。
+   *   取 1500：远低于真实秒回 ≈2.0s（1128 实录）与正常一轮 4.6~11s，只拦残影。
+   * @type {number}
+   */
+  bossQuickMinTripMs: 1500,
+  /**
+   * BOSS 攻打：连续秒回达到本值后进入温和退避（次）。
+   *   1128 是 27 连败，3 次起退避免把「偶发一次快轮」误判为连败（近距目标正常轮可能偏短）。
+   * @type {number}
+   */
+  bossQuickReturnStreak: 3,
+  /**
+   * BOSS 攻打：秒回退避起点（毫秒）。按 `起点 × 2^(连败-阈值)` 增长，上限 `bossQuickBackoffMaxMs`。
+   *   温和退避（不清目标、不拉黑）——1128 第 28 轮仍打死了 BOSS，退避只降低无效送兵频率。
+   * @type {number}
+   */
+  bossQuickBackoffBaseMs: 3000,
+  /** BOSS 攻打：秒回退避上限（毫秒）。取 10s：低于一轮小BOSS 的正常周期，不改变「打死为止」的终局 */
+  bossQuickBackoffMaxMs: 10000,
   /**
    * BOSS 攻打：现场瓦片闸（boss.js #liveTileBlock）认 10018 快照的**最长可用年龄**（毫秒）。
    * 必要性：21535 在阶段切换那一刻不推（21→23 时下一条 21535 晚 39.2s；小BOSS 瓦片
@@ -1107,6 +1181,34 @@ export const tuning = {
    *   才敢判误告忽略；超窗按证据不足保守置威胁。实录 62 条警告快照龄均 ≤1.2s，取 15s 留足余量。
    */
   warnVerifyAgeMs: 15000,
+  /**
+   * 攻击警告确真：本点 21523 的**回看窗**（毫秒）。
+   *   21523 只推给参战方（8 场 195 条 inBasePVP 全 mine=true），是「本点确实在打玩家战」的最硬证据；
+   *   BOSS 计数波 542 条中 0 条 21523。窗内命中即确真，不再被任何证伪/降噪层改写。
+   *   不区分 isEnd：BOSS 平台是 1 局定胜负，可能只推一条 isEnd=1 的 21523。
+   * @type {number}
+   */
+  warnPvpRecallMs: 10000,
+  /**
+   * 攻击警告降噪：21534 与 21529 到达推送的**同拍窗**（毫秒）。
+   *   1115 误告触发点 arrDt=0.0ms、1128 两处 13ms、1101 连续 9 条 0ms、1114 1ms；
+   *   1108 的 8.8s 不命中本窗 → 落 fail-safe 置威胁（保守方向）。
+   * @type {number}
+   */
+  warnEchoArriveMs: 500,
+  /**
+   * 攻击警告降噪：21534 与本端 8521 发出的**同拍窗**（毫秒）。
+   *   1128 13:39:26.357 的 num=1 与 8521 发出同毫秒——自身出发回声，不是别人打我。
+   *   boss.js 的攻打 8521 也流经 pilot.onOwnMarch，同样计入。
+   * @type {number}
+   */
+  warnEchoSelfMarchMs: 1000,
+  /**
+   * 攻击警告证伪：本体计数波的**最小 num**（次）。
+   *   1128 的 num 波起点 34、1115 为 4；num=1/2 在 177/178 上不证伪（单次受击代价小，漏判代价大）。
+   * @type {number}
+   */
+  warnBossCountMinNum: 3,
   // ── 自动驾驶（pilot.js）──
   /**
    * 驾驶：状态机空闲轮询兜底（毫秒）。kick 源是 21534/21529/21535/21521（10018 只写快照不 kick），
@@ -1249,7 +1351,7 @@ export const tuning = {
    */
   driveViewOffAfter: 3,
   /** @type {number} pilot：901 判定不可用后的重试间隔（毫秒） */
-  driveViewRetryMs: 60000,
+  driveViewRetryMs: 30000,
   /**
    * pilot：同一目标点「已派过车」的冷却（毫秒）——
    *   治「到点拿不到东西→下一拍又选中同一个点」的原地打转。
@@ -1324,8 +1426,8 @@ export const tuning = {
    */
   driveBeastPolicy: 0,
   /**
-   * pilot BOSS 挑选策略：0 跳过第 3 近的 BOSS / 1 跳过最近的 /
-   *   2 跳过「石头奖励已领过且我到场打过」的 / 3 跳过任何有石头记录的。
+   * pilot BOSS 挑选策略：2 跳过「石头奖励已领过且我到场打过」的 / 3 跳过任何有石头记录的。
+   *   0/1 档（按 x 序跳过第 3 近/最近）已废弃：目标由面板「小BOSS 位置」显式指定，不再按距离舍弃。
    */
   driveGuardPolicy: 0,
   /** @type {number} pilot 打野档的最小品质（enigma_beast 行 quality ≥ 本值才去）。作面板 drivePetLevel 的回落缺省 */
@@ -1515,17 +1617,17 @@ export const tuning = {
   /** @type {number} 侦察：同一点位 8536 查到未侦察后的重查冷却（毫秒） */
   scoutReQueryMs: 600000,
   /**
-   * 侦察：172 候选快照的新鲜度上限（毫秒）。#tiles 只由 10018 视口增量 push 写、车离开后不再刷新，
-   *   陈旧快照里的点可能已被拍掉/移走，拿去发 8537 会撞 enigma_realm159（报文实证 20261114 队长场
-   *   同一点 41s 内两拒）；超过本窗的候选不进择优序，等下次进视口 push 刷新后再探。取 60s 与 pilot bossTileFreshMs 同量级。
+   * 侦察：172 候选快照的新鲜度上限（毫秒）。#tiles 由 10018 视口增量 push 与主动 901 扫图写入，
+   *   车离开后不再刷新，陈旧快照里的点可能已被拍掉/移走，拿去发 8537 会撞 enigma_realm159（报文实证 20261114 队长场
+   *   同一点 41s 内两拒）；超过本窗的候选不进择优序，等下次 push/扫图刷新后再探。取 60s 与 pilot bossTileFreshMs 同量级。
    */
   scoutTileFreshMs: 60000,
   /**
-   * 侦察：为背包勘察车保留的最低余量（个数）——`getItemNumById(41001) <= 本值` 即不再花道具侦察。
-   * 默认 0=有多少探多少（勘察车非商店货、只能从野怪点产出拾取，无「留货打关键兽」的既有语义）；
-   *   若日后要把勘察车留给手动择宠，调高本值即可（面板不暴露，内置调参）。
+   * 侦察：主动 901 扫图的最小间隔（毫秒）。无 push 候选时以当前位置为中心拉一刀 901
+   *   （viewLevel=1 实测足迹 x±60/y±40，盖得住单跳圈），只收单跳车程内的 172 野生点补候选。
+   *   与 pilot 的 901 各走各的频控闸，取 15s 避免双引擎叠加撞次通道 cdTime。
    */
-  scoutItemReserve: 0,
+  scoutViewGapMs: 15000,
 };
 
 // 未真正发出的哨兵码：单一真相在 core/util.js，此处按玩法聚合面 re-export，子 feat 仍从 './constants.js' 取。

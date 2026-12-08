@@ -3,6 +3,34 @@
 // 条目键 = 协议号；名字是 feat 局部别名（同名异号是局部命名，非漂移）。src 为人工标注的出处说明，渐进补充。
 export default [
   {
+    cmd: 227,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_CHANGE_COMPONENT_LOADOUT',
+        feat: 'component-loadout',
+        file: 'core/component-loadout.js',
+      },
+    ],
+  },
+  {
+    cmd: 228,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_GET_COMPONENT_LOADOUT',
+        feat: 'component-loadout',
+        file: 'core/component-loadout.js',
+      },
+    ],
+  },
+  {
     cmd: 630,
     dir: 'C2S',
     note: '按 uid 查玩家基础信息（顶层 x/y 主城坐标/power/level/allianceName，视口无关 Home 可查）',
@@ -23,6 +51,11 @@ export default [
         name: 'CMD_PLAYER_INFO',
         feat: 'cs-hunt',
         file: 'feats/activity/cs-hunt/constants.js',
+      },
+      {
+        name: 'CMD_PLAYER_INFO',
+        feat: 'secret-realm',
+        file: 'feats/activity/secret-realm/team.js',
       },
       {
         name: 'CMD_PLAYER_INFO',
@@ -51,6 +84,16 @@ export default [
       },
       {
         name: 'CMD_ITEM_USE',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+      {
+        name: 'CMD_ITEM_USE',
+        feat: 'quick-attack',
+        file: 'feats/battle/quick-attack/constants.js',
+      },
+      {
+        name: 'CMD_ITEM_USE',
         feat: 'quick-repair',
         file: 'feats/player/quick-repair/constants.js',
       },
@@ -65,13 +108,8 @@ export default [
     usages: [
       {
         name: 'CMD_GET_ACTIVITY_DATA',
-        feat: 'alliance-defender',
-        file: 'feats/alliance/alliance-defender/constants.js',
-      },
-      {
-        name: 'CMD_GET_ACTIVITY_DATA',
-        feat: 'titan-blessing',
-        file: 'feats/activity/titan-blessing/constants.js',
+        feat: 'activity-hub',
+        file: 'core/activity-hub.js',
       },
     ],
   },
@@ -86,6 +124,11 @@ export default [
         name: 'CMD_GET_ALL_MY_MARCH_INFO',
         feat: 'march',
         file: 'core/march.js',
+      },
+      {
+        name: 'CMD_GET_ALL_MY_MARCH_INFO',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
     ],
   },
@@ -106,6 +149,11 @@ export default [
         name: 'CMD_GET_WORLD_INFO',
         feat: 'map',
         file: 'core/map.js',
+      },
+      {
+        name: 'CMD_GET_WORLD_INFO',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
       },
       {
         name: 'CMD_WORLD_INFO',
@@ -192,6 +240,11 @@ export default [
         feat: 'source-of-war',
         file: 'feats/player/source-of-war/constants.js',
       },
+      {
+        name: 'CMD_MARCH_WORLD_POINT',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
+      },
     ],
   },
   {
@@ -233,6 +286,77 @@ export default [
         name: 'CMD_MARCH_SPEED_UP',
         feat: 'march',
         file: 'core/march.js',
+      },
+    ],
+  },
+  {
+    cmd: 1026,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_GET_JION_ALL_RCTIME',
+        feat: 'fear-star-rally',
+        file: 'feats/player/fear-star-rally/constants.js',
+      },
+      {
+        name: 'CMD_GET_JION_ALL_RCTIME',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1205,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_ALLIANCE_DEFEND',
+        feat: 'march',
+        file: 'core/march.js',
+      },
+      {
+        name: 'CMD_ALLIANCE_DEFEND',
+        feat: 'quick-attack',
+        file: 'feats/battle/quick-attack/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1345,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_CHANGE_HERO_SKILLS_INDEX',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+      {
+        name: 'CMD_CHANGE_HERO_SKILLS_INDEX',
+        feat: 'hero-loadout',
+        file: 'core/hero-loadout.js',
+      },
+    ],
+  },
+  {
+    cmd: 3103,
+    dir: 'C2S',
+    note: '重查单个活动（ACTIVITY_GET_SINGLE_INFO，V1 send，{id}）',
+    src: '公开 H5 客户端 subpack2.5c3c4.js RealActivityController.reqUpdateActivityDataById',
+    fields: 'req {id} → resp 单个活动对象',
+    usages: [
+      {
+        name: 'CMD_GET_ACTIVITY_SINGLE_INFO',
+        feat: 'activity-hub',
+        file: 'core/activity-hub.js',
       },
     ],
   },
@@ -284,6 +408,11 @@ export default [
         file: 'feats/activity/secret-realm/constants.js',
       },
       {
+        name: 'PUSH_TILEINFO',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
+      },
+      {
         name: 'PUSH_TILE',
         feat: 'wl-chest',
         file: 'feats/cq26/wl-chest/constants.js',
@@ -301,6 +430,11 @@ export default [
         name: 'CMD_USER_MARCH_INFO',
         feat: 'march',
         file: 'core/march.js',
+      },
+      {
+        name: 'PUSH_USER_MARCH_INFO',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
       {
         name: 'CMD_USER_MARCH_INFO',
@@ -357,6 +491,11 @@ export default [
       },
       {
         name: 'PUSH_USER_DATA_COMMON',
+        feat: 'limited-time-offer',
+        file: 'feats/player/limited-time-offer/constants.js',
+      },
+      {
+        name: 'PUSH_USER_DATA_COMMON',
         feat: 'mask-dance',
         file: 'feats/activity/mask-dance/constants.js',
       },
@@ -365,7 +504,7 @@ export default [
   {
     cmd: 10264,
     dir: 'S2C',
-    note: 'push 单封邮件（「遗迹区域刷新」开田信号，载荷是邮件本体）',
+    note: 'push 单封新邮件到达：载荷是邮件本体（mailType/title/sendTime…）。既当「有新邮件」唤醒信号（邮件自动已读），也当「遗迹区域刷新」开田信号（auto-farm）',
     src: '',
     fields: '',
     usages: [
@@ -381,6 +520,11 @@ export default [
       },
       {
         name: 'PUSH_SINGLE_MAIL',
+        feat: 'mail-auto-read',
+        file: 'feats/player/mail-auto-read/constants.js',
+      },
+      {
+        name: 'PUSH_SINGLE_MAIL',
         feat: 'mecha-treasure',
         file: 'feats/activity/mecha-treasure/constants.js',
       },
@@ -388,6 +532,53 @@ export default [
         name: 'PUSH_SINGLE_MAIL',
         feat: 'sea-treasure',
         file: 'feats/activity/sea-treasure/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10904,
+    dir: 'S2C',
+    note: 'push 整条活动（PUSH_ONE_ACTIVITY，载荷含 type/extra/id）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_PUSH_ONE_ACTIVITY',
+        feat: 'activity-hub',
+        file: 'core/activity-hub.js',
+      },
+    ],
+  },
+  {
+    cmd: 10906,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_HERO_INFO',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+      {
+        name: 'PUSH_HERO_INFO',
+        feat: 'hero-loadout',
+        file: 'core/hero-loadout.js',
+      },
+    ],
+  },
+  {
+    cmd: 10912,
+    dir: 'S2C',
+    note: 'push 活动 extra 更新（{aid,extra}；新矿脉诞生时推它）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_PUSH_ONE_ACTIVITY_EXTRA',
+        feat: 'activity-hub',
+        file: 'core/activity-hub.js',
       },
     ],
   },

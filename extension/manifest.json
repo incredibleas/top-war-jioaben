@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "口袋控制中心（开发版）",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0XHvSaTwHR+jzbTo2DOLDuY8neXzd2kNbomOhFqK8vqlnXQz89xIQnEPvbziohi3GTA/a4kz2EUhbtHU/g8TVIFaz+dRz23d1nW+oZMN5Ag5LU9HnJqIQ0sHca8Tl17x7Tie7Xo5EgdZCZjLJS69zZopcVaD1eaqnt1lW0oyS+Ylfg9Ag+AL6jHfN6cbyqJflDL/5L6XLcnsbHTB3MxANKSOth9hFDe0/LnGY+etvL7SanXzvE8ilcYZkWV8U0S9mGg69ZqVOroTZd/fSxDPaayf0A97O3QoXEZA4d29IG1xTMHcvCF/cGsNfDcUZkahV6nOdawy0atbUHrWE6me8wIDAQAB",
   "description": "口袋控制中心 (pocketcc) — 口袋奇兵 H5 页游辅助：免扫码自动登录、自动重连、芯片祝福、泰坦祝福、联盟帮助、领域寻宝",
   "icons": {
@@ -11,6 +11,7 @@
   },
   "permissions": ["storage", "unlimitedStorage", "scripting", "activeTab", "alarms"],
   "host_permissions": [
+    "https://warh5.rivergame.net/*",
     "http://127.0.0.1/*",
     "http://localhost/*",
     "https://pocketcc.oss-cn-beijing.aliyuncs.com/*"
@@ -18,6 +19,17 @@
   "background": { "service_worker": "dist/background.js" },
   "action": { "default_popup": "dist/popup.html", "default_title": "口袋控制中心 · 凭证导入导出" },
   "content_scripts": [
+    {
+      "matches": ["https://warh5.rivergame.net/*"],
+      "js": ["dist/page-boot.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://warh5.rivergame.net/*"],
+      "js": ["dist/token-shim.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
     {
       "matches": ["https://warh5.rivergame.net/*"],
       "js": ["dist/anti-throttle.js"],
@@ -35,6 +47,12 @@
       "js": ["dist/bridge.js"],
       "run_at": "document_idle",
       "world": "ISOLATED"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["dist/token-shim.js", "dist/anti-throttle.js", "dist/shell.js"],
+      "matches": ["https://warh5.rivergame.net/*"]
     }
   ]
 }

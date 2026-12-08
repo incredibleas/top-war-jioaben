@@ -87,6 +87,20 @@ export default [
     ],
   },
   {
+    cmd: 1163,
+    dir: 'C2S',
+    note: '查联盟机甲攻击冷却（JSON send {} → {time}=下一刀允许时刻，0/过去=可打）',
+    src: '',
+    fields: 'req {} → resp {time}（服务器秒）',
+    usages: [
+      {
+        name: 'CMD_ALLIANCE_BOSS_CD',
+        feat: 'alliance-boss',
+        file: 'feats/alliance/alliance-boss/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1177,
     dir: 'C2S',
     note: '一键领取某类联盟礼物（{type}）',
@@ -167,6 +181,20 @@ export default [
         name: 'CMD_AWARD_SIEGE_RANK',
         feat: 'alliance-defender',
         file: 'feats/alliance/alliance-defender/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1680,
+    dir: 'C2S',
+    note: '寻宝行会守卫消息列表（req {type:2,prePageLastId}；resp selfDataList/otherDataList/lastOtherDataId）',
+    src: '',
+    fields: 'type,prePageLastId',
+    usages: [
+      {
+        name: 'CMD_GET_TREASURE_MAP_DATA_BY_TYPE',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
       },
     ],
   },
@@ -279,6 +307,34 @@ export default [
         name: 'PUSH_ALLIANCE_HELP_REGET',
         feat: 'alliance-help',
         file: 'feats/alliance/alliance-help/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10725,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_TREASURE_MAP_DATA_ADD',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10726,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_TREASURE_MAP_DATA_UPDATE',
+        feat: 'treasure-guild',
+        file: 'feats/alliance/treasure-guild/constants.js',
       },
     ],
   },

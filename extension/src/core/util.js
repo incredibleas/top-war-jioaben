@@ -15,6 +15,31 @@
 export const CODE_NOT_SENT = -1;
 
 /**
+ * 把 dashcam 面板地址归一为完整接收端点：既接受根地址，也接受已带端点路径的地址。
+ * 历史配置常把 `http://127.0.0.1:7391` 同时填进报文/日志栏；根路径只返回健康检查 JSON，
+ * POST 不会进入 ingest/log，若不归一会造成“开关已开但零录制”。非法地址回落本地默认端点。
+ * @param {*} raw 面板保存的原始地址
+ * @param {string} endpoint 接收端路径（必须以 `/` 开头，如 `/ingest`）
+ * @returns {string} 完整 URL
+ */
+export function endpointUrl(raw, endpoint) {
+  const path = String(endpoint || '').startsWith('/')
+    ? String(endpoint)
+    : '/' + String(endpoint || '');
+  const fallback = 'http://127.0.0.1:7391' + path;
+  if (typeof raw !== 'string' || !/^https?:\/\//i.test(raw.trim())) return fallback;
+  try {
+    const url = new URL(raw.trim(), fallback);
+    const basePath = url.pathname.replace(/\/+$/, '');
+    if (basePath.endsWith(path)) url.pathname = basePath;
+    else url.pathname = basePath + path;
+    return url.toString();
+  } catch (err) {
+    return fallback;
+  }
+}
+
+/**
  * 等待毫秒（负值/NaN 经 `|0` 与 `Math.max` 钳到 0）。
  * 可选 signal（典型传 ctx.signal）：等待期间 abort → 提前 resolve（**绝不 reject**，调用方保持
  * 「await 回来判 alive()」习语，零新增 catch 路径）；传入时已 aborted 则立即 resolve。
@@ -137,7 +162,7 @@ export function safeStringify(v) {
  * code≠0 时 data（原始应答报文）常携带错误文案——旧 JSON 链路被拒态本是
  * `'<文案键,参数,...>'` 裸文本键，PB 链路可能是对象——只打 code 无法定位病因，
  * 故拒绝类日志应以 `data=%s` 带上本函数结果。
- * 优先级：PBV2 拒绝原因的多语言 key（net 已归一到 `ret.reason`，落在 header.d，
+ * 优先级：业务拒绝原因的多语言 key（net 已归一到 `ret.reason`：V1 取信封 d，PB 取 header.d，
  * 才能识别「次数耗尽」等语义）> `ret.data`（经 safeStringify，对象序列化为 JSON，
  * 避免 l10n/模板内部 String() 得 [object Object]）。
  * @param {object|null} ret net.Ret 或同形状结果对象

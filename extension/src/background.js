@@ -6,7 +6,7 @@
  * 两件事都放这里而非 content/MAIN：service worker 用扩展自有源 + manifest host_permissions，
  * 不受游戏页 connect-src 与 https→http 混合内容限制，是绕开页面 CSP 的最干净出网口。
  * 判据全在 core/update.js（纯函数、可离线单测），本文件只做 I/O、状态持有与定时。
- * 状态机六态：unconfigured → idle → checking → uptodate | ready | failed；locked/autoCheck 为正交的用户开关位。
+ * 状态机六态：unconfigured → idle → checking → uptodate | ready | failed；autoCheck 为正交的用户开关位。
  */
 import {
   BASELINE_URL,
@@ -15,6 +15,7 @@ import {
   CHECK_INTERVAL_MIN,
   LATEST_TIMEOUT_MS,
   PREF_KEY,
+  SHELL_CHECK_INTERVAL_MS,
   STATE,
   STATE_KEY,
   WAKE_MIN_INTERVAL_MS,
@@ -29,8 +30,10 @@ import {
   isRevoked,
   latestUrl,
   parseLatest,
+  parseShell,
   pendingIdentity,
   pickBundle,
+  shellUrl,
   shouldCheck,
   tagsFor,
   verifyIntegrity,
@@ -39,8 +42,17 @@ import {
 /** @type {string} 定时复检的 alarm 名（MV3 SW 会被回收，只能用 alarms，不能用 setInterval） */
 const ALARM = 'pcc-update';
 
-/** @type {{autoCheck:boolean, locked:boolean, dismissedId:string, blockedId:string}} 升级偏好（全局，冷启动 SW 也要读得到）；两个「版本号」位现在按**发布身份**记账（快照通道下同号不同摘要互不误伤） */
-let pref = { autoCheck: true, locked: false, dismissedId: '', blockedId: '' };
+/** @type {string} 页面看门狗巡检 alarm 名（每 1 分钟核对各标签心跳） */
+const WD_ALARM = 'pcc-watchdog';
+/** @type {number} 心跳停摆阈值（毫秒）：超过即判页面冻死/停摆，主动刷新标签自愈 */
+const WD_STALL_MS = 150 * 1000;
+/** @type {number} webglcontextlost 新鲜窗（毫秒）：此窗内仍报活会立即刷新（黑屏但逻辑仍在跑的形态） */
+const WD_WEBGL_FRESH_MS = 90 * 1000;
+/** @type {string} storage.session 心跳键前缀，键尾为 tabId；会话区随浏览器退出自清 */
+const WD_KEY_PREFIX = 'pcc-wd:';
+
+/** @type {{autoCheck:boolean, dismissedId:string, blockedId:string, shellDismissedId:string}} 升级偏好（全局，冷启动 SW 也要读得到）；两个「版本号」位现在按**发布身份**记账（快照通道下同号不同摘要互不误伤） */
+let pref = { autoCheck: true, dismissedId: '', blockedId: '', shellDismissedId: '' };
 
 /** @type {object} 对外快照（面板/角标/欢迎页共用；字段口径见 snapshot()） */
 let snap = {
@@ -56,6 +68,13 @@ let snap = {
   failCount: 0,
   lastErr: '',
   notes: '',
+  // 壳更新提醒（shell.json）的已拉取事实：与远程体状态机无关，失败也不改上面任何字段
+  shellLatest: '',
+  // 壳清单里的发布身份（快照通道下与 shellId 比对，判断“同号是否换了包”）
+  shellLatestId: '',
+  shellFile: '',
+  shellNotes: '',
+  shellCheckedAt: 0,
 };
 
 /** @type {boolean} 偏好与快照是否已从盘上读齐 */
@@ -68,6 +87,8 @@ let cacheLoaded = false;
 let baseline = null;
 /** @type {Promise<*>|null} 在途检查（并发去重：多个页面同时补检只跑一轮） */
 let checking = null;
+/** @type {Promise<*>|null} 在途的壳清单检查（与远程体检查互不影响，各自去重） */
+let shellChecking = null;
 
 /**
  * 造一个带 reason 分类的错误（日志分级与 UI 文案都按 reason 走，不靠猜 message）
@@ -118,6 +139,27 @@ function shellVer() {
   return chrome.runtime.getManifest().version;
 }
 
+/** @type {string} 本机壳安装包的内容身份（分发包里的 dist/shell-id.json）；dev 或旧壳没有该文件 → 空串（判据退化为只比版本号） */
+let shellId = '';
+
+/**
+ * 读本机壳安装包的内容身份：由 package-release.mjs 按包内容摘要生成并随包写进 dist/shell-id.json。
+ * 本地资源读取，失败（dev 目录/旧壳）只回空串，绝不影响任何升级流程。
+ * @returns {Promise<string>} 小写十六进制摘要
+ */
+async function readShellId() {
+  try {
+    const res = await fetch(chrome.runtime.getURL('dist/shell-id.json'), { cache: 'no-store' });
+    if (!res.ok) return '';
+    const j = await res.json();
+    return String((j && j.id) || '')
+      .trim()
+      .toLowerCase();
+  } catch (e) {
+    return '';
+  }
+}
+
 /**
  * 读齐偏好与快照（只真读一次）。dev 包未配置通道时状态直接归 unconfigured，不参与任何出网。
  */
@@ -129,10 +171,11 @@ async function loadOnce() {
     if (p && typeof p === 'object') {
       pref = {
         autoCheck: p.autoCheck !== false,
-        locked: !!p.locked,
         // 兼容读：storage 里两套键名都可能在。老键存的就是版本号，正式通道下身份串=版本号，拿来当 dismissedId/blockedId 零迁移（快照通道下顶多把那份记录当作「没点过稍后」）
         dismissedId: String(p.dismissedId || p.dismissedVer || ''),
         blockedId: String(p.blockedId || p.blockedVer || ''),
+        // 壳提醒的「稍后」按发布身份记账（快照通道下同号换包仍会再提），与远程体的 dismissedId 互不静默
+        shellDismissedId: String(p.shellDismissedId || ''),
       };
     }
     const s = o[STATE_KEY];
@@ -140,6 +183,11 @@ async function loadOnce() {
       snap = Object.assign(snap, s, {
         checkedAt: Number(s.checkedAt) || 0,
         failCount: Math.max(0, Number(s.failCount) || 0),
+        shellLatest: String(s.shellLatest || ''),
+        shellLatestId: String(s.shellLatestId || ''),
+        shellFile: String(s.shellFile || ''),
+        shellNotes: String(s.shellNotes || ''),
+        shellCheckedAt: Number(s.shellCheckedAt) || 0,
       });
       // pendingVer / sha256 不是当前快照的字段（状态口径是 pendingId / runningSha / readySha），读进来即抹掉，不让废弃键长青
       delete snap.pendingVer;
@@ -148,6 +196,7 @@ async function loadOnce() {
   } catch (e) {
     console.warn('[pocketcc bg] update state load failed', e);
   }
+  shellId = await readShellId();
   if (!configured()) snap.state = STATE.UNCONFIGURED;
   loaded = true;
 }
@@ -161,10 +210,11 @@ function savePref() {
 function snapshot() {
   return Object.assign({}, snap, {
     shellVer: shellVer(),
+    shellId: shellId,
     autoCheck: pref.autoCheck,
-    locked: pref.locked,
     dismissedId: pref.dismissedId,
     blockedId: pref.blockedId,
+    shellDismissedId: pref.shellDismissedId,
     fuseTripped: fuseState(snap.failCount).tripped,
     revoked: isRevoked(snap.reason),
   });
@@ -336,7 +386,7 @@ function roundFail(e) {
 }
 
 /**
- * 跑一轮检查：清单 → 决策 → 下载 → 双验 → 只写缓存（不碰正在运行的代码）。
+ * 跑一轮检查：清单 → 决策 → 下载 → 验签 → 只写缓存（不碰正在运行的代码）。
  * @param {{force?:boolean}} [opts] force：手动检查/启动补检，绕过熔断与自动开关
  * @returns {Promise<object>} 新快照
  */
@@ -371,7 +421,6 @@ function runCheck(opts) {
         readySha: snap.readySha,
         latest: latest,
         shellVer: shellVer(),
-        locked: pref.locked,
         blockedId: pref.blockedId,
       });
       if (d.action === 'download') {
@@ -419,6 +468,50 @@ function runCheck(opts) {
 }
 
 /**
+ * 拉壳更新清单（shell.json），把「最新壳版本 / zip 相对路径 / 说明」写进快照。
+ * 这是季度级的软提醒，与远程体状态机完全解耦：失败只 console.debug，
+ * 不写 lastErr、不计 failCount、不改 state——shell.json 缺失/损坏绝不能连累远程体升级。
+ * @param {{force?:boolean}} [opts] force：面板手动检查跳过 12h 软闸；失败不记 shellCheckedAt，随下轮 alarm 重试
+ * @returns {Promise<object>} 当前快照
+ */
+function runShellCheck(opts) {
+  const force = !!(opts && opts.force);
+  if (shellChecking) return shellChecking;
+  shellChecking = (async () => {
+    await loadOnce();
+    if (!configured()) return snapshot();
+    if (!force && Date.now() - (Number(snap.shellCheckedAt) || 0) < SHELL_CHECK_INTERVAL_MS) {
+      return snapshot();
+    }
+    try {
+      const url = shellUrl(Date.now());
+      if (!url) return snapshot();
+      const shell = parseShell(await timedText(url, LATEST_TIMEOUT_MS, 'shell'));
+      if (!shell) throw new Error('shell.json unusable');
+      snap.shellLatest = shell.latest;
+      snap.shellLatestId = shell.id;
+      snap.shellFile = shell.file;
+      snap.shellNotes = shell.notes;
+      snap.shellCheckedAt = Date.now();
+      return publish();
+    } catch (e) {
+      console.debug('[pocketcc bg] shell check skipped:', why(e));
+      return snapshot();
+    }
+  })().then(
+    (r) => {
+      shellChecking = null;
+      return r;
+    },
+    (e) => {
+      shellChecking = null;
+      throw e;
+    },
+  );
+  return shellChecking;
+}
+
+/**
  * 丢弃已下载的包（用户「清除已下载包」、远程体执行抛错后的隔离都走这里）
  * @returns {Promise<void>}
  */
@@ -440,7 +533,11 @@ async function runCmd(cmd, args) {
   const a = args || {};
   if (cmd === 'state') return snapshot();
   // refresh：面板上的手动检查，一定真去拉一次清单；check：壳 exec 后的例行补检，受最小间隔与熔断约束，不把每次刷新页面都变成一次 OSS 请求
-  if (cmd === 'refresh') return runCheck({ force: true });
+  if (cmd === 'refresh') {
+    // 壳清单与远程体并行强拉：两者互不阻塞，任一侧失败不影响另一侧
+    runShellCheck({ force: true }).catch(() => {});
+    return runCheck({ force: true });
+  }
   if (cmd === 'check') return runCheck({});
   if (cmd === 'clear') {
     await dropCache();
@@ -449,15 +546,16 @@ async function runCmd(cmd, args) {
     snap.pendingId = '';
     return publish();
   }
-  if (cmd === 'lock' || cmd === 'unlock') {
-    pref.locked = cmd === 'lock';
-    await savePref();
-    return publish();
-  }
   if (cmd === 'auto') {
     pref.autoCheck = !!a.value;
     await savePref();
     syncAlarm();
+    return publish();
+  }
+  if (cmd === 'dismiss-shell') {
+    // 壳提醒的「稍后」按发布身份记账：同一份安装包不再弹，换包（含快照同号换包）自然会再提
+    pref.shellDismissedId = String(a.ver || '');
+    await savePref();
     return publish();
   }
   if (cmd === 'dismiss') {
@@ -508,6 +606,8 @@ function wakeCheck(opts) {
         publish();
         return undefined;
       }
+      // 壳清单自带 12h 软闸，与远程体的 60s 唤醒闸互不影响
+      runShellCheck({}).catch(() => {});
       if (
         !shouldCheck({
           now: Date.now(),
@@ -524,7 +624,57 @@ function wakeCheck(opts) {
     .catch((e) => console.info('[pocketcc bg] wake check skipped:', why(e)));
 }
 
+/** @type {Set<string>} page-boot 可代读/代注入的产物白名单：只放行引导所需的三份，拒绝任意扩展文件访问 */
+const BOOT_READ_ALLOW = new Set(['dist/token-shim.js', 'dist/anti-throttle.js', 'dist/shell.js']);
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg && msg.type === 'pcc-wd-beat') {
+    // 页面看门狗心跳（bridge 每 30s 一次）：记录报活时刻、秘境标记与 webglcontextlost 时间戳，
+    // 巡检交给 WD_ALARM；这里只写不判，fire-and-forget 不回执。
+    const tabId = _sender && _sender.tab && _sender.tab.id;
+    if (typeof tabId === 'number') {
+      chrome.storage.session.set(
+        {
+          [WD_KEY_PREFIX + tabId]: {
+            at: Date.now(),
+            realm: !!msg.realm,
+            webglLostAt: Number(msg.webglLostAt) || 0,
+          },
+        },
+        () => void chrome.runtime.lastError,
+      );
+    }
+    return false;
+  }
+  if (msg && msg.type === 'pcc-boot-read') {
+    // 部分 Chromium 分支（实测 Lemur/狐猴）在隔离世界 fetch 自身扩展资源会直接 Failed to fetch；
+    // SW 读自己的产物属扩展源内部请求，不受该限制。
+    const path = String(msg.path || '');
+    if (!BOOT_READ_ALLOW.has(path)) {
+      sendResponse({ ok: false, err: 'path not allowed' });
+      return false;
+    }
+    fetch(chrome.runtime.getURL(path))
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`http ${r.status}`))))
+      .then((text) => sendResponse({ ok: true, text: text }))
+      .catch((e) => sendResponse({ ok: false, err: why(e) }));
+    return true;
+  }
+  if (msg && msg.type === 'pcc-boot-exec') {
+    // page-boot 的二级兜底：走 scripting API 把壳侧文件注入页面世界，不经页面脚本元素，
+    // 绕开部分分支对 inline / src 的 CSP 限制。
+    const path = String(msg.path || '');
+    const tabId = _sender && _sender.tab && _sender.tab.id;
+    if (!BOOT_READ_ALLOW.has(path) || typeof tabId !== 'number') {
+      sendResponse({ ok: false, err: 'not allowed' });
+      return false;
+    }
+    chrome.scripting
+      .executeScript({ target: { tabId: tabId }, world: 'MAIN', files: [path] })
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, err: why(e) }));
+    return true;
+  }
   if (msg && (msg.type === 'dashcam-flush' || msg.type === 'dashcam-log-flush')) {
     // 异步回执：return true 保持端口；失败/无接收器回 err 仅供诊断，bridge 侧已忽略、不阻断录制。
     ingest(msg)
@@ -547,14 +697,71 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm && alarm.name === ALARM) runCheck({});
+  if (alarm && alarm.name === ALARM) {
+    runCheck({});
+    runShellCheck({});
+  }
+  if (alarm && alarm.name === WD_ALARM) wdCheck();
 });
 
 chrome.runtime.onInstalled.addListener(() => wakeCheck({ force: true }));
 chrome.runtime.onStartup.addListener(() => wakeCheck({ force: true }));
 
+// 标签关闭即清心跳键（storage.session 本身随浏览器退出自清，这里是同会话内的及时清理）
+chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.storage.session.remove(WD_KEY_PREFIX + tabId, () => void chrome.runtime.lastError);
+});
+
 // 顶层即执行：MV3 SW 每次被消息/事件唤醒都会重跑这里，构成「唤醒即检」的第四个触发源。
 wakeCheck({});
+ensureWatchdogAlarm();
+
+/**
+ * 幂等创建看门狗巡检 alarm：同名 create 会重置调度时刻，而 bridge 心跳每 30s 就会唤醒 SW、顶层随之重跑，
+ * 直接 create 会让 alarm 永远等不到触发点——必须先 get 判存在，只在缺失时创建。
+ */
+function ensureWatchdogAlarm() {
+  chrome.alarms.get(WD_ALARM, (a) => {
+    void chrome.runtime.lastError;
+    if (!a) chrome.alarms.create(WD_ALARM, { periodInMinutes: 1 });
+  });
+}
+
+/**
+ * 看门狗巡检：逐标签读心跳，判「停摆」（超时未报活）或「WebGL 已丢」（新鲜窗口内报活）→ 刷新标签。
+ * 这是「保活 Worker 熔断后页面静静冻死」的兜底：页面冻结时心跳随一切 timer 停止，无人值守也能自愈。
+ * 先推进 at 再 reload，避免同一故障在随后的每分钟里反复触发；reload 失败（标签已关）顺手清键。
+ */
+function wdCheck() {
+  chrome.storage.session.get(null, (all) => {
+    void chrome.runtime.lastError;
+    const now = Date.now();
+    for (const key of Object.keys(all || {})) {
+      if (key.indexOf(WD_KEY_PREFIX) !== 0) continue;
+      const tabId = Number(key.slice(WD_KEY_PREFIX.length));
+      const entry = all[key];
+      if (!Number.isFinite(tabId) || !entry || typeof entry.at !== 'number') continue;
+      const stalled = now - entry.at > WD_STALL_MS;
+      const webglLost = entry.webglLostAt > 0 && now - entry.webglLostAt < WD_WEBGL_FRESH_MS;
+      if (!stalled && !webglLost) continue;
+      chrome.storage.session.set(
+        { [key]: { at: now, realm: !!entry.realm, webglLostAt: 0 } },
+        () => void chrome.runtime.lastError,
+      );
+      console.warn(
+        '[pocketcc bg] watchdog reload tab %s(%s): %s',
+        tabId,
+        entry.realm ? 'realm' : 'world',
+        stalled ? 'heartbeat stalled' : 'webgl context lost',
+      );
+      chrome.tabs.reload(tabId, {}, () => {
+        if (chrome.runtime.lastError) {
+          chrome.storage.session.remove(key, () => void chrome.runtime.lastError);
+        }
+      });
+    }
+  });
+}
 
 /**
  * 把一批 NDJSON 报文 POST 到转发地址，携会话元数据头供 dashcam 命名与建索引。

@@ -67,10 +67,13 @@ if (process.argv.includes('--print-update-config')) {
 
 if (remote && ossBase && !pubkeyConfigured) {
   console.error(
-    '[esbuild] 配了升级基址却没配置 ECDSA 验签公钥：先运行 node scripts/gen-update-sign-key.mjs。' +
+    '[esbuild] 配了升级基址但没有验签公钥：先跑 node scripts/gen-update-sign-key.mjs。' +
       '缺公钥的包客户端会把通道判为「未配置」，发出去永远不会自升级。',
   );
   process.exit(1);
+}
+if (remote && !ossBase) {
+  console.warn('[esbuild] 未配升级基址：远程通道不启用，产物只跑包内产物。');
 }
 if (remote) {
   const chan = ossBase && pubkeyConfigured ? `通道 ${ossBase}` : '通道未配置（只跑包内产物）';
@@ -141,6 +144,16 @@ const shellGroup = [
     ...common,
     entryPoints: ['extension/src/anti-throttle.js'],
     outfile: 'extension/dist/anti-throttle.js',
+  },
+  {
+    ...common,
+    entryPoints: ['extension/src/page-boot.js'],
+    outfile: 'extension/dist/page-boot.js',
+  },
+  {
+    ...common,
+    entryPoints: ['extension/src/token-shim.js'],
+    outfile: 'extension/dist/token-shim.js',
   },
   { ...common, entryPoints: ['extension/src/bridge.js'], outfile: 'extension/dist/bridge.js' },
   {

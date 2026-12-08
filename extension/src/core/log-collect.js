@@ -24,6 +24,7 @@
 import { createLog, setSink } from './log.js';
 import { NS } from './constants.js';
 import { getUid } from './player.js';
+import { endpointUrl } from './util.js';
 
 /**
  * 上送器接口具名导出（供 registry 走 ESM import，口径同 netCollectApi）。
@@ -217,7 +218,7 @@ export let logCollectApi = null;
   /** 刷新配置并按新间隔重开定时器；顺带纠偏 uid（热更路径也校，覆盖 start 幂等分支）。 */
   function applyConfig(config) {
     cfg = {
-      logUrl: (config && config.logUrl) || 'http://127.0.0.1:7391/log',
+      logUrl: endpointUrl(config && config.logUrl, '/log'),
       flushSec:
         config && typeof config.flushSec === 'number' && config.flushSec > 0 ? config.flushSec : 5,
       minLvl:

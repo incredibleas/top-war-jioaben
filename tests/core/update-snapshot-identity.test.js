@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 globalThis.__PCC_CHANNEL__ = 'snapshot';
 globalThis.__PCC_VERSION__ = '1.0.0';
 globalThis.__OSS_BASE__ = 'https://pcc.example.test/ext/';
-globalThis.__UPDATE_KEY__ = 'k-test';
+globalThis.__UPDATE_PUBKEY__ = 'test-pubkey-for-configured';
 
 const U = await import('../../extension/src/core/update.js');
 
@@ -28,21 +28,18 @@ function manifest(over = {}) {
     file: 'pocketcc-remote-1.0.0-aa11bb22.js',
     sha256: SHA_B,
     hmac: 'bb',
-    sig: 'BcD=',
     versions: [
       {
         ver: '1.0.0',
         file: 'pocketcc-remote-1.0.0-aa11bb22.js',
         sha256: SHA_B,
         hmac: 'bb',
-        sig: 'BcD=',
       },
       {
         ver: '1.0.0',
         file: 'pocketcc-remote-1.0.0-03b39054.js',
         sha256: SHA_A,
         hmac: 'aa',
-        sig: 'AbC=',
       },
     ],
     ...over,
@@ -136,12 +133,6 @@ test('pickBundle：同号新正文照样下载，摘要相同才算了结', () =
     }).reason,
     'uptodate',
   );
-  // 锁定与「已下载就是最新」两件事仍按老规矩压过摘要判据
-  assert.equal(
-    U.pickBundle({ readyVer: '1.0.0', readySha: SHA_A, latest, shellVer: '1.0.0', locked: true })
-      .reason,
-    'locked',
-  );
 });
 
 test('pickBundle：隔离按身份生效，同号的另一份新正文不会被旧隔离误伤', () => {
@@ -182,14 +173,10 @@ test('tagsFor：同号多份正文靠 file 定位，标签不会张冠李戴', (
   assert.deepEqual(U.tagsFor(latest, '1.0.0', 'pocketcc-remote-1.0.0-03b39054.js'), {
     sha256: U.shaTag(SHA_A) + SHA_A.slice(8),
     hmac: 'aa',
-    sig: 'AbC=',
+    sig: '',
   });
   // 只给版本时命中顶层（=刚发的那一份），与 pickBundle 选目标同口径
-  assert.deepEqual(U.tagsFor(latest, '1.0.0'), {
-    sha256: U.shaTag(SHA_B) + SHA_B.slice(8),
-    hmac: 'bb',
-    sig: 'BcD=',
-  });
+  assert.equal(U.tagsFor(latest, '1.0.0').sha256, U.shaTag(SHA_B) + SHA_B.slice(8));
 });
 
 test('mergeVersions：同号不同摘要是两条发布物，都得留着；同摘要才以新为准', () => {
@@ -247,4 +234,37 @@ test('提示口径：pendingId 进文案，「稍后」只关掉那一份正文'
     '点过旧正文的「稍后」不该把新正文也闷掉',
   );
   assert.equal(U.shouldBadge({ ...ctx, dismissedId: '1.0.0@aa11bb22' }), true);
+});
+
+test('壳判据走同一套身份策略：同号换了安装包也算新壳，同包才算已最新', () => {
+  const ID_A = '03b39054' + 'a'.repeat(56);
+  const ID_B = 'aa11bb22' + 'b'.repeat(56);
+  const base = {
+    shellVer: '1.0.0',
+    shellId: ID_A,
+    shellFile: 'pocketcc-extension-1.0.0-aa11bb22.zip',
+    shellNotes: '壳：快照重发',
+  };
+  assert.deepEqual(U.shellUpdateView({ ...base, shellLatest: '1.0.0', shellLatestId: ID_B }), {
+    ver: '1.0.0@aa11bb22',
+    file: 'pocketcc-extension-1.0.0-aa11bb22.zip',
+    notes: '壳：快照重发',
+  });
+  assert.equal(
+    U.shellUpdateView({ ...base, shellLatest: '1.0.0', shellLatestId: ID_A }),
+    null,
+    '同一份安装包（摘要相同）不提示',
+  );
+  assert.equal(
+    U.shellUpdateView({ ...base, shellLatest: '1.0.0', shellLatestId: '' }),
+    null,
+    '旧清单没有 id：不猜，退化为只比版本号',
+  );
+  assert.equal(
+    U.shellUpdateView({ ...base, shellId: '', shellLatest: '1.0.0', shellLatestId: ID_B }),
+    null,
+    '旧壳没有 shell-id.json：不猜，退化为只比版本号',
+  );
+  const up = U.shellUpdateView({ ...base, shellLatest: '1.0.2', shellLatestId: ID_B });
+  assert.equal(up.ver, '1.0.2@aa11bb22', '版本更高时身份串同样挂摘要');
 });
