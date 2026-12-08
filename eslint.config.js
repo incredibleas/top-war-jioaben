@@ -17,9 +17,13 @@ export default [
       //   warroom/        —— 独立 Node 分析子工程（自带 package.json + node_modules），各有工具链；
       //   .reviewtmp/     —— 本地评审/迁移草稿目录（已 .gitignore），内容多为产物快照与一次性脚本。
       //   .replaytmp/     —— 本地仿真/对拍草稿目录（已 .gitignore），Node 一次性脚本不适用浏览器 globals。
+      //   .tools/         —— 本地逆向取证目录（游戏 bundle 转储等，数十 MB 单行文件），非交付物，扫入只会 OOM 与刷噪声。
       'warroom/**',
       '.reviewtmp/**',
       '.replaytmp/**',
+      //   mobile/android/ —— 手机壳的 Gradle 工程与生成资产（assets 由 mobile/scripts/build.mjs 产出）。
+      'mobile/android/**',
+      '.tools/**',
     ],
   },
   js.configs.recommended,
@@ -57,7 +61,8 @@ export default [
         __PCC_VERSION__: 'readonly',
         __PCC_CHANNEL__: 'readonly',
         __OSS_BASE__: 'readonly',
-        __UPDATE_KEY__: 'readonly',
+        // 验签公钥覆盖位（core/update-keys.js 读；生产不注入，单测靠它注入临时密钥对）
+        __UPDATE_PUBKEY__: 'readonly',
         // dev 调试探针编译期闸门（remote.entry.js / core/devtools.js 引用，release 构建为 false）
         __DEVTOOLS__: 'readonly',
       },
@@ -68,9 +73,25 @@ export default [
     },
   },
 
+  // ---- 手机壳：页面世界 bridge shim（浏览器环境 + 构建期 define 注入的通道/版本）----
+  // __require 是游戏 bundle 注入 MAIN world 的全局符号（mobile-ui.js 用它探 UIManager 登录面板）
+  {
+    files: ['mobile/js/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2024,
+      sourceType: 'module',
+      globals: {
+        ...globals.browser,
+        __PCC_CHANNEL__: 'readonly',
+        __PCC_VERSION__: 'readonly',
+        __require: 'readonly',
+      },
+    },
+  },
+
   // ---- Node 侧：dashcam 服务（ESM）与构建脚本 ----
   {
-    files: ['dashcam/**/*.js', 'esbuild.config.mjs', 'scripts/**/*.mjs'],
+    files: ['dashcam/**/*.js', 'esbuild.config.mjs', 'scripts/**/*.mjs', 'mobile/scripts/**/*.mjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',

@@ -32,6 +32,7 @@ import { matrixselectType } from './matrixselect.js';
 import { minerulesType } from './minerules.js';
 import { queueskillsType } from './queueskills.js';
 import { timerangesType } from './timeranges.js';
+import { scanschedType } from './scansched.js';
 import { presetpoolType } from './presetpool.js';
 import { infogridType } from './infogrid.js';
 import { checkboxType } from './checkbox.js';
@@ -48,6 +49,7 @@ import { uidType } from './uid.js';
 import { tripickType } from './tripick.js';
 import { ctrlrowType } from './ctrlrow.js';
 import { rallygridType } from './rallygrid.js';
+import { slotgridType } from './slotgrid.js';
 
 /** @type {Map<string, object>} type → 字段类型 module */
 const MODULES = new Map();
@@ -137,6 +139,7 @@ registerType(matrixselectType);
 registerType(minerulesType);
 registerType(queueskillsType);
 registerType(timerangesType);
+registerType(scanschedType);
 registerType(presetpoolType);
 registerType(infogridType);
 registerType(checkboxType);
@@ -153,3 +156,4 @@ registerType(uidType);
 registerType(tripickType);
 registerType(ctrlrowType);
 registerType(rallygridType);
+registerType(slotgridType);

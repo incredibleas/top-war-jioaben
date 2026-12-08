@@ -13,11 +13,12 @@
  *   onListPick(cx, cy, k)       坐标列表行点击（跳转+回中）
  *   onVisibleChange(visible)    show/hide 之后
  *   onGeomChange(geom)          拖拽/resize 松手后落盘
+ *   onColWidthsChange(ratios)   手动调整列宽后落盘，按横屏/竖屏分别保存比例
  */
 import { createLog } from '../../../core/log.js';
 import { esc as utilEsc } from '../../../core/util.js';
 import { MapView } from './render.js';
-import { SERVER, fmtLargeNum, CITY_POINT_TYPE } from '../../../core/map.js';
+import { fmtLargeNum, CITY_POINT_TYPE } from '../../../core/map.js';
 import { FILTER_TREE, SUB_MAP } from './map-meta.js';
 import { TREASURE_SHIP_POINT_TYPE, estimateShipRounds, ENTRY_TO_R1_MS } from './ship-model.js';
 import { OverlayShell, clampGeom as overlayClamp } from '../../../core/overlay.js';
@@ -31,6 +32,10 @@ const ARIA_PRESSED = 'aria-pressed';
 /** @type {string} 坐标定位图标（列表与地图共用） */
 const COORD_ICON =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21s7-6.1 7-12a7 7 0 1 0-14 0c0 5.9 7 12 7 12Z"/><circle cx="12" cy="9" r="2.4"/></svg>';
+
+/** @type {string} 表格行右侧定位动作图标 */
+const COORD_LOCATE_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/></svg>';
 
 /** @type {number} 最小宽/高（px，桌面设计下限；视口更小时按视口收敛，见 minSizeOfViewport） */
 const MIN_W = 820;
@@ -88,14 +93,19 @@ const OWN_MODES = [
 
 /** A/B 表格列定义：宽度可拖拽/键盘调整，排序与渲染共用 key。 */
 const PLAYER_COLS = [
-  { key: 'alliance', label: '联盟名称', width: 140, type: 'text' },
-  { key: 'name', label: '玩家名称', width: 180, type: 'text' },
-  { key: 'id', label: 'UID', width: 120, type: 'text' },
-  { key: 'level', label: '玩家等级', width: 80, type: 'number', align: 'right' },
-  { key: 'basePower', label: '基地战力', width: 110, type: 'number', align: 'right' },
-  { key: 'baseTroops', label: '基地兵力', width: 110, type: 'number', align: 'right' },
-  { key: 'shieldEnd', label: '护盾时间', width: 130, type: 'number', align: 'right' },
-  { key: 'coord', label: '坐标定位', width: 150, type: 'text', align: 'right' },
+  { key: 'name', label: '玩家昵称', width: 220, type: 'text' },
+  { key: 'level', label: '等级', width: 70, type: 'number', align: 'right' },
+  { key: 'basePower', label: '战力', width: 130, type: 'number', align: 'right' },
+  { key: 'baseTroops', label: '兵力', width: 130, type: 'number', align: 'right' },
+  { key: 'shieldEnd', label: '护盾', width: 160, type: 'number', align: 'right' },
+  {
+    key: 'locate',
+    label: '定位',
+    width: 80,
+    type: 'action',
+    align: 'right',
+    sortable: false,
+  },
 ];
 const SHIP_COLS = [
   { key: 'name', label: '飞船名称', width: 390, type: 'text' },
@@ -109,6 +119,127 @@ const DEFAULT_WIDTHS = {
   player: Object.fromEntries(PLAYER_COLS.map((c) => [c.key, c.width])),
   ship: Object.fromEntries(SHIP_COLS.map((c) => [c.key, c.width])),
 };
+
+/** @type {number} 列宽比例存档版本；字段漂移时业务层可据此忽略旧档。 */
+const COL_WIDTH_RATIO_VERSION = 1;
+/** @type {string} 横屏视口标识 */
+const ORIENTATION_LANDSCAPE = 'landscape';
+/** @type {string} 竖屏视口标识 */
+const ORIENTATION_PORTRAIT = 'portrait';
+/**
+ * 横屏/竖屏默认列宽比例：按用户真机截图里已调好的视觉比例收口。
+ * 用户手动拖列时会在当前视口方向上覆写并落盘；未落盘的新窗口仍用这组默认比例。
+ */
+const DEFAULT_COL_RATIOS = {
+  player: {
+    [ORIENTATION_LANDSCAPE]: {
+      name: 0.235,
+      level: 0.125,
+      basePower: 0.167,
+      baseTroops: 0.167,
+      shieldEnd: 0.195,
+      locate: 0.111,
+    },
+    [ORIENTATION_PORTRAIT]: {
+      name: 0.23,
+      level: 0.108,
+      basePower: 0.162,
+      baseTroops: 0.135,
+      shieldEnd: 0.185,
+      locate: 0.18,
+    },
+  },
+  ship: {
+    [ORIENTATION_LANDSCAPE]: {
+      name: 0.38,
+      troopsTotal: 0.16,
+      members: 0.12,
+      round: 0.16,
+      coord: 0.18,
+    },
+    [ORIENTATION_PORTRAIT]: {
+      name: 0.22,
+      troopsTotal: 0.18,
+      members: 0.14,
+      round: 0.18,
+      coord: 0.28,
+    },
+  },
+};
+
+/** @returns {string} 当前视口方向；Node 测试环境无 window 时按横屏兜底。 */
+function viewportOrientation() {
+  if (typeof window === 'undefined') return ORIENTATION_LANDSCAPE;
+  return window.innerWidth >= window.innerHeight ? ORIENTATION_LANDSCAPE : ORIENTATION_PORTRAIT;
+}
+
+/**
+ * 深拷贝列宽比例档，避免调用方传入对象后继续持有内部状态。
+ * @param {object} ratios 横竖屏 × A/B 页比例
+ * @returns {object} 拷贝后的比例档
+ */
+function cloneColRatios(ratios) {
+  const out = {};
+  for (const orientation of [ORIENTATION_LANDSCAPE, ORIENTATION_PORTRAIT]) {
+    out[orientation] = {};
+    for (const tab of ['player', 'ship']) {
+      out[orientation][tab] = Object.assign(
+        {},
+        (ratios && ratios[orientation] && ratios[orientation][tab]) || {},
+      );
+    }
+  }
+  return out;
+}
+
+/**
+ * 把任意比例对象归一为当前列集合的完整比例；缺列或非法值回落到默认档。
+ * @param {object[]} cols 当前页列定义
+ * @param {object} ratios 列 key -> 比例
+ * @param {object} fallback 缺列时使用的默认比例
+ * @returns {object} 列 key -> 归一化比例
+ */
+function normalizeColRatios(cols, ratios, fallback) {
+  const out = {};
+  let sum = 0;
+  for (const c of cols) {
+    const raw = Number(ratios && ratios[c.key]);
+    const fallbackRaw = Number(fallback && fallback[c.key]);
+    const value = raw > 0 ? raw : fallbackRaw > 0 ? fallbackRaw : 1 / cols.length;
+    out[c.key] = value;
+    sum += value;
+  }
+  if (!(sum > 0)) return Object.assign({}, fallback);
+  let acc = 0;
+  cols.forEach((c, idx) => {
+    if (idx === cols.length - 1) {
+      out[c.key] = Math.max(0.02, Number((1 - acc).toFixed(5)));
+    } else {
+      out[c.key] = Math.max(0.02, Number((out[c.key] / sum).toFixed(5)));
+      acc += out[c.key];
+    }
+  });
+  return out;
+}
+
+/**
+ * 创建默认横竖屏列宽比例档。
+ * @returns {object} 横竖屏 × A/B 页比例
+ */
+function createDefaultColRatios() {
+  const out = {};
+  for (const orientation of [ORIENTATION_LANDSCAPE, ORIENTATION_PORTRAIT]) {
+    out[orientation] = {};
+    for (const tab of ['player', 'ship']) {
+      out[orientation][tab] = normalizeColRatios(
+        COLS[tab],
+        DEFAULT_COL_RATIOS[tab][orientation],
+        DEFAULT_COL_RATIOS[tab][orientation],
+      );
+    }
+  }
+  return out;
+}
 
 /** @type {string} Shadow DOM 样式（深色毛玻璃，延续 core/ui.js 风格） */
 const CSS = `
@@ -246,6 +377,8 @@ const CSS = `
   .pcg-thead{position:sticky;top:0;z-index:2;background:rgba(20,26,35,.98);box-shadow:0 1px 0 rgba(255,255,255,.1);}
   .pcg-th{position:relative;display:flex;align-items:center;min-width:0;padding:0 6px;background:rgba(255,255,255,.015);}
   .pcg-th.right{justify-content:flex-end;}
+  .pcg-th-static{display:flex;width:100%;min-width:0;padding:7px 2px;color:#9fb0c4;font-size:11px;white-space:nowrap;}
+  .pcg-th.right .pcg-th-static{justify-content:flex-end;}
   .pcg-sort{display:flex;align-items:center;justify-content:inherit;gap:5px;width:100%;min-width:0;border:none;background:transparent;
     color:#9fb0c4;font:inherit;font-size:11px;padding:7px 2px;cursor:pointer;text-align:inherit;white-space:nowrap;}
   .pcg-sort:hover{color:#e4eefb;}
@@ -286,7 +419,6 @@ const CSS = `
   .pcg-live{display:inline-flex;align-items:center;gap:5px;margin-left:0;padding:2px 8px;border-radius:999px;
     color:var(--green);background:var(--green-bg);font-size:10px;font-weight:600;vertical-align:2px;}
   .pcg-live::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor;}
-  .pcg-dim{margin-left:8px;color:var(--text-3);font-size:11px;font-variant-numeric:tabular-nums;}
   .pcg-srvbadge{display:inline-flex;align-items:center;margin-left:0;padding:2px 7px;border:1px solid rgba(242,198,109,.3);
     border-radius:7px;color:var(--gold);background:var(--gold-bg);font-size:10px;white-space:nowrap;}
   .pcg-srvbadge[hidden]{display:none;}
@@ -297,7 +429,7 @@ const CSS = `
   .pcg-close{width:26px;height:26px;border:1px solid var(--line);border-radius:7px;background:var(--panel-2);
     color:var(--text-2);font-size:12px;opacity:1;}
   .pcg-close:hover{color:var(--text);border-color:#3a5274;background:var(--panel-3);}
-  .pcg-mapactions,.pcg-mapviewactions{display:flex;align-items:center;gap:5px;margin:0 4px;}
+  .pcg-mapactions{display:flex;align-items:center;gap:5px;margin:0 4px;}
   .pcg-mapbtn{height:26px;padding:0 9px;border:1px solid var(--line);border-radius:7px;color:var(--text-2);
     background:var(--panel-2);font:inherit;font-size:10px;cursor:pointer;white-space:nowrap;}
   .pcg-mapbtn:hover{color:var(--text);border-color:#3a5274;background:var(--panel-3);}
@@ -305,9 +437,6 @@ const CSS = `
   .pcg-mapbtn.warn{border-color:rgba(242,179,94,.4);color:var(--warning);background:var(--warning-bg);}
   .pcg-mapbtn[hidden]{display:none;}
   .pcg-mapbtn[disabled]{opacity:.4;cursor:default;}
-  .pcg-mapviewactions .pcg-btn{height:26px;padding:0 8px;border-color:var(--line);border-radius:7px;
-    background:var(--panel-2);color:var(--text-2);font-size:10px;}
-  .pcg-mapviewactions .pcg-btn:hover{border-color:#3a5274;background:var(--panel-3);color:var(--text);}
   .pcg-prog{flex:1 1 240px;min-width:170px;color:var(--text-3);font-size:10px;}
     .pcg-track{height:9px;border-radius:999px;background:var(--panel-3);box-shadow:inset 0 0 0 1px var(--line);}
     .pcg-fill{background:linear-gradient(90deg,#3f8cff,#6fc0ff);}
@@ -395,8 +524,7 @@ const CSS = `
   .pcg-round{color:var(--gold);font-weight:600;font-variant-numeric:tabular-nums;}
   .pcg-round.est{color:var(--text-3);font-weight:400;}
   .pcg-namecell{display:flex;align-items:center;gap:8px;min-width:0;}
-  .pcg-avatar,.pcg-ship-icon{display:grid;width:30px;height:30px;flex:0 0 30px;place-items:center;border-radius:8px;font-size:12px;font-weight:700;}
-  .pcg-avatar{color:var(--blue);background:var(--blue-bg);}
+  .pcg-ship-icon{display:grid;width:30px;height:30px;flex:0 0 30px;place-items:center;border-radius:8px;font-size:12px;font-weight:700;}
   .pcg-ship-icon{color:var(--gold);background:var(--gold-bg);}
   .pcg-namewrap{min-width:0;}
   .pcg-player-namewrap{display:flex;align-items:center;gap:5px;min-width:0;}
@@ -416,9 +544,15 @@ const CSS = `
     color:var(--text);background:var(--panel);font-size:10.5px;text-decoration:none;font-variant-numeric:tabular-nums;}
   .pcg-coord svg{width:11px;height:11px;color:var(--blue);}
   .pcg-coord:hover{border-color:#3d5c84;background:#182a43;}
+  .pcg-level-numcell{color:var(--text);font-weight:600;}
+  .pcg-locate{display:inline-grid;width:30px;height:30px;place-items:center;padding:0;border:1px solid var(--line-soft);border-radius:8px;
+    color:var(--blue);background:var(--panel);cursor:pointer;}
+  .pcg-locate svg{width:16px;height:16px;}
+  .pcg-locate:hover{border-color:#3f6898;background:var(--blue-bg);color:#a8d4ff;}
+  .pcg-locate:focus-visible{outline:2px solid var(--blue);outline-offset:2px;}
   .pcg-lempty{padding:24px 12px;color:var(--text-3);text-align:center;}
   @media (max-width:1050px){.pcg-list{margin:10px;}.pcg-pane{padding:11px;}.pcg-legend{display:none;}}
-  @media (max-width:900px){.pcg-dim{display:none;}.pcg-mapactions{margin-left:auto;}}
+  @media (max-width:900px){.pcg-mapactions{margin-left:auto;}}
   @media (max-width:760px){.pcg-legend{display:none;}.pcg-tools{flex-wrap:wrap;}.pcg-searchbox{flex-basis:100%;}}
   /* 竖屏手机（面板窄于 ~440px）：多列表格列宽按权重同缩，标签超出列宽时用省略号截断，不压邻居 */
   @media (max-width:560px){
@@ -464,6 +598,74 @@ function shieldBadgeText(endMs, nowMs) {
 /** 兵力与战力共用游戏原始大数字换算，避免单位阶梯和小数点错位。 */
 export function formatTroops(value) {
   return fmtLargeNum(value);
+}
+
+/** @type {string} 表格列宽估算字体，与表头/单元格 CSS 保持一致 */
+const AUTO_TEXT_FONT = '11px system-ui,-apple-system,"Segoe UI",sans-serif';
+/** @type {CanvasRenderingContext2D|null} 懒创建的文本测量上下文（Shadow DOM 外无需挂载） */
+let autoTextCtx = null;
+
+/**
+ * 估算一段文案在表格字体下的像素宽度。
+ * @param {string} text 待测文案
+ * @returns {number}
+ */
+function measureTextPx(text) {
+  const value = String(text ?? '');
+  if (!value) return 0;
+  if (typeof document !== 'undefined' && document.createElement) {
+    if (!autoTextCtx) {
+      const canvas = document.createElement('canvas');
+      autoTextCtx = canvas.getContext && canvas.getContext('2d');
+    }
+    if (autoTextCtx) {
+      autoTextCtx.font = AUTO_TEXT_FONT;
+      return autoTextCtx.measureText(value).width;
+    }
+  }
+  const cjk = (value.match(/[⺀-〿぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯]/g) || []).length;
+  return cjk * 11 + (value.length - cjk) * 6.5 + 2;
+}
+
+/**
+ * 取某列参与自适应宽度的代表文案；动作列没有文本时返回空串，由固定控件宽度兜底。
+ * @param {string} tab player/ship
+ * @param {object} c 列定义
+ * @param {object} it 行对象
+ * @param {number} now 当前时间戳
+ * @returns {string}
+ */
+function autoColumnSample(tab, c, it, now) {
+  if (!it) return '';
+  if (tab === 'player') {
+    if (c.key === 'level') return it.level == null || it.level === '' ? '-' : String(it.level);
+    if (c.key === 'id') return String(it.id || '-');
+    if (c.key === 'alliance') return String(it.alliance || '无联盟');
+    if (c.key === 'basePower') return it.basePower == null ? '-' : fmtLargeNum(it.basePower);
+    if (c.key === 'baseTroops') return it.baseTroops == null ? '-' : formatTroops(it.baseTroops);
+    if (c.key === 'shieldEnd') return shieldBadgeText(it.shieldEnd, now);
+    if (c.key === 'locate') return '';
+    if (c.key === 'coord') return coordText(it);
+  } else {
+    if (c.key === 'troopsTotal') {
+      const total = Number(it.troopsTotal) || 0;
+      return total > 0 ? formatTroops(total) : '—';
+    }
+    if (c.key === 'members') {
+      return (
+        (it.membersKnown === false ? '—' : String(it.members)) + ' / ' + String(it.maxMembers || 5)
+      );
+    }
+    if (c.key === 'round') {
+      const ests = estimateShipRounds(
+        { entryTsList: it.entryTsList, t0: it.departAt, arriveTs: it.arriveTs },
+        now,
+      );
+      return roundCellText(ests);
+    }
+    if (c.key === 'coord') return coordText(it);
+  }
+  return String(it[c.key] ?? '');
 }
 
 /**
@@ -579,6 +781,16 @@ export class MapOverlay extends OverlayShell {
       player: Object.assign({}, DEFAULT_WIDTHS.player),
       ship: Object.assign({}, DEFAULT_WIDTHS.ship),
     };
+    /** @type {Object<string,Object<string,number>>} 当前会话内手动拖列的即时宽度；松手后转成比例档 */
+    this._manualWidths = { player: {}, ship: {} };
+    /** @type {Object<string,Object<string,number>|null>} 当前列表快照算出的自然列宽缓存 */
+    this._naturalWidths = { player: null, ship: null };
+    /** @type {string} 当前视口方向：横屏/竖屏各自保留一套列宽比例 */
+    this._orientation = viewportOrientation();
+    /** @type {object} 横竖屏 × A/B 页的列宽比例档 */
+    this._colRatios = createDefaultColRatios();
+    /** @type {Object<string,Object<string,number>>} 最近一次实际生效的像素列宽，供拖列转比例用 */
+    this._effectiveWidths = { player: {}, ship: {} };
     /** @type {Object<string,string>} 每页列网格模板缓存；权重变化才写 DOM。 */
     this._gridTemplates = { player: '', ship: '' };
     /** @type {Object<string,number>} 当前可见页筛选行数（护盾到期跨档时才重建表）。 */
@@ -659,17 +871,12 @@ export class MapOverlay extends OverlayShell {
         `<div class="pcg-titlebar" title="拖动移动窗口"><span class="pcg-grip">⠿</span><span class="pcg-title">世界地图</span>` +
         `<span class="pcg-tspacer"></span><button class="pcg-close" title="关闭" aria-label="关闭">✕</button></div>` +
         `<div class="pcg-toolbar" role="toolbar" aria-label="世界地图工具">` +
-        `<span class="pcg-live">已就绪</span><span class="pcg-dim">/ ${SERVER.gameXMax || 408} × ${SERVER.gameYMax || 952}</span>` +
+        `<span class="pcg-live">已就绪</span>` +
         `<span class="pcg-srvbadge" hidden></span>` +
-        `<div class="pcg-legend"><span><i class="pcg-legend-dot"></i>玩家目标</span><span><i class="pcg-legend-dot gold"></i>夺宝飞船</span></div>` +
         `<span class="pcg-tspacer"></span>` +
         `<div class="pcg-mapactions"><button class="pcg-mapbtn primary act-scan">开始扫描</button>` +
         `<button class="pcg-mapbtn warn act-stop" disabled>停止扫描</button>` +
-        `<button class="pcg-mapbtn act-clear" title="清空本区已扫点位">清空</button></div>` +
-        `<div class="pcg-mapviewactions"><button class="pcg-btn act-fit">复位</button>` +
-        `<button class="pcg-btn act-zin" title="放大" aria-label="放大">＋</button>` +
-        `<button class="pcg-btn act-zout" title="缩小" aria-label="缩小">－</button>` +
-        `<button class="pcg-btn act-grid" title="切换坐标网格" aria-pressed="true">网格</button></div>` +
+        `<button class="pcg-mapbtn act-clear" title="重置本区已扫点位">重置</button></div>` +
         `<span class="pcg-prog"><span class="pcg-text">未扫描</span><span class="pcg-track"><span class="pcg-fill"></span></span></span>` +
         `</div></div>` +
         `<div hidden style="display:none">${legend}${shield}</div>` +
@@ -771,6 +978,10 @@ export class MapOverlay extends OverlayShell {
     const w = this._wrap.clientWidth,
       h = this._wrap.clientHeight;
     if (w > 0 && h > 0) this.view.resize(w, h);
+    if (this._win) {
+      this._syncGrid('player');
+      this._syncGrid('ship');
+    }
   }
 
   /** 按当前比例应用地图高度；始终给表格保留最小可用区域。 */
@@ -848,19 +1059,21 @@ export class MapOverlay extends OverlayShell {
   }
 
   /**
-   * 更新扫描进度条与状态胶囊。
+   * 更新扫描状态，不再展示已存点位附注。
    * @param {{done:number,total:number,running:boolean}} p
-   * @param {string} [note] 覆盖度/新鲜度附注
+   * @param {string} [_note] 兼容旧调用，刻意不呈现
    */
-  setProgress(p, note) {
-    if (!this._fill) return;
-    const ratio = p.total > 0 ? Math.min(1, p.done / p.total) : 0;
-    this._fill.style.width = (ratio * 100).toFixed(1) + '%';
-    if (p.running)
-      this._progText.textContent = `扫描 ${p.done}/${p.total}` + (note ? ' · ' + note : '');
-    else if (p.total > 0 && p.done >= p.total)
-      this._progText.textContent = `已完成 ${p.done}/${p.total}` + (note ? ' · ' + note : '');
-    else this._progText.textContent = note || '未扫描';
+  setProgress(p, _note) {
+    if (this._fill) {
+      const ratio = p.total > 0 ? Math.min(1, p.done / p.total) : 0;
+      this._fill.style.width = (ratio * 100).toFixed(1) + '%';
+      if (this._progText) {
+        if (p.running) this._progText.textContent = `扫描 ${p.done}/${p.total}`;
+        else if (p.total > 0 && p.done >= p.total)
+          this._progText.textContent = `已完成 ${p.done}/${p.total}`;
+        else this._progText.textContent = '未扫描';
+      }
+    }
     // 扫描态驱动雷达动画与状态胶囊。
     if (this.view) this.view.setScanning(p.running);
     if (this._livePill)
@@ -889,6 +1102,42 @@ export class MapOverlay extends OverlayShell {
     this._syncLegendChecks();
   }
 
+  /**
+   * 返回横屏/竖屏两套列宽比例，供业务层落盘。
+   * @returns {{version:number,landscape:object,portrait:object}} 比例档
+   */
+  getColWidths() {
+    return {
+      version: COL_WIDTH_RATIO_VERSION,
+      landscape: cloneColRatios(this._colRatios)[ORIENTATION_LANDSCAPE],
+      portrait: cloneColRatios(this._colRatios)[ORIENTATION_PORTRAIT],
+    };
+  }
+
+  /**
+   * 恢复业务层读取的列宽比例；缺字段自动回落到内置横竖屏默认比例。
+   * @param {{landscape?:object,portrait?:object}} ratios 存档比例
+   * @returns {void}
+   */
+  setColWidths(ratios) {
+    const next = createDefaultColRatios();
+    for (const orientation of [ORIENTATION_LANDSCAPE, ORIENTATION_PORTRAIT]) {
+      for (const tab of ['player', 'ship']) {
+        const src = ratios && ratios[orientation] && ratios[orientation][tab];
+        if (!src || !Object.keys(src).length) continue;
+        next[orientation][tab] = normalizeColRatios(
+          COLS[tab],
+          src,
+          DEFAULT_COL_RATIOS[tab][orientation],
+        );
+      }
+    }
+    this._colRatios = next;
+    this._manualWidths = { player: {}, ship: {} };
+    this._syncGrid('player');
+    this._syncGrid('ship');
+  }
+
   /** 依据 this._subs 同步 DOM：所有细分类勾选 + 大类 chip 的全选/半选态 */
   _syncLegendChecks() {
     if (!this._win) return;
@@ -915,7 +1164,7 @@ export class MapOverlay extends OverlayShell {
       return;
     }
     this._srvBadge.hidden = false;
-    this._srvBadge.textContent = '区 ' + k;
+    this._srvBadge.textContent = k + '区';
   }
 
   /** toast 已上收基类 OverlayShell（this._toast 于 mount 里赋值，时长口径一致）。 */
@@ -945,11 +1194,208 @@ export class MapOverlay extends OverlayShell {
     this.renderTables(items || [], [], { playerTotal: total || 0, shipTotal: 0 });
   }
 
-  _syncGrid(tab) {
+  /**
+   * 拖拽/键盘调宽时读取当前生效宽度：即时手动宽度优先，其次实际模板，再次内容自然宽。
+   * @param {string} tab
+   * @param {string} key
+   * @returns {number}
+   */
+  _resizableWidth(tab, key) {
+    const manual = this._manualWidths[tab][key];
+    if (manual != null) return manual;
+    const effective = this._effectiveWidths[tab] && this._effectiveWidths[tab][key];
+    if (effective != null) return effective;
+    if (key === 'name') return this._widths[tab][key];
+    const natural = this._naturalWidths[tab] && this._naturalWidths[tab][key];
+    return natural != null ? natural : DEFAULT_WIDTHS[tab][key] || 64;
+  }
+
+  /**
+   * 视口方向变化时切换对应比例档，并清掉上一方向的即时拖宽。
+   * @returns {boolean} 是否发生切换
+   */
+  _syncOrientation() {
+    const next = viewportOrientation();
+    if (this._orientation === next) return false;
+    this._orientation = next;
+    this._manualWidths = { player: {}, ship: {} };
+    return true;
+  }
+
+  /**
+   * 当前表格可用宽度：与模板写入口径一致，预留 2px 边框。
+   * 可见时按真实宽度收口（竖屏手机可用宽常低于 320px，若保留大下限，
+   * 固定 px 列宽模板会超出容器被 .pcg-list 裁掉，右列溢出）；隐藏/未布局（宽度 0）时用设计宽兜底。
+   * @param {string} tab
+   * @param {HTMLElement} [table]
+   * @returns {number}
+   */
+  _availableTableWidth(tab, table) {
+    const node =
+      table || (this._win && this._win.querySelector('.pcg-table[data-table="' + tab + '"]'));
+    const width = (node && node.clientWidth) || 0;
+    return width > 0 ? Math.max(80, width - 2) : 718;
+  }
+
+  /**
+   * 把当前视口方向的比例档折算成共享像素模板。
+   * @param {string} tab
+   * @param {number} available
+   * @returns {?Object<string,number>} 无比例档或比例非法时返回 null，交给自然宽度兜底
+   */
+  _ratioWidths(tab, available) {
+    const ratios =
+      this._colRatios &&
+      this._colRatios[this._orientation || viewportOrientation()] &&
+      this._colRatios[this._orientation || viewportOrientation()][tab];
+    if (!ratios) return null;
+    const cols = COLS[tab];
+    for (const c of cols) {
+      const value = Number(ratios[c.key]);
+      if (!(value > 0)) return null;
+    }
+    const out = {};
+    let used = 0;
+    cols.forEach((c, idx) => {
+      const width =
+        idx === cols.length - 1
+          ? Math.max(1, available - used)
+          : Math.max(1, Math.floor(available * Number(ratios[c.key])));
+      out[c.key] = width;
+      used += width;
+    });
+    return out;
+  }
+
+  /**
+   * 按表头和可见内容估算非首列自然宽度。列表只抽前 80 行，避免扫描刷新时测量成本失控。
+   * @param {string} tab
+   * @param {object[]} rows
+   * @returns {Object<string,number>}
+   */
+  _naturalColumnWidths(tab, rows) {
+    const now = Date.now();
+    const sample = (rows || []).slice(0, 80);
+    const widths = {};
+    for (const c of COLS[tab]) {
+      if (c.key === 'name') continue;
+      let max = measureTextPx(c.label) + 40;
+      if (c.sortable !== false) max += 14;
+      if (c.key === 'locate') max = Math.max(max, 74);
+      if (c.key === 'coord') max = Math.max(max, 104);
+      for (const it of sample) {
+        let extra = 40;
+        if ((tab === 'player' && c.key === 'shieldEnd') || (tab === 'ship' && c.key === 'round')) {
+          extra += 14;
+        }
+        if (c.key === 'coord') extra += 20;
+        const text = autoColumnSample(tab, c, it, now);
+        max = Math.max(max, measureTextPx(text) + extra);
+      }
+      const min = c.key === 'locate' ? 58 : tab === 'player' ? 52 : 66;
+      const cap = c.key === 'coord' ? 180 : 190;
+      widths[c.key] = Math.round(Math.min(cap, Math.max(min, max)));
+    }
+    return widths;
+  }
+
+  /**
+   * 将当前实际像素模板转成当前横竖屏的比例档；手动拖列后用它落盘。
+   * @param {string} tab
+   * @returns {void}
+   */
+  _captureColRatios(tab) {
+    if (!this._effectiveWidths || !this._effectiveWidths[tab]) return;
+    const available = this._availableTableWidth(tab);
+    const ratios = {};
+    for (const c of COLS[tab])
+      ratios[c.key] = Number(this._effectiveWidths[tab][c.key]) / available;
+    if (!this._colRatios) this._colRatios = createDefaultColRatios();
+    if (!this._orientation) this._orientation = viewportOrientation();
+    this._colRatios[this._orientation][tab] = normalizeColRatios(
+      COLS[tab],
+      ratios,
+      DEFAULT_COL_RATIOS[tab][this._orientation],
+    );
+    this._manualWidths[tab] = {};
+  }
+
+  /**
+   * 应用一次手动列宽：先按即时像素重排，再转成当前横竖屏比例档。
+   * @param {string} tab
+   * @param {string} key
+   * @param {number} value
+   * @returns {void}
+   */
+  _applyColumnWidth(tab, key, value) {
+    const min = tab === 'ship' && key === 'name' ? 150 : 56;
+    const width = Math.max(min, Math.min(420, value));
+    if (!this._manualWidths) this._manualWidths = { player: {}, ship: {} };
+    if (!this._widths) this._widths = { player: {}, ship: {} };
+    this._widths[tab][key] = width;
+    this._manualWidths[tab][key] = width;
+    this._syncGrid(tab);
+    this._captureColRatios(tab);
+    this._syncGrid(tab);
+  }
+
+  _syncGrid(tab, rows) {
     const table = this._win && this._win.querySelector('.pcg-table[data-table="' + tab + '"]');
     if (!table) return;
+    this._syncOrientation();
+    if (!this._naturalWidths) this._naturalWidths = { player: null, ship: null };
+    if (!this._manualWidths) this._manualWidths = { player: {}, ship: {} };
+    if (!this._effectiveWidths) this._effectiveWidths = { player: {}, ship: {} };
+    if (rows) this._naturalWidths[tab] = this._naturalColumnWidths(tab, rows);
+    else if (!this._naturalWidths[tab]) {
+      this._naturalWidths[tab] = this._naturalColumnWidths(tab, this._visibleRows[tab] || []);
+    }
     const cols = COLS[tab];
-    const template = cols.map((c) => Math.max(1, this._widths[tab][c.key]) + 'fr').join(' ');
+    const available = this._availableTableWidth(tab, table);
+    const manual = this._manualWidths[tab];
+    const hasManual = Object.keys(manual).length > 0;
+    const ratioWidths = hasManual ? null : this._ratioWidths(tab, available);
+    const natural = this._naturalWidths[tab] || {};
+    const fixed = cols
+      .filter((c) => c.key !== 'name')
+      .map((c) => {
+        let value;
+        if (manual[c.key] != null) value = manual[c.key];
+        else if (ratioWidths) value = ratioWidths[c.key];
+        else value = natural[c.key];
+        return {
+          key: c.key,
+          width: Math.round(value != null ? value : DEFAULT_WIDTHS[tab][c.key] || 64),
+        };
+      });
+    let nameWidth;
+    if (ratioWidths) {
+      nameWidth = Math.round(ratioWidths.name);
+    } else {
+      const nameMin = Math.max(
+        120,
+        Math.round(manual.name || (ratioWidths && ratioWidths.name) || 160),
+      );
+      const compactMax = Math.max(0, available - nameMin);
+      const sum = () => fixed.reduce((acc, c) => acc + c.width, 0);
+      if (sum() > compactMax) {
+        const ratio = compactMax / sum();
+        let used = 0;
+        fixed.forEach((c, idx) => {
+          if (idx === fixed.length - 1) {
+            c.width = Math.max(1, compactMax - used);
+          } else {
+            c.width = Math.max(1, Math.floor(c.width * ratio));
+          }
+          used += c.width;
+        });
+      }
+      nameWidth = Math.max(nameMin, available - sum());
+    }
+    const effective = { name: nameWidth };
+    for (const c of fixed) effective[c.key] = c.width;
+    this._effectiveWidths[tab] = effective;
+    const template = [nameWidth + 'px', ...fixed.map((c) => c.width + 'px')].join(' ');
     this._gridTemplates[tab] = template;
     if (table.style.gridTemplateColumns !== template) table.style.gridTemplateColumns = template;
     table.querySelectorAll('.pcg-tr').forEach((row) => {
@@ -1095,11 +1541,15 @@ export class MapOverlay extends OverlayShell {
           const active = idx >= 0;
           const dir = active ? sortKeys[idx].dir : 0;
           const aria = active && idx === 0 ? (dir > 0 ? 'ascending' : 'descending') : 'none';
+          const control =
+            c.sortable === false
+              ? `<span class="pcg-th-static">${esc(c.label)}</span>`
+              : `<button class="pcg-sort" type="button" data-sort="${c.key}" aria-sort="${aria}" title="点击按${c.label}排序 · Shift+点击追加组合排序">` +
+                `<span>${c.label}</span>` +
+                `<span class="arrow${active ? ' on' : ''}" aria-hidden="true">${active ? (sortKeys.length > 1 ? idx + 1 : '') + (dir > 0 ? '▲' : '▼') : '⇅'}</span></button>`;
           return (
             `<div class="pcg-th${c.align === 'right' ? ' right' : ''}">` +
-            `<button class="pcg-sort" type="button" data-sort="${c.key}" aria-sort="${aria}" title="点击按${c.label}排序 · Shift+点击追加组合排序">` +
-            `<span>${c.label}</span>` +
-            `<span class="arrow${active ? ' on' : ''}" aria-hidden="true">${active ? (sortKeys.length > 1 ? idx + 1 : '') + (dir > 0 ? '▲' : '▼') : '⇅'}</span></button>` +
+            control +
             `<span class="pcg-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整${c.label}列宽" data-resize="${c.key}"></span></div>`
           );
         })
@@ -1175,7 +1625,7 @@ export class MapOverlay extends OverlayShell {
       more.innerHTML = `<div class="pcg-tr"><div class="pcg-lempty" style="grid-column:1/-1">仅显示前 ${limit} 条，请缩小筛选范围</div></div>`;
       table.append(more.content.firstElementChild);
     }
-    this._syncGrid(tab);
+    this._syncGrid(tab, visible);
     if (tab === this._tab) this._paintIdx = visible;
   }
 
@@ -1188,15 +1638,16 @@ export class MapOverlay extends OverlayShell {
         let extra = '';
         if (isPlayer) {
           if (c.key === 'name') {
-            const initial = Array.from(String(it.name || '?'))[0] || '?';
             text =
-              `<span class="pcg-namecell"><span class="pcg-avatar">${esc(initial)}</span>` +
+              `<span class="pcg-namecell">` +
               `<span class="pcg-namewrap pcg-player-namewrap"><span class="pcg-name" title="${esc(it.name || '')}">${esc(it.name || '未知玩家')}</span></span></span>`;
+          } else if (c.key === 'level') {
+            text = it.level == null || it.level === '' ? '-' : esc(it.level);
+            cls += ' pcg-level-numcell';
           } else if (c.key === 'id') {
             text = esc(it.id || '-');
             cls += ' pcg-uid';
-          } else if (c.key === 'level') text = it.level == null ? '-' : 'Lv' + esc(it.level);
-          else if (c.key === 'alliance') text = esc(it.alliance || '无联盟');
+          } else if (c.key === 'alliance') text = esc(it.alliance || '无联盟');
           else if (c.key === 'basePower')
             text = it.basePower == null ? '-' : esc(fmtLargeNum(it.basePower));
           else if (c.key === 'baseTroops')
@@ -1204,6 +1655,11 @@ export class MapOverlay extends OverlayShell {
           else if (c.key === 'shieldEnd') {
             const active = Number(it.shieldEnd) > Date.now();
             text = `<span class="pcg-badge ${active ? 'warning' : 'success'}" data-shield="${Number(it.shieldEnd) || 0}">${esc(shieldBadgeText(it.shieldEnd, Date.now()))}</span>`;
+          } else if (c.key === 'locate') {
+            const coord = coordText(it);
+            text =
+              `<button class="pcg-locate" type="button" data-coord="${index}" title="直达 ${esc(coord)}"` +
+              ` aria-label="定位 ${esc(coord)}">${COORD_LOCATE_ICON}</button>`;
           } else if (c.key === 'coord')
             text = `<button class="pcg-coord" type="button" data-coord="${index}" title="点击定位">${COORD_ICON}${esc(coordText(it))}</button>`;
         } else {
@@ -1351,35 +1807,22 @@ export class MapOverlay extends OverlayShell {
 
   // _applyGeom / _wireBlockGameEvents / _wireHead 已上收基类 OverlayShell（closeSel/barSel 经构造注入）。
 
-  /** 工具栏：扫描/停止/复位/缩放 */
+  /** 工具栏：扫描/停止/重置（地图复位与缩放控件已隐藏，网格保持默认开启） */
   _wireToolbar() {
     const actions = this._win.querySelector('.pcg-mapactions');
     if (actions) actions.addEventListener('pointerdown', (e) => e.stopPropagation());
     this._btnScan.addEventListener('click', () => this._notify('onStartScan'));
     this._btnStop.addEventListener('click', () => this._notify('onStopScan'));
-    this._win.querySelector('.act-fit').addEventListener('click', () => {
-      if (this.view) this.view.fit();
-    });
-    this._win.querySelector('.act-zin').addEventListener('click', () => {
-      if (this.view) this.view.zoomBy(1.3);
-    });
-    this._win.querySelector('.act-zout').addEventListener('click', () => {
-      if (this.view) this.view.zoomBy(1 / 1.3);
-    });
-    const gridBtn = this._win.querySelector('.act-grid');
-    gridBtn.addEventListener('click', () => {
-      if (this.view) gridBtn.setAttribute(ARIA_PRESSED, String(this.view.toggleGrid()));
-    });
     // 坐标列表改为常驻（_listOpen 恒 true），无「列表」开关按钮；业务层始终供数。
     // 高度已固定为「近」(viewLevel=1)，不再提供工具栏下拉（旧 .act-level 已移除）。
-    // 清空：两步确认（首次点击变「确认清空?」并高亮，3s 内再点才真正触发），避免误删
+    // 重置：两步确认（首次点击变「确认重置?」并高亮，3s 内再点才真正触发），避免误删
     const clr = this._win.querySelector('.act-clear');
     if (clr) {
       let armed = false,
         timer = null;
       const disarm = () => {
         armed = false;
-        clr.textContent = '清空';
+        clr.textContent = '重置';
         clr.classList.remove('warn');
         if (timer) {
           clearTimeout(timer);
@@ -1389,7 +1832,7 @@ export class MapOverlay extends OverlayShell {
       clr.addEventListener('click', () => {
         if (!armed) {
           armed = true;
-          clr.textContent = '确认清空?';
+          clr.textContent = '确认重置?';
           clr.classList.add('warn');
           timer = setTimeout(disarm, 3000);
           return;
@@ -1506,7 +1949,7 @@ export class MapOverlay extends OverlayShell {
       e.preventDefault();
       const tabKey = this._tab;
       const key = rz.dataset.resize;
-      const old = this._widths[tabKey][key];
+      const old = this._resizableWidth(tabKey, key);
       const min = tabKey === 'ship' && key === 'name' ? 150 : 56;
       const max = 420;
       const value =
@@ -1515,8 +1958,8 @@ export class MapOverlay extends OverlayShell {
           : e.key === 'End'
             ? max
             : Math.max(min, Math.min(max, old + (e.key === 'ArrowRight' ? 8 : -8)));
-      this._widths[tabKey][key] = value;
-      this._syncGrid(tabKey);
+      this._applyColumnWidth(tabKey, key, value);
+      this._notify('onColWidthsChange', this.getColWidths());
     });
     list.addEventListener('pointerdown', (e) => {
       const rz = e.target.closest('[data-resize]');
@@ -1526,12 +1969,10 @@ export class MapOverlay extends OverlayShell {
       const tab = this._tab;
       const key = rz.dataset.resize;
       const startX = e.clientX;
-      const startW = this._widths[tab][key];
+      const startW = this._resizableWidth(tab, key);
       rz.setPointerCapture(e.pointerId);
       const move = (ev) => {
-        const min = tab === 'ship' && key === 'name' ? 150 : 56;
-        this._widths[tab][key] = Math.max(min, Math.min(420, startW + ev.clientX - startX));
-        this._syncGrid(tab);
+        this._applyColumnWidth(tab, key, startW + ev.clientX - startX);
       };
       const end = () => {
         rz.removeEventListener('pointermove', move);
@@ -1540,6 +1981,7 @@ export class MapOverlay extends OverlayShell {
         try {
           rz.releasePointerCapture(e.pointerId);
         } catch (_) {}
+        this._notify('onColWidthsChange', this.getColWidths());
       };
       rz.addEventListener('pointermove', move);
       rz.addEventListener('pointerup', end);

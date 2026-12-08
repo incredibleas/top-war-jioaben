@@ -81,6 +81,21 @@ function secretRet(code, data, reason) {
  * @type {object|null}
  */
 var activityCache = null;
+/**
+ * activityCache 的落地时刻（ms）：与游戏池内容最后一次变化时刻对比，决定面板/引擎信谁
+ *   （见 activitySnapshot）。parseActivityInfo 的 at 是「本次解析时刻」，不能拿来判游戏池新旧。
+ * @type {number}
+ */
+var activityCacheAt = 0;
+/**
+ * 游戏 baseActivityInfo 最近一次观测到的内容指纹与变化时刻。
+ *   该池只由游戏内 UI 拉 9470（PabActivityTimeBar/PabActivityCompoent）或 21538 推送写入，
+ *   本端引擎自己的 9470 只落 activityCache、不写池；故用「内容变了才记时刻」识别池的刷新。
+ * @type {string}
+ */
+var liveSig = '';
+/** @type {number} */
+var liveChangedAt = 0;
 
 /**
  * Int64/数值统一转毫秒（游戏实体是 protobuf Long，`toNumber()` 可用；测试桩可能直接给数字）。
@@ -97,6 +112,21 @@ function msValue(v) {
   }
   var n = Number(v);
   return isFinite(n) ? Math.floor(n) : 0;
+}
+
+/**
+ * 游戏常量模块的枚举体（游戏 bundle 的命名导出形态：`a.NRequestIdV2=枚举`、无 default）。
+ * ns() 只认 default，对这类模块会原样返回命名空间壳，壳上没有枚举键；
+ * 先按同名成员取，再退回 ns()/模块本体，兼容两种导出风格。
+ * @param {object|null} mod game.get 结果
+ * @param {string} name 命名导出的成员名（与模块同名）
+ * @returns {object} 枚举体（缺失回空对象）
+ */
+function namedEnums(mod, name) {
+  var v = ns(mod);
+  if (v && v[name] != null) return v[name];
+  if (mod && mod[name] != null) return mod[name];
+  return v || {};
 }
 
 /**
@@ -569,7 +599,7 @@ export const secretRealm = {
    * 当前活动协议号。请求号（含主通道 RequestId.PAB_TEAM_MARCH）均经
    * PabController.getV1RequestReplaceId 按活动重映射；推送号取 NResponseIdV2。
    * 任一符号漂移回 0，TeamEngine 因协议不齐而休眠，绝不硬编码跨活动发包。
-   * @returns {{create:number,info:number,teams:number,apply:number,applyList:number,approve:number,march:number,pushTeam:number,pushMember:number,pushApply:number,infoGet:number,pushInfo:number}}
+   * @returns {{create:number,info:number,teams:number,apply:number,applyList:number,approve:number,march:number,go:number,pushTeam:number,pushMember:number,pushApply:number,infoGet:number,pushInfo:number}}
    */
   teamProtocols() {
     var p = secretRealm.getPabController();
@@ -581,6 +611,7 @@ export const secretRealm = {
       applyList: 0,
       approve: 0,
       march: 0,
+      go: 0,
       pushTeam: 0,
       pushMember: 0,
       pushApply: 0,
@@ -595,15 +626,16 @@ export const secretRealm = {
       apply: 'ENIGMA_SECRET_TEAM_APPLY_OR_CANCEL',
       applyList: 'ENIGMA_SECRET_TEAM_APPLY_LIST',
       approve: 'ENIGMA_SECRET_TEAM_APPLY_OP',
+      go: 'ENIGMA_SECRET_TEAM_TO_FIGHT',
     };
     try {
-      var v2 = ns(game.get('NRequestIdV2'));
+      var v2 = namedEnums(game.get('NRequestIdV2'), 'NRequestIdV2');
       Object.keys(reqNames).forEach(function (key) {
         var logical = v2 && v2[reqNames[key]];
         if (logical != null) out[key] = Number(p.getV1RequestReplaceId(logical)) || 0;
       });
-      var req = ns(game.get('RequestId'));
-      var resp = ns(game.get('NResponseIdV2'));
+      var req = namedEnums(game.get('RequestId'), 'RequestId');
+      var resp = namedEnums(game.get('NResponseIdV2'), 'NResponseIdV2');
       if (req && req.PAB_TEAM_MARCH != null) {
         out.march = Number(p.getV1RequestReplaceId(req.PAB_TEAM_MARCH)) || 0;
       }
@@ -643,12 +675,19 @@ export const secretRealm = {
   noteActivityInfo(info) {
     var parsed = parseActivityInfo(info);
     // 空壳应答（{} / 无 state 无 endTime）不得覆盖已有快照
-    if (parsed && (parsed.state > 0 || parsed.endMs > 0)) activityCache = parsed;
+    if (parsed && (parsed.state > 0 || parsed.endMs > 0)) {
+      activityCache = parsed;
+      activityCacheAt = parsed.at;
+    }
     return parsed;
   },
   /**
-   * 活动时间快照（只读）：优先游戏 `baseActivityInfo`（21538/面板会写），空壳时用本端最近一次
-   *   9470/21538 缓存。字段均为毫秒，`state` 口径同 activityState。
+   * 活动时间快照（只读）：游戏 `baseActivityInfo` 与本端 9470/21538 缓存取**较新**的一份。
+   *   游戏池只在游戏内 UI 拉 9470 / 21538（多为空壳）时刷新，本端引擎自己的 9470 只落缓存；
+   *   若一律优先池，服务端在战备开始把 fightTime 自动登记为当日场后，面板/引擎仍吃旧池
+   *   （fightTime=0）→ 周日选项持续置灰、写包闸持续 not-signed，直到玩家在游戏里打开活动界面才自愈。
+   *   判新旧：缓存落地时刻晚于池内容最后一次变化即以缓存为准；同刻仍信池（游戏权威）。
+   *   字段均为毫秒，`state` 口径同 activityState。
    * @returns {{type:number,state:number,startMs:number,endMs:number,fightMs:number,stageEndMs:number,battlesMs:number[],prepareSec:number,fightDurSec:number,at:number}|null}
    */
   activitySnapshot() {
@@ -656,11 +695,38 @@ export const secretRealm = {
     var live = parseActivityInfo(p && p.baseActivityInfo);
     var cached = activityCache;
     var now = Date.now();
+    if (live) {
+      var sig =
+        live.type +
+        '|' +
+        live.state +
+        '|' +
+        live.startMs +
+        '|' +
+        live.endMs +
+        '|' +
+        live.fightMs +
+        '|' +
+        live.stageEndMs +
+        '|' +
+        live.battlesMs.join(',') +
+        '|' +
+        live.prepareSec;
+      if (sig !== liveSig) {
+        // 首次观测无法知道池是何时写的，记 0（=不声称比缓存新）；此后内容真变了才记当前时刻。
+        var first = liveSig === '';
+        liveSig = sig;
+        liveChangedAt = first ? 0 : now;
+      }
+    }
     var liveOk = !!live && (live.state > 0 || live.endMs > 0);
     var cacheOk = !!cached && (cached.state > 0 || cached.endMs > 0);
     if (liveOk && cacheOk) {
       // 同池旧条目（state 非 0 但已过期）不得盖压更新的 9470/21538 缓存
       if (live.endMs <= now && cached.endMs > now) return cached;
+      // 反向：缓存是上一周期的残留（已过期）而池已进新周期 → 信池
+      if (cached.endMs <= now && live.endMs > now) return live;
+      if (activityCacheAt > liveChangedAt) return cached;
       return live;
     }
     if (liveOk) return live;

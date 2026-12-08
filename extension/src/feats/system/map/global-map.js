@@ -10,8 +10,10 @@
  * 内存纪律：store 同一时刻只驻留**一个**视角桶。视角切区时先把旧桶落盘、再从内存丢弃，
  *   然后只读入新区的桶——切区/开图都不会让全图数据累积在内存里。
  *
- * 门控：places:['world'] + kinds:['homeland']——扫图（发 901）严格 gate 在本服世界地图态（非地图态发 901 是否受理未实证，见方案「待验证」）；
- *   浮层本身是辅助 UI，install 不受门控、可在任意场景展示已存数据；扫描动作另用 ctx.alive() 兜一道。
+ * 门控：places:['world'] + kinds:['homeland','adp_war']——扫图（发 901）gate 在本服与盟决大地图态（其余地图态发 901
+ *   未实证，见方案「待验证」）；盟决（adp_war，换服重连到敌对战区）放行依据：游戏自身在该图持续发 901
+ *   （实录 2026-12-05 19:05 起 k=4398/4412、viewLevel 0~2），扫描服号取 viewServerId（=被看区）、桶按区隔离，
+ *   与他区数据互不污染；浮层本身是辅助 UI，install 不受门控、可在任意场景展示已存数据；扫描动作另用 ctx.alive() 兜一道。
  * 红线：只发 901 拉数据 + 只调游戏原生导航（nav.flyTo），不改写游戏本地数据。
  */
 import { createLog } from '../../../core/log.js';
@@ -19,6 +21,7 @@ import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
 import { game } from '../../../core/game.js';
 import { worldMap, gameData } from '../../../core/game-api.js';
+import { bus, EVT } from '../../../core/bus.js';
 import {
   SERVER,
   cellToGame,
@@ -44,6 +47,8 @@ const log = createLog('GLOBALMAP');
 
 /** @type {string} 浮层几何存储键（UID 命名空间下） */
 const GEOM_KEY = 'pocketcc.map.geom';
+/** @type {string} 横竖屏列宽比例存储键（UID 命名空间下） */
+const COL_WIDTH_KEY = 'pocketcc.map.colWidths';
 
 /** 夺宝船在 901 快照里消失超该时长即移出列表（活动结束的残留点位不再展示/查询）。 */
 const SHIP_STALE_MS = 5 * 60 * 1000;
@@ -664,7 +669,7 @@ async function clearAllBuckets() {
 /** 开始/重扫一轮（仅世界地图态放行） */
 function startScan() {
   if (!ctxRef || !ctxRef.alive()) {
-    overlay && overlay.toast('需在世界地图场景扫描');
+    overlay && overlay.toast('当前场景不可扫描（仅本服/盟决大地图）');
     return;
   }
   if (scanner.isRunning()) return;
@@ -854,6 +859,11 @@ function makeHandlers() {
         Promise.resolve(storage.set(GEOM_KEY, geom)).catch(() => {});
       } catch (e) {}
     },
+    onColWidthsChange: (ratios) => {
+      try {
+        Promise.resolve(storage.set(COL_WIDTH_KEY, ratios)).catch(() => {});
+      } catch (e) {}
+    },
   };
 }
 
@@ -904,6 +914,13 @@ function install(ctx) {
     .get(GEOM_KEY)
     .then((g) => {
       if (g && overlay) overlay.setGeom(g);
+    })
+    .catch(() => {});
+  // 列宽比例存档：横屏/竖屏各一套；读不到就用内置默认比例，不影响首开
+  storage
+    .get(COL_WIDTH_KEY)
+    .then((r) => {
+      if (r && overlay) overlay.setColWidths(r);
     })
     .catch(() => {});
   installed = true;
@@ -994,7 +1011,7 @@ function pause() {
 
 reactor.register({
   id: 'globalMap',
-  kinds: ['homeland'],
+  kinds: ['homeland', 'adp_war'],
   label: '全局地图',
   storageKey: 'pocketcc.globalMap.config',
   symbols: ['dataCenter', 'terrainModel?', 'eventIds?'],
@@ -1045,6 +1062,15 @@ reactor.register({
   },
   places: ['world'],
   install: install,
+  // 手机无快捷键：面板行内「唤出」按钮（core/ui 面板级委托调用）——开浮层并像点空白处一样收起面板
+  panelOpen: function () {
+    if (!overlay) {
+      log.debug('panelOpen skipped: overlay not installed (feature disabled?)');
+      return;
+    }
+    overlay.toggle();
+    bus.emit(EVT.PANEL_CLOSE);
+  },
   configure: configure,
   run: run,
   pause: pause,

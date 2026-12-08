@@ -160,6 +160,7 @@ test('地图恢复常驻停止按钮与原 Canvas 网格，不再使用 SVG 图�
   assert.equal(src.includes('每 8 秒刷新'), false);
   assert.match(src, /this\.view\.setAllowedPoints/);
   assert.match(src, /pcg-player-namewrap/);
+  assert.equal(src.includes('pcg-avatar'), false);
   assert.match(src, /role="separator" aria-orientation="horizontal"/);
   assert.match(src, /setPointerCapture/);
 });
@@ -414,12 +415,15 @@ test('MapIntel 合并连续详情通知，reset 取消待发刷新', async () =>
   assert.equal(changes, 1);
 });
 
-test('表格网格按 fr 铺满，隐藏页不重建 DOM，时钟不逐秒重绘筛选表', async () => {
+test('表格列宽按内容生成共享像素模板，隐藏页不重建 DOM，时钟不逐秒重绘筛选表', async () => {
   const src = readFileSync(
     new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
     'utf8',
   );
-  assert.match(src, /Math\.max\(1, this\._widths\[tab\]\[c\.key\]\) \+ 'fr'/);
+  assert.match(src, /_naturalColumnWidths\(tab, rows\)/);
+  assert.match(src, /nameWidth \+ 'px'/);
+  assert.match(src, /c\.width \+ 'px'/);
+  assert.doesNotMatch(src, /Math\.max\(1, this\._widths\[tab\]\[c\.key\]\) \+ 'fr'/);
   assert.match(src, /if \(tab !== this\._tab\) return/);
   assert.match(src, /count !== this\._filterCounts\.player/);
   assert.match(src, /overflow-x:hidden/);
@@ -841,7 +845,7 @@ test('扫描只入库玩家城池与夺宝飞船，地图按当前页类型收�
   assert.match(overlay, /this\.view\.setPointTypes\(this\._pointTypesOf\(this\._tab\)\)/);
 });
 
-test('玩家表按联盟/名称/UID/等级/战力/兵力/护盾/坐标排列，表头带排序标记', () => {
+test('玩家表按昵称/等级/战力/兵力/护盾排列，最右侧为定位动作列', () => {
   const overlay = readFileSync(
     new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
     'utf8',
@@ -850,24 +854,248 @@ test('玩家表按联盟/名称/UID/等级/战力/兵力/护盾/坐标排列，�
     overlay.indexOf('const PLAYER_COLS'),
     overlay.indexOf('const SHIP_COLS'),
   );
-  const labels = [
-    '联盟名称',
-    '玩家名称',
-    'UID',
-    '玩家等级',
-    '基地战力',
-    '基地兵力',
-    '护盾时间',
-    '坐标定位',
-  ];
+  const labels = ['玩家昵称', '等级', '战力', '兵力', '护盾', '定位'];
   let last = -1;
   for (const label of labels) {
     const at = cols.indexOf(`label: '${label}'`);
     assert.ok(at > last, `${label} 列缺失或顺序不对`);
     last = at;
   }
+  assert.equal(cols.includes(`label: '坐标'`), false);
+  assert.equal(cols.includes(`label: '联盟'`), false);
+  assert.equal(cols.includes(`label: '护盾时间'`), false);
   assert.match(overlay, /class="arrow\$\{active \? ' on' : ''\}"/);
   assert.match(overlay, /'⇅'/);
+  assert.match(cols, /key: 'locate'[\s\S]*sortable: false/);
+  assert.match(overlay, /class="pcg-locate"[^>]*data-coord=/);
+  assert.match(overlay, /it\.level == null \|\| it\.level === ''/);
+  assert.doesNotMatch(overlay, /'Lv' \+ esc\(it\.level\)/);
+});
+
+test('玩家表右侧列按内容生成紧凑像素列宽，手动列宽优先且名称列承接剩余空间', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const proto = MapOverlay.prototype;
+  const rows = [
+    {
+      name: '甲',
+      level: 100,
+      basePower: 123456,
+      baseTroops: 123456,
+      shieldEnd: Date.now() + 3600000,
+    },
+  ];
+
+  const natural = proto._naturalColumnWidths.call({}, 'player', rows);
+  assert.ok(natural.level > 0 && natural.level < 100, `等级列自适应过宽: ${natural.level}`);
+  assert.ok(
+    natural.basePower > 0 && natural.basePower < 140,
+    `战力列自适应过宽: ${natural.basePower}`,
+  );
+  assert.ok(
+    natural.baseTroops > 0 && natural.baseTroops < 140,
+    `兵力列自适应过宽: ${natural.baseTroops}`,
+  );
+  assert.ok(
+    natural.shieldEnd > 0 && natural.shieldEnd < 160,
+    `护盾列自适应过宽: ${natural.shieldEnd}`,
+  );
+  assert.ok(natural.locate >= 58 && natural.locate <= 90, `定位列宽度不合理: ${natural.locate}`);
+
+  const table = { clientWidth: 800, style: {}, querySelectorAll: () => [] };
+  const overlay = {
+    _win: { querySelector: () => table },
+    _manualWidths: { player: {} },
+    _naturalWidths: { player: null },
+    _naturalColumnWidths: proto._naturalColumnWidths,
+    _visibleRows: { player: [] },
+    _gridTemplates: { player: '' },
+    _widths: { player: { name: 220 } },
+    _effectiveWidths: { player: {} },
+    _syncOrientation: () => false,
+    _availableTableWidth: proto._availableTableWidth,
+    _ratioWidths: proto._ratioWidths,
+  };
+
+  proto._syncGrid.call(overlay, 'player', rows);
+  const parts = overlay._gridTemplates.player.split(' ');
+  assert.equal(parts.length, 6);
+  assert.ok(
+    parts.every((part) => /^\d+px$/.test(part)),
+    `列模板未全部使用像素: ${overlay._gridTemplates.player}`,
+  );
+  assert.equal(
+    parts.reduce((sum, part) => sum + Number.parseInt(part, 10), 0),
+    798,
+  );
+  assert.ok(Number.parseInt(parts[0], 10) >= 120, '名称列必须承接剩余宽度且保留可读下限');
+
+  overlay._manualWidths.player.basePower = 90;
+  proto._syncGrid.call(overlay, 'player', [
+    {
+      name: '乙',
+      level: 100,
+      basePower: 987654321,
+      baseTroops: 987654321,
+      shieldEnd: Date.now() + 7200000,
+    },
+  ]);
+  assert.ok(overlay._gridTemplates.player.includes(' 90px'), '手动拖宽的列不应被自适应宽度覆盖');
+  assert.equal(proto._resizableWidth.call(overlay, 'player', 'basePower'), 90);
+
+  proto._syncGrid.call(overlay, 'player', rows);
+  const narrowTable = { clientWidth: 360, style: {}, querySelectorAll: () => [] };
+  const narrowOverlay = {
+    _win: { querySelector: () => narrowTable },
+    _manualWidths: { player: {} },
+    _naturalWidths: { player: null },
+    _naturalColumnWidths: proto._naturalColumnWidths,
+    _visibleRows: { player: [] },
+    _gridTemplates: { player: '' },
+    _widths: { player: { name: 220 } },
+    _effectiveWidths: { player: {} },
+    _syncOrientation: () => false,
+    _availableTableWidth: proto._availableTableWidth,
+    _ratioWidths: proto._ratioWidths,
+  };
+  proto._syncGrid.call(narrowOverlay, 'player', rows);
+  const narrowParts = narrowOverlay._gridTemplates.player.split(' ');
+  assert.equal(narrowParts.length, 6);
+  assert.ok(
+    narrowParts.every((part) => /^\d+px$/.test(part)),
+    `窄屏模板仍应全部使用像素: ${narrowOverlay._gridTemplates.player}`,
+  );
+  assert.equal(
+    narrowParts.reduce((sum, part) => sum + Number.parseInt(part, 10), 0),
+    358,
+  );
+  assert.ok(Number.parseInt(narrowParts[0], 10) >= 120, '窄屏也必须保留名称列可读下限');
+});
+
+test('横屏与竖屏各自使用默认列宽比例，手动拖列只固化当前视口方向的比例', async () => {
+  const savedWindow = globalThis.window;
+  try {
+    globalThis.window = {
+      innerWidth: 1200,
+      innerHeight: 800,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+    const overlay = new MapOverlay({});
+    const defaults = overlay.getColWidths();
+    assert.equal(defaults.version, 1);
+    for (const orientation of ['landscape', 'portrait']) {
+      for (const tab of ['player', 'ship']) {
+        const ratios = defaults[orientation][tab];
+        const values = Object.values(ratios);
+        assert.equal(values.length, 5 + (tab === 'player' ? 1 : 0));
+        assert.ok(values.every((value) => Number(value) > 0));
+        assert.ok(Math.abs(values.reduce((sum, value) => sum + Number(value), 0) - 1) < 0.001);
+      }
+    }
+
+    const rows = [{ name: '甲', level: 100, basePower: 123456, baseTroops: 654321 }];
+    const useTable = (width) => {
+      const table = { clientWidth: width, style: {}, querySelectorAll: () => [] };
+      overlay._win = { querySelector: () => table };
+      overlay._manualWidths = { player: {}, ship: {} };
+      overlay._naturalWidths = { player: null, ship: null };
+      overlay._effectiveWidths = { player: {}, ship: {} };
+      overlay._gridTemplates = { player: '', ship: '' };
+      overlay._visibleRows = { player: rows, ship: [] };
+      return table;
+    };
+
+    globalThis.window = {
+      innerWidth: 1200,
+      innerHeight: 800,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    useTable(800);
+    overlay._syncGrid('player', rows);
+    const landscapeTemplate = overlay._gridTemplates.player.split(' ');
+    const landscapeWidths = landscapeTemplate.map((value) => Number.parseInt(value, 10));
+    assert.equal(landscapeWidths.length, 6);
+    assert.equal(
+      landscapeWidths.reduce((sum, value) => sum + value, 0),
+      798,
+    );
+
+    globalThis.window = {
+      innerWidth: 500,
+      innerHeight: 1000,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    useTable(800);
+    overlay._syncGrid('player', rows);
+    const portraitTemplate = overlay._gridTemplates.player.split(' ');
+    const portraitWidths = portraitTemplate.map((value) => Number.parseInt(value, 10));
+    assert.equal(portraitWidths.length, 6);
+    assert.equal(
+      portraitWidths.reduce((sum, value) => sum + value, 0),
+      798,
+    );
+    assert.equal(overlay._orientation, 'portrait');
+    assert.ok(
+      portraitWidths[0] !== landscapeWidths[0],
+      `横竖屏默认名称列宽度应不同: ${landscapeWidths[0]} vs ${portraitWidths[0]}`,
+    );
+
+    const dragged = {
+      name: 300,
+      level: 80,
+      basePower: 120,
+      baseTroops: 100,
+      shieldEnd: 138,
+      locate: 60,
+    };
+    overlay._effectiveWidths.player = Object.assign({}, dragged);
+    overlay._captureColRatios('player');
+    const portrait = overlay.getColWidths().portrait.player;
+    for (const [key, value] of Object.entries(dragged)) {
+      assert.ok(Math.abs(Number(portrait[key]) - value / 798) < 0.002, `${key}: ${portrait[key]}`);
+    }
+    assert.deepEqual(overlay._manualWidths.player, {});
+    useTable(800);
+    overlay._syncGrid('player', rows);
+    const captured = overlay._gridTemplates.player
+      .split(' ')
+      .map((value) => Number.parseInt(value, 10));
+    assert.equal(
+      captured.reduce((sum, value) => sum + value, 0),
+      798,
+    );
+
+    globalThis.window = {
+      innerWidth: 1200,
+      innerHeight: 800,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    useTable(800);
+    overlay._syncGrid('player', rows);
+    assert.equal(overlay._orientation, 'landscape');
+    assert.equal(
+      overlay._gridTemplates.player,
+      landscapeTemplate.join(' '),
+      '切回横屏必须恢复横屏比例档',
+    );
+
+    const globalMap = readFileSync(
+      new URL('../../extension/src/feats/system/map/global-map.js', import.meta.url),
+      'utf8',
+    );
+    assert.match(globalMap, /const COL_WIDTH_KEY = 'pocketcc\.map\.colWidths';/);
+    assert.match(globalMap, /onColWidthsChange: \(ratios\) => \{/);
+    assert.match(globalMap, /storage\.set\(COL_WIDTH_KEY, ratios\)/);
+    assert.match(globalMap, /storage\s*\.get\(COL_WIDTH_KEY\)/);
+    assert.match(globalMap, /overlay\.setColWidths\(r\)/);
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+  }
 });
 
 test('最小缩放整图铺满显示区域：横向按视口宽度拉宽，缩放与复位以 MIN_ZOOM 为下限', () => {
@@ -892,7 +1120,7 @@ test('最小缩放整图铺满显示区域：横向按视口宽度拉宽，缩�
   assert.doesNotMatch(render, /_minZoom/);
 });
 
-test('工具栏进度条常驻，独立状态角标已移除', () => {
+test('工具栏隐藏尺寸/地图操作/已存附注，保留扫描进度与状态按钮', () => {
   const overlay = readFileSync(
     new URL('../../extension/src/feats/system/map/map-overlay.js', import.meta.url),
     'utf8',
@@ -905,9 +1133,90 @@ test('工具栏进度条常驻，独立状态角标已移除', () => {
   assert.match(overlay, /\.pcg-track\{[^}]*height:9px/);
   // fill 必须 display:block，inline span 上 width/height 不生效会永远空条
   assert.match(overlay, /\.pcg-fill\{display:block;height:100%/);
+  assert.match(overlay, /class="pcg-mapbtn primary act-scan">开始扫描/);
+  assert.match(overlay, /class="pcg-mapbtn warn act-stop" disabled>停止扫描/);
+  assert.match(overlay, /class="pcg-mapbtn act-clear" title="重置本区已扫点位">重置/);
+  assert.match(overlay, /clr\.textContent = '重置'/);
+  assert.match(overlay, /clr\.textContent = '确认重置\?'/);
+  assert.match(overlay, /this\._srvBadge\.textContent = k \+ '区'/);
+  assert.doesNotMatch(
+    overlay,
+    /<div class="pcg-legend">[\s\S]*?玩家目标[\s\S]*?夺宝飞船[\s\S]*?<\/div>/,
+  );
+  assert.doesNotMatch(overlay, /class="pcg-mapbtn act-clear" title="清空本区已扫点位">清空/);
+  assert.doesNotMatch(overlay, /'区 ' \+ k/);
   assert.doesNotMatch(overlay, /pcg-status/);
   assert.doesNotMatch(overlay, /setStatus\(/);
   assert.doesNotMatch(globalMap, /overlay\.setStatus/);
+  assert.doesNotMatch(overlay, /class="pcg-dim"/);
+  assert.doesNotMatch(overlay, /pcg-mapviewactions/);
+  assert.doesNotMatch(overlay, /class="pcg-btn act-fit"/);
+  assert.doesNotMatch(overlay, /class="pcg-btn act-zin"/);
+  assert.doesNotMatch(overlay, /class="pcg-btn act-zout"/);
+  assert.doesNotMatch(overlay, /class="pcg-btn act-grid"/);
+  assert.doesNotMatch(overlay, /note \? ' · ' \+ note/);
+});
+
+test('隐藏网格按钮后 Canvas 网格仍默认开启', () => {
+  const render = readFileSync(
+    new URL('../../extension/src/feats/system/map/render.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(render, /this\.showGrid = !\(opts && opts\.showGrid === false\)/);
+});
+
+test('缺少进度条 DOM 时 setProgress 仍刷新扫描状态与开始/停止按钮', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const scanning = [];
+  const overlay = {
+    _fill: null,
+    _progText: null,
+    _livePill: { textContent: '' },
+    _btnScan: { disabled: false },
+    _btnStop: { disabled: true },
+    view: { setScanning: (value) => scanning.push(value) },
+  };
+  MapOverlay.prototype.setProgress.call(overlay, { done: 2, total: 5, running: true }, '已存 9 点');
+  assert.equal(overlay._livePill.textContent, '扫描中');
+  assert.equal(overlay._btnScan.disabled, true);
+  assert.equal(overlay._btnStop.disabled, false);
+  assert.deepEqual(scanning, [true]);
+  MapOverlay.prototype.setProgress.call(
+    overlay,
+    { done: 5, total: 5, running: false },
+    '已存 9 点',
+  );
+  assert.equal(overlay._livePill.textContent, '已就绪');
+  assert.equal(overlay._btnScan.disabled, false);
+  assert.equal(overlay._btnStop.disabled, true);
+  assert.deepEqual(scanning, [true, false]);
+});
+
+test('玩家行等级只显示数字，坐标仅在定位按钮内作为提示', async () => {
+  const { MapOverlay } = await import('../../extension/src/feats/system/map/map-overlay.js');
+  const html = MapOverlay.prototype._renderRow.call(
+    { _expandedShips: new Set() },
+    {
+      name: '测试玩家',
+      level: 100,
+      basePower: 123456,
+      baseTroops: 1000,
+      shieldEnd: Date.now() + 60000,
+      gx: 814,
+      gy: 402,
+      cx: 407,
+      cy: 402,
+      k: 4340,
+    },
+    0,
+    true,
+  );
+  assert.match(html, /class="pcg-td right pcg-level-numcell">100</);
+  assert.doesNotMatch(html, /pcg-avatar/);
+  assert.doesNotMatch(html, /Lv100/);
+  assert.match(html, /class="pcg-locate"/);
+  assert.match(html, /title="直达 X814 Y402"/);
+  assert.equal((html.match(/class="pcg-td/g) || []).length, 6);
 });
 
 test('列表筛选分组：等级 ≥N 与护盾三态独立生效，落单筛选项移除', () => {

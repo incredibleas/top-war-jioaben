@@ -3,7 +3,7 @@
  *
  * 用户口径（怪物清单表格：一行一种怪，勾选=纳入猎杀范围；参照「机甲捐赠」的表格范式而非分段）：
  *   全局区   —— 体力边界 minStamina（体力 ≥ 此值才开打）、autoRefill（体力不足自动补药）、打野预设池 presets（动态增删、每个预设只进一次、按序取能出兵者）。
- *   怪物清单 —— 一行一种怪，固定行不可增删：怪物类型 | 等级区间 from~to | 方式（下拉，选项随该行而变）| 攻打数量（0=不限）| 已打（今日已打，只读）| ☑ 参与。
+ *   怪物清单 —— 一行一种怪，固定行不可增删：怪物 | 方式（下拉，选项随该行而变）| 攻打数量（0=不限）| 已打（今日已打，只读）| ☑ 参与。
  *              「同时打好几种怪」= 勾多行；行未勾选则该种怪不参与。
  *              「已打」= 本 feat 本地当日派发计数（storage.data 持久、跳日归零）。惧星已拆出为独立 feat「惧星集结」（fearStarRally）。
  *   多预设出兵 —— 派发一个目标时按 presets 顺序遍历，对预设 n 调 Battle().plan().preset(n).adjust().build()（adjust 已排除在途兵），
@@ -514,11 +514,14 @@ function bumpDailyCount(key) {
 
 /**
  * 面板「已打」列取值：本地当日派发计数（未读到显 '-'）。
+ * 读前踢一跳日归零：归零只挂在派发主干（体力/名额闸之后）时，夜间停手不派发→0 点后
+ * 无人 roll，面板会整夜显示昨天的旧账；读路径补踢一次日期比较（零 I/O），打开面板即收敛。
  * @param {string} key 怪物行 key
  * @returns {string}
  */
 function todayText(key) {
   if (!dailyStateLoaded) return '-';
+  rollDateIfNeeded();
   return String(dailyState.counts[key] | 0);
 }
 
