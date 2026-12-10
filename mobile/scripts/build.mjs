@@ -87,6 +87,9 @@ const ext = extensionConfig(channel);
 
 // dev 不启用远程升级：基址一律空串（与扩展 dev 构建同语义）
 const ossBase = channel === 'dev' ? '' : String(ext.ossBase || '').trim();
+const APK_CHANNEL = 'custom-main';
+const APK_BASE =
+  'https://czc-topwar-jiaoben-update.oss-cn-hangzhou.aliyuncs.com/mobile/android/custom/main/';
 
 if (channel !== 'dev' && ossBase && !UPDATE_PUBKEY_SPKI) {
   console.error(
@@ -178,10 +181,19 @@ writeFileSync(
   `${JSON.stringify(
     {
       version: pkg.version,
+      // 兼容已有 build-info 消费者；APK 配置只存在于独立 apk 节点。
       channel: channel,
       ossBase: ossBase,
-      apkBase: ossBase ? ossBase.replace('/extension/', '/mobile/android/') : '',
       pubkeyConfigured: !!UPDATE_PUBKEY_SPKI,
+      body: {
+        channel: channel,
+        ossBase: ossBase,
+        pubkeyConfigured: !!UPDATE_PUBKEY_SPKI,
+      },
+      apk: {
+        channel: APK_CHANNEL,
+        base: APK_BASE,
+      },
       builtAt: new Date().toISOString(),
     },
     null,

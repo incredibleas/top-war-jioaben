@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">口袋控制中心</string>
+    <string name="app_name">口袋控制中心（自用版）</string>
     <string name="credential_fab_subtitle">凭证 · 登录 · 更新</string>
     <string name="credential_fab_desc">打开口袋控制中心菜单（凭证 / 登录 / 更新）</string>
     <string name="shortcut_credentials_short">凭证导入导出</string>

@@ -1,59 +1,97 @@
-// 生成本机正式签名材料（只跑一次）：
-//   mobile/android/keystore/pocketcc-release.jks  +  mobile/android/keystore.properties
-// 两者都已 gitignore；密码随机生成、只写入本地 properties，不打印到终端。
-// 丢失 keystore 后无法覆盖安装旧包，务必自行备份（脚本结束会打印指纹便于对账）。
-//
+// 初始化或验证三分支共用的仓库外 Android release 签名。
 // 用法：node scripts/init-release-key.mjs
 
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const androidDir = resolve(here, '..', 'android');
-const keystoreDir = resolve(androidDir, 'keystore');
-const keystoreFile = resolve(keystoreDir, 'pocketcc-release.jks');
-const propsFile = resolve(androidDir, 'keystore.properties');
-const alias = 'pocketcc';
+const repoRoot = resolve(here, '..', '..');
+const keysDir = resolve(repoRoot, '..', 'keys');
+const keystoreFile = resolve(keysDir, 'pocketcc-mobile.jks');
+const propsFile = resolve(keysDir, 'pocketcc-mobile.properties');
+const alias = 'pocketcc-mobile';
 
-if (existsSync(keystoreFile) || existsSync(propsFile)) {
-  console.error('[key] 已存在签名材料，拒绝覆盖：');
-  console.error(`[key]   ${keystoreFile}`);
-  console.error(`[key]   ${propsFile}`);
-  console.error('[key] 如需换签名，请先自行备份并手动移除两者。');
+function fail(message) {
+  console.error(`[key] ${message}`);
   process.exit(1);
 }
 
-/**
- * 定位 keytool：JAVA_HOME > Android Studio 自带 JBR > PATH。
- * @returns {string|null} 可执行路径
- */
 function findKeytool() {
   const exe = process.platform === 'win32' ? 'keytool.exe' : 'keytool';
   const candidates = [];
   if (process.env.JAVA_HOME) candidates.push(resolve(process.env.JAVA_HOME, 'bin', exe));
   candidates.push('C:/Program Files/Android/Android Studio/jbr/bin/keytool.exe');
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
+  for (const path of candidates) {
+    if (existsSync(path)) return path;
   }
   const probe = spawnSync('keytool', ['-help'], { stdio: 'ignore', shell: true });
   return probe.status === 0 ? 'keytool' : null;
 }
 
-const keytool = findKeytool();
-if (!keytool) {
-  console.error('[key] 找不到 keytool：请设置 JAVA_HOME，或安装 Android Studio。');
-  process.exit(1);
+function readProperties(file) {
+  return Object.fromEntries(
+    readFileSync(file, 'utf8')
+      .split(/\r?\n/)
+      .filter((line) => line && !line.startsWith('#') && line.includes('='))
+      .map((line) => {
+        const index = line.indexOf('=');
+        return [line.slice(0, index).trim(), line.slice(index + 1).trim()];
+      }),
+  );
 }
 
-// base64url 只含 [A-Za-z0-9_-]，避免 shell/properties 转义问题
-const password = randomBytes(24).toString('base64url');
-mkdirSync(keystoreDir, { recursive: true });
+function certificateSha256(keytool, storePassword, keyPassword) {
+  const exported = spawnSync(
+    keytool,
+    [
+      '-exportcert',
+      '-keystore',
+      keystoreFile,
+      '-storepass',
+      storePassword,
+      '-alias',
+      alias,
+      '-keypass',
+      keyPassword,
+    ],
+    { encoding: 'buffer', maxBuffer: 1024 * 1024 },
+  );
+  if (exported.status !== 0 || !exported.stdout?.length) {
+    fail('固定 JKS、密码或 alias 验证失败。');
+  }
+  return createHash('sha256').update(exported.stdout).digest('hex').toUpperCase();
+}
 
-const dname = 'CN=PocketCC, OU=Mobile, O=PocketCC, L=Beijing, ST=Beijing, C=CN';
-const gen = spawnSync(
+function formatFingerprint(hex) {
+  return hex.match(/../g).join(':');
+}
+
+const keytool = findKeytool();
+if (!keytool) fail('找不到 keytool：请设置 JAVA_HOME，或安装 Android Studio。');
+
+const hasStore = existsSync(keystoreFile);
+const hasProps = existsSync(propsFile);
+if (hasStore || hasProps) {
+  if (!hasStore || !hasProps) fail('签名材料不完整，拒绝生成或覆盖；请恢复缺失文件。');
+  const props = readProperties(propsFile);
+  const configuredStore = props.storeFile
+    ? resolve(dirname(propsFile), props.storeFile)
+    : '';
+  if (configuredStore !== keystoreFile) fail(`storeFile 必须指向 ${keystoreFile}`);
+  if (props.keyAlias !== alias) fail(`keyAlias 必须是 ${alias}`);
+  if (!props.storePassword || !props.keyPassword) fail('properties 缺少签名密码。');
+  const fingerprint = certificateSha256(keytool, props.storePassword, props.keyPassword);
+  console.log(`[key] 固定签名材料验证通过：${keystoreFile}（alias ${alias}）`);
+  console.log(`[key] 证书 SHA-256：${formatFingerprint(fingerprint)}`);
+  process.exit(0);
+}
+
+const password = randomBytes(24).toString('base64url');
+mkdirSync(keysDir, { recursive: true });
+const generated = spawnSync(
   keytool,
   [
     '-genkeypair',
@@ -73,43 +111,26 @@ const gen = spawnSync(
     '-keypass',
     password,
     '-dname',
-    dname,
+    'CN=PocketCC, OU=Mobile, O=PocketCC, L=Hangzhou, ST=Zhejiang, C=CN',
   ],
   { stdio: 'inherit' },
 );
-if (gen.status !== 0) {
-  console.error('[key] keytool 生成失败');
-  process.exit(gen.status || 1);
-}
+if (generated.status !== 0) fail('keytool 生成失败。');
 
 writeFileSync(
   propsFile,
   [
-    '# 本机正式签名材料（gitignored）：丢失后无法覆盖安装旧包，务必离线备份 .jks 与本文件。',
-    'storeFile=keystore/pocketcc-release.jks',
+    '# PocketCC 三分支共用的仓库外 Android release 签名。',
+    'storeFile=pocketcc-mobile.jks',
     `storePassword=${password}`,
     `keyAlias=${alias}`,
     `keyPassword=${password}`,
     '',
   ].join('\n'),
-  { encoding: 'utf8', mode: 0o600 },
+  { encoding: 'utf8', mode: 0o600, flag: 'wx' },
 );
-
-const list = spawnSync(
-  keytool,
-  ['-list', '-v', '-keystore', keystoreFile, '-storepass', password],
-  {
-    encoding: 'utf8',
-  },
-);
-const sha = (list.stdout || '')
-  .split(/\r?\n/)
-  .find((line) => line.includes('SHA256:'))
-  ?.trim();
-
-console.log('[key] 已生成：');
-console.log(`[key]   keystore : ${keystoreFile}`);
-console.log(`[key]   props    : ${propsFile}`);
-console.log(`[key]   alias    : ${alias}`);
-if (sha) console.log(`[key]   ${sha}`);
-console.log('[key] 请备份 keystore/ 与 keystore.properties（不要提交到仓库）。');
+console.log(`[key] 已初始化固定签名：${keystoreFile}`);
+console.log(`[key] 配置：${propsFile}`);
+console.log(`[key] alias：${alias}`);
+console.log(`[key] 证书 SHA-256：${formatFingerprint(certificateSha256(keytool, password, password))}`);
+console.log('[key] 请离线备份两份文件，禁止提交或放入发布产物。');

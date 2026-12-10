@@ -161,7 +161,11 @@ const generatedCrxPath = `${unpackedDir}.crx`;
 
 console.log(`[package-branch] 分支：${branch}`);
 console.log(`[package-branch] 发布目录：${releaseDir}`);
-await rm(releaseDir, { recursive: true, force: true });
+// 分支目录还存放独立构建的 APK，只清理扩展产物。
+await rm(unpackedDir, { recursive: true, force: true });
+for (const path of [zipPath, crxPath, generatedCrxPath]) {
+  await rm(path, { force: true });
+}
 await mkdir(releaseDir, { recursive: true });
 
 run(node, [

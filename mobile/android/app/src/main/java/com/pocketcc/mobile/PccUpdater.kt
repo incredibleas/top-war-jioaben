@@ -24,10 +24,10 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /**
- * APK 自更新（snapshot / release 两条通道，判据见 [ApkUpdatePolicy]）。
+ * APK 自更新固定使用 custom-main 通道，判据见 [ApkUpdatePolicy]。
  *
- * 协议：OSS 的 mobile/android/<channel>/apk.json + pocketcc-<ver>[-<sha8>].apk.bin（OSS 默认域名禁发 .apk）；
- * 发布件由 build-apk 生成在 mobile/out/android/<channel>/oss/，手动上传到 OSS 的 mobile/android/<channel>/。
+ * 协议：固定目录下 apk.json + pocketcc-<ver>-<sha8>.apk.bin；仅 main 分支由 build-apk
+ * 生成待上传件，正文通道是否为 dev 不影响 APK 更新。
  *
  * 触发：冷启动/回前台自动检查（12h 节流），长按菜单「检查更新」永远直达。
  * 下载：Wi-Fi 自动、移动网络先确认；校验 sha256 + 包名 + 签名证书后拉起系统安装器。
@@ -84,9 +84,9 @@ object PccUpdater {
         val app = activity.applicationContext
         val config = readConfig(app)
         Log.i(TAG, "start manual=$manual channel=${config?.channel} base=${config?.apkBase}")
-        if (config == null || config.channel == "dev" || config.apkBase.isBlank()) {
-            Log.i(TAG, "skip: dev 包或无升级配置")
-            if (manual) toast(app, "当前是 dev 包，不检查 APK 更新")
+        if (config == null || config.channel != ApkUpdatePolicy.CHANNEL || config.apkBase.isBlank()) {
+            Log.i(TAG, "skip: APK 升级配置无效")
+            if (manual) toast(app, "APK 升级配置无效")
             return
         }
         if (checking || downloading) {
@@ -149,14 +149,8 @@ object PccUpdater {
         )
         val manifest = ApkManifest.parse(text).validate(config.channel)
         Log.i(TAG, "manifest v=${manifest.version} code=${manifest.versionCode} sha8=${manifest.sha256.take(8)}")
-        // 只有「同号 + 快照」才需要算本机 APK 摘要，其余情况纯比 versionCode。
-        val localSha = if (manifest.versionCode == BuildConfig.VERSION_CODE &&
-            ApkUpdatePolicy.isDigestChannel(manifest.channel)
-        ) {
-            installedSha(app)
-        } else {
-            null
-        }
+        // custom-main 同号发布也按摘要判新，因此同号时计算本机 APK 摘要。
+        val localSha = if (manifest.versionCode == BuildConfig.VERSION_CODE) installedSha(app) else null
         if (!ApkUpdatePolicy.shouldUpdate(BuildConfig.VERSION_CODE, localSha, manifest)) {
             Log.i(TAG, "up-to-date localSha8=${localSha?.take(8)}")
             if (manual) toast(app, "已是最新版本（${BuildConfig.VERSION_NAME}）")
@@ -389,11 +383,10 @@ object PccUpdater {
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 
-    /** 已下载的 pending 是否仍比本机新（同号时按快照摘要判断）。 */
+    /** 已下载的 pending 是否仍比本机新（同号时按摘要判断）。 */
     private fun pendingStillNewer(app: Context, config: Config, pending: Pending): Boolean {
         if (pending.versionCode > BuildConfig.VERSION_CODE) return true
         if (pending.versionCode < BuildConfig.VERSION_CODE) return false
-        if (!ApkUpdatePolicy.isDigestChannel(config.channel)) return false
         val local = installedSha(app) ?: return false
         return local != pending.sha256
     }
@@ -411,15 +404,14 @@ object PccUpdater {
             .bufferedReader(Charsets.UTF_8)
             .use { it.readText() }
         val obj = JSONObject(text)
-        Config(obj.optString("channel", "dev"), obj.optString("apkBase").trim())
+        val apk = obj.optJSONObject("apk") ?: return@runCatching null
+        Config(apk.optString("channel").trim(), apk.optString("base").trim())
     }.getOrNull()
 
     private fun describe(manifest: ApkManifest): String {
         val size = String.format(Locale.ROOT, "%.1f MB", manifest.size / 1048576.0)
         val lines = mutableListOf("版本 ${manifest.version} · $size")
-        if (ApkUpdatePolicy.isDigestChannel(manifest.channel)) {
-            lines += "身份 ${ApkUpdatePolicy.identity(manifest.channel, manifest.version, manifest.sha256)}"
-        }
+        lines += "身份 ${ApkUpdatePolicy.identity(manifest.channel, manifest.version, manifest.sha256)}"
         if (manifest.notes.isNotBlank()) {
             lines += ""
             lines += manifest.notes.trim()
