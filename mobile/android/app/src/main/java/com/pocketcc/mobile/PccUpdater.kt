@@ -333,7 +333,8 @@ object PccUpdater {
     private fun verifyArchive(app: Context, file: File, manifest: ApkManifest) {
         val pm = app.packageManager
         val flags = signatureFlags()
-        val archive = pm.getPackageArchiveInfo(file.absolutePath, flags)
+        // 部分 Android 13 设备需要同时请求旧标志，才会为 APK 文件填充 SigningInfo。
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, flags or PackageManager.GET_SIGNATURES)
             ?: throw IOException("安装包无法解析")
         if (archive.packageName != app.packageName) throw IOException("安装包应用标识不匹配")
         if (archive.versionCode != manifest.versionCode) throw IOException("安装包版本号与清单不符")

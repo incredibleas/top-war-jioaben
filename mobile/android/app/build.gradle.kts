@@ -27,8 +27,7 @@ if (customBody) {
     layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("../out/android/main/custom-main/gradle"))
 }
 
-// main 线上 APK 独立编号；自用正文 APK 仍读同次移动资产的版本。
-val appVersionName = if (customBody) {
+if (customBody) {
     val infoFile = customAssets.file("pcc/build-info.json")
     val info = providers.fileContents(infoFile).asText.orNull
         ?: throw GradleException("缺少 custom-main 移动资产，请先运行 mobile/scripts/build.mjs --body-profile=custom-main")
@@ -37,8 +36,10 @@ val appVersionName = if (customBody) {
     if (body?.get("profile") != bodyProfile || body?.get("channel") != "release") {
         throw GradleException("移动资产不是 custom-main release 正文配置")
     }
-    config["version"] as String
-} else if (mainApk != null) {
+}
+
+// APK 版本独立于 OSS 正文版本，两者分别发布。
+val appVersionName = if (mainApk != null) {
     mainApk["version"] as String
 } else {
     (JsonSlurper().parse(File(rootProject.projectDir, "../../package.json")) as Map<*, *>)["version"]

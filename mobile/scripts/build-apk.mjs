@@ -3,7 +3,7 @@
 // dev/dev2 只归档本地 APK；仅 main 额外生成摘要 .apk.bin 与 apk.json 待手动上传。
 //
 // 用法：node scripts/build-apk.mjs [--channel=<dev|snapshot|release>] [--body-profile=custom-main] [--variant=release] [--gradle=<path>] [--notes=<更新说明>]
-// custom-main 正文配置仅生成独立本地 APK，不生成 APK 待上传件。
+// main 正式发布件固定使用 custom-main 正文；显式指定正文配置时仅生成独立本地 APK。
 // 正文通道默认 release；禁止 debug 及签名缺失回退。
 
 import { spawnSync } from 'node:child_process';
@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CUSTOM_BODY, CUSTOM_BODY_VERSION, customBodyRequested } from './custom-body.mjs';
+import { CUSTOM_BODY, customBodyRequested } from './custom-body.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mobileRoot = resolve(here, '..');
@@ -39,13 +39,13 @@ function argVal(name) {
   return hit ? hit.slice(name.length + 3) : '';
 }
 
-const customBody = customBodyRequested(process.argv.slice(2));
+const localCustomBody = customBodyRequested(process.argv.slice(2));
 const channel = argVal('channel') || 'release';
 if (!['dev', 'snapshot', 'release'].includes(channel)) {
   console.error(`[apk] 未知通道: ${channel}（可选 dev|snapshot|release）`);
   process.exit(1);
 }
-if (customBody && channel !== 'release') {
+if (localCustomBody && channel !== 'release') {
   console.error('[apk] custom-main 正文仅支持 release 通道');
   process.exit(1);
 }
@@ -101,7 +101,7 @@ if (!['dev', 'dev2', 'main'].includes(branch)) {
   console.error(`[apk] 当前分支 ${branch || '(detached)'} 不允许构建自用 APK`);
   process.exit(1);
 }
-if (customBody && branch !== 'main') {
+if (localCustomBody && branch !== 'main') {
   console.error('[apk] custom-main 正文仅允许在 main 分支构建');
   process.exit(1);
 }
@@ -109,7 +109,9 @@ const mainApk = branch === 'main'
   ? JSON.parse(readFileSync(resolve(mobileRoot, 'package.json'), 'utf8')).pccMainApk
   : null;
 const pkg = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'));
-const version = customBody ? CUSTOM_BODY_VERSION : String(mainApk?.version ?? pkg.version ?? '');
+const publishApk = branch === 'main' && channel === 'release' && !localCustomBody;
+const customBody = localCustomBody || publishApk;
+const version = String(mainApk?.version ?? pkg.version ?? '');
 const versionParts = version.split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : NaN));
 if (versionParts.length > 3 || versionParts.some((part) => !Number.isInteger(part) || part < 0 || part > 99)) {
   console.error(`[apk] Android 版本必须包含 1–3 个 0..99 的数字段：${version}`);
@@ -117,7 +119,8 @@ if (versionParts.length > 3 || versionParts.some((part) => !Number.isInteger(par
 }
 const [major, minor = 0, patch = 0] = versionParts;
 const versionCode = major * 10000 + minor * 100 + patch;
-const outDir = resolve(mobileRoot, 'out', 'android', branch, ...(customBody ? [CUSTOM_BODY] : []));
+const branchOut = resolve(mobileRoot, 'out', 'android', branch);
+const outDir = localCustomBody ? resolve(branchOut, CUSTOM_BODY) : branchOut;
 
 /**
  * 定位 gradle：显式参数 > GRADLE_HOME > PATH > 本机常见安装位（gradle-dist）。
@@ -365,7 +368,9 @@ const built = spawnSync(`${gradle.cmd} ${gradleTask} --console=plain${gradleProf
 if (built.status !== 0) process.exit(built.status || 1);
 
 // ③ 产物归档：先反查 manifest 与签名并硬校验，再复制到分支本地目录。
-const gradleBuildDir = customBody ? resolve(outDir, 'gradle') : resolve(androidDir, 'app', 'build');
+const gradleBuildDir = customBody
+  ? resolve(branchOut, CUSTOM_BODY, 'gradle')
+  : resolve(androidDir, 'app', 'build');
 const apkDir = resolve(gradleBuildDir, 'outputs', 'apk', variant);
 const apk = resolve(apkDir, variant === 'release' ? 'app-release.apk' : 'app-debug.apk');
 if (!existsSync(apk)) {
@@ -389,8 +394,8 @@ console.log(`[apk] versionName ${verified.versionName} · versionCode ${verified
 console.log(`[apk] 签名证书 SHA-256 ${verified.cert.toUpperCase().match(/../g).join(':')}`);
 console.log(`[apk] ${mb} MB · APK SHA-256 ${sha}`);
 
-// ④ 仅常规 main 构建生成 APK 待上传件；自用正文配置先独立交付本地 APK。
-if (branch === 'main' && !customBody) {
+// ④ 只有 main 正式发布构建生成待上传件。
+if (publishApk) {
   const ossOut = resolve(outDir, 'oss');
   mkdirSync(ossOut, { recursive: true });
   const shaTag = sha.slice(0, 8);
