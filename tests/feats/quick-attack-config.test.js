@@ -16,6 +16,25 @@ function blockBetween(start, end) {
   return source.slice(from, to);
 }
 
+test('不满换兵：字段默认 80%，热更进入下一波 autoFill 且不绕过 PVP 雷神限制', () => {
+  const fields = blockBetween('const REFILL_FIELDS = [', 'reactor.register({');
+  assert.match(
+    fields,
+    /key: 'refillMinPercent'[\s\S]*?section: '不满换兵'[\s\S]*?min: 1,\s*max: 100,\s*step: 1/,
+  );
+  assert.match(source, /const DEFAULT_REFILL_MIN_PERCENT = 80/);
+  assert.match(source, /refillMinPercent: DEFAULT_REFILL_MIN_PERCENT/);
+  assert.match(source, /refillMinPercent: normalizeRefillMinPercent\(c.refillMinPercent\)/);
+  assert.match(
+    source,
+    /cfg.refillMinPercent = normalizeRefillMinPercent\(partial.refillMinPercent\)/,
+  );
+  assert.match(
+    source,
+    /plan\.autoFill\(\{\s*allowThor: cfg.refillThor && !cfg.battleStrategy.skipLeiShen,\s*minPercent: cfg.refillMinPercent/,
+  );
+});
+
 test('城堡快攻三档：默认值、字段和十项方案完整且无重复', () => {
   const optionsBlock = blockBetween(
     'const CASTLE_QUICK_ATTACK_PLAN_OPTIONS = [',

@@ -197,6 +197,7 @@ export const PANEL_CSS = `
     /* 字段行 / 子项行 */
     .pc-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:7px 0;}
     .pc-row > span{flex:1;min-width:0;}
+    .pc-row > .pc-num-suffix{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;}
     .pc-row input[type=number]{width:96px;flex:0 0 auto;padding:3px 6px;border-radius:6px;box-sizing:border-box;
       border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.06);color:#e8eef7;font:inherit;
       font-variant-numeric:tabular-nums;}

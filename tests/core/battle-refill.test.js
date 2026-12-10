@@ -52,6 +52,9 @@ const tableShell = {
  * checkMarch=true 时把 heroIds 截断为可派名单。不自己排序——数组序就是 battle.js 承诺的 pos 升序。
  */
 const marchStorageShell = {
+  getMaxCoutByPos(pos, formationV2, heroIds) {
+    return world.readCapacity(pos, formationV2, heroIds);
+  },
   checkPreMarchExtraList(entries, opts) {
     const checkMarch = !opts || opts.checkMarch !== false;
     const can =
@@ -130,6 +133,7 @@ function resetWorld() {
   world.armies = [];
   world.heroPower = {};
   world.cellCap = 100;
+  world.readCapacity = () => world.cellCap;
 }
 
 /**
@@ -194,6 +198,103 @@ function branchOf(heroIds, rows, powers) {
   return new Battle().plan().preset(1).adjust().autoFill().build().autoFillInfo.branch;
 }
 
+function refillFixture(armys = [{ armyId: 11, num: 3, pos: 0 }]) {
+  resetWorld();
+  world.cellCap = 23;
+  world.presets = [preset(armys, [1, 2])];
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101 }, 2: { army_type: 201 } } };
+  world.armies = [
+    army(11, { level: 3 }),
+    army(12, { level: 10 }),
+    army(13, { level: 8 }),
+    army(14, { type: 201, level: 20 }),
+  ];
+  world.pool = { 11: 17, 12: 1, 13: 23, 14: 23 };
+  return (minPercent, allowThor = false) =>
+    new Battle().plan().preset(1).adjust().autoFill({ minPercent, allowThor }).build();
+}
+
+test('不满换兵：23 满格的 1/80/100% 门槛为 1/18/23，使用实际出征英雄及格位', () => {
+  const build = refillFixture([{ armyId: 11, num: 3, pos: 1 }]);
+  world.readCapacity = (pos, formation, heroes) => {
+    assert.equal(pos, 1);
+    assert.equal(formation, 0);
+    assert.deepEqual(heroes, [1]);
+    return world.cellCap;
+  };
+  for (const [percent, threshold] of [
+    [1, 1],
+    [80, 18],
+    [100, 23],
+  ]) {
+    world.pool[11] = threshold - 1;
+    assert.equal(build(percent).armyListNew[0].armyId, percent === 1 ? 12 : 13);
+    world.pool[11] = threshold;
+    assert.equal(build(percent).armyListNew[0].armyId, 11);
+  }
+  assert.equal(world.presets[0].Armys[0].Num, 3);
+});
+
+test('不满换兵：同军种只有一兵也不跨军种，确认用尽后才跨军种', () => {
+  const build = refillFixture();
+  world.pool[11] = 0;
+  world.pool[13] = 0;
+  assert.deepEqual(build(80).armyListNew, [{ pos: 1, armyId: 12, armyNum: 1 }]);
+  world.pool[12] = 0;
+  assert.deepEqual(build(80).armyListNew, [{ pos: 1, armyId: 14, armyNum: 23 }]);
+});
+
+test('不满换兵：按位置消耗兵池，不把超过 12 个候选当成同军种无兵', () => {
+  const build = refillFixture([
+    { armyId: 11, num: 1, pos: 1 },
+    { armyId: 11, num: 1, pos: 0 },
+  ]);
+  world.pool[11] = 2;
+  for (let id = 20; id < 34; id++) {
+    world.armies.push(army(id, { level: 12 }));
+    world.pool[id] = 1;
+  }
+  const expected = [
+    { pos: 1, armyId: 13, armyNum: 23 },
+    { pos: 2, armyId: 33, armyNum: 1 },
+  ];
+  assert.deepEqual(build(80).armyListNew, expected);
+  assert.deepEqual(build(80).armyListNew, expected);
+});
+
+test('不满换兵：容量不可用只补空格；机甲和未配置格不参与', () => {
+  const build = refillFixture([
+    { armyId: 11, num: 2, pos: 0 },
+    { armyId: 15, num: 1, pos: 1 },
+    { armyId: 16, num: 0, pos: 2 },
+    { armyId: 17, num: 1, pos: 3 },
+  ]);
+  world.presets[0].Armys[3].isMecha = true;
+  world.presets[0].Armys[3].mechaId = 1004;
+  world.pool[17] = 1;
+  world.readCapacity = () => null;
+  assert.deepEqual(
+    build(80).armyListNew.map((a) => a.armyId),
+    [11, 12, 17],
+  );
+  world.readCapacity = () => 23;
+  const result = build(80);
+  assert.equal(result.armyListNew.find((a) => a.pos === 11)?.armyId, 17);
+  assert.ok(result.armyListNew.every((a) => a.pos !== 3));
+});
+
+test('不满换兵：雷神候选受两类雷神识别约束', () => {
+  const build = refillFixture();
+  world.armies[1].Data.glorious_science_group = 1;
+  world.armies.push(army(15, { level: 20 }));
+  world.tables.army = { 15: { quality: 5 } };
+  world.pool[12] = 23;
+  world.pool[15] = 23;
+  assert.equal(build(80).armyListNew[0].armyId, 13);
+  assert.equal(build(80, true).armyListNew[0].armyId, 15);
+});
+
 // ── ① 零回归：未调 autoFill() ─────────────────────────────────────────
 test('未调 autoFill()：校准载荷保持原状，不挂 autoFillInfo', () => {
   resetWorld();
@@ -209,7 +310,7 @@ test('未调 autoFill()：校准载荷保持原状，不挂 autoFillInfo', () =>
   world.armies = [army(11, { level: 5 }), army(12, { level: 4 })];
   world.pool = { 11: 100, 12: 100 };
   world.heroMarchable = [{ _id: 1 }];
-  world.tables = { hero: { '1': { army_type: 101, power: 10 } } };
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
 
   const d = new Battle().plan().preset(1).adjust().build();
   assert.deepEqual(d.armyListNew, [
@@ -238,7 +339,7 @@ test('空缺格：用本队军种（陆军）等级最高的闲置部队补满',
   world.armies = [army(11, { level: 5 }), army(12, { level: 4 }), army(13, { level: 9 })];
   world.pool = { 11: 100, 12: 0, 13: 100 }; // 12 全在外 → 格 pos1 被重算剔除
   world.heroMarchable = [{ _id: 1 }];
-  world.tables = { hero: { '1': { army_type: 101, power: 10 } } };
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
 
   const d = new Battle().plan().preset(1).adjust().autoFill().build();
   assert.deepEqual(d.armyListNew, [
@@ -272,7 +373,7 @@ test('雷神兵：默认不参与补位，allowThor 时按等级优先选中', (
   ];
   world.pool = { 11: 100, 12: 0, 13: 100, 91: 100 };
   world.heroMarchable = [{ _id: 1 }];
-  world.tables = { hero: { '1': { army_type: 101, power: 10 } } };
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
 
   const off = new Battle().plan().preset(1).adjust().autoFill().build();
   assert.equal(off.autoFillInfo.filled[0].armyId, 13, '默认排除雷神，取普通兵最高级');
@@ -338,10 +439,18 @@ test('heroStatus()：可派差集五形态（全可派/部分缺/全缺/无英�
   world.pool = { 11: 100 };
 
   world.heroMarchable = [{ _id: 1 }, { _id: 2 }];
-  assert.deepEqual(new Battle().plan().preset(1).heroStatus(), { expected: 2, ready: 2, missing: [] });
+  assert.deepEqual(new Battle().plan().preset(1).heroStatus(), {
+    expected: 2,
+    ready: 2,
+    missing: [],
+  });
 
   world.heroMarchable = [{ _id: 1 }];
-  assert.deepEqual(new Battle().plan().preset(1).heroStatus(), { expected: 2, ready: 1, missing: [2] });
+  assert.deepEqual(new Battle().plan().preset(1).heroStatus(), {
+    expected: 2,
+    ready: 1,
+    missing: [2],
+  });
 
   world.heroMarchable = [];
   assert.deepEqual(new Battle().plan().preset(1).heroStatus(), {
@@ -364,14 +473,18 @@ test('heroStatus()：可派差集五形态（全可派/部分缺/全缺/无英�
 test('军种投票：2:1 取多数、1:1:1 取战力最高英雄军种、2:2 取并列军中最高战力英雄所属', () => {
   // 2:1 → 陆军
   assert.equal(
-    branchOf([1, 2, 3], { '1': { army_type: 101 }, '2': { army_type: 101 }, '3': { army_type: 201 } }, {}),
+    branchOf(
+      [1, 2, 3],
+      { 1: { army_type: 101 }, 2: { army_type: 101 }, 3: { army_type: 201 } },
+      {},
+    ),
     101,
   );
   // 1:1:1 → 全体战力最高英雄（空 30）的军种
   assert.equal(
     branchOf(
       [1, 2, 3],
-      { '1': { army_type: 101 }, '2': { army_type: 201 }, '3': { army_type: 301 } },
+      { 1: { army_type: 101 }, 2: { army_type: 201 }, 3: { army_type: 301 } },
       { 1: 10, 2: 20, 3: 30 },
     ),
     301,
@@ -380,14 +493,19 @@ test('军种投票：2:1 取多数、1:1:1 取战力最高英雄军种、2:2 取
   assert.equal(
     branchOf(
       [1, 2, 3, 4],
-      { '1': { army_type: 101 }, '2': { army_type: 101 }, '3': { army_type: 201 }, '4': { army_type: 201 } },
+      {
+        1: { army_type: 101 },
+        2: { army_type: 101 },
+        3: { army_type: 201 },
+        4: { army_type: 201 },
+      },
       { 1: 10, 2: 15, 3: 20, 4: 9 },
     ),
     201,
   );
   // 战力再相等 → 军种号小者（101）兜底，保证确定性
   assert.equal(
-    branchOf([1, 2], { '1': { army_type: 201 }, '2': { army_type: 101 } }, { 1: 20, 2: 20 }),
+    branchOf([1, 2], { 1: { army_type: 201 }, 2: { army_type: 101 } }, { 1: 20, 2: 20 }),
     101,
   );
 });
@@ -412,7 +530,7 @@ test('跨军种兜底：本队军种无兵时用其它军种最高级，autoFill
   ];
   world.pool = { 11: 100, 12: 0, 21: 100, 31: 100 };
   world.heroMarchable = [{ _id: 1 }];
-  world.tables = { hero: { '1': { army_type: 101, power: 10 } } };
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
 
   const d = new Battle().plan().preset(1).adjust().autoFill().build();
   assert.deepEqual(d.autoFillInfo.filled, [{ pos: 2, armyId: 31, cross: true }]);
@@ -434,7 +552,7 @@ test('预设里 num<=0 的格不被补（loadPreset 不过滤 Num，空缺识别
   world.armies = [army(11, { level: 5 }), army(12, { level: 4 }), army(13, { level: 9 })];
   world.pool = { 11: 100, 12: 100, 13: 100 }; // 有兵也不补 num=0 的格
   world.heroMarchable = [{ _id: 1 }];
-  world.tables = { hero: { '1': { army_type: 101, power: 10 } } };
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
 
   const d = new Battle().plan().preset(1).adjust().autoFill().build();
   assert.deepEqual(d.armyListNew, [{ pos: 1, armyId: 11, armyNum: 100 }]);
@@ -464,7 +582,7 @@ test('多格空缺：按 pos 升序逐格定案（后格只能吃剩余），重
   ];
   world.pool = { 11: 0, 12: 0, 13: 0, 21: 100, 22: 100, 23: 100 };
   world.heroMarchable = [{ _id: 1 }];
-  world.tables = { hero: { '1': { army_type: 201, power: 10 } } }; // 本队军种=海
+  world.tables = { hero: { 1: { army_type: 201, power: 10 } } }; // 本队军种=海
 
   const build = () => new Battle().plan().preset(1).adjust().autoFill().build();
   const d = build();

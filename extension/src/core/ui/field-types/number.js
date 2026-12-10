@@ -23,19 +23,17 @@ import { escAttr, PLACEHOLDER_UNLIMITED } from '../dom.js';
  */
 function renderNumber(val, fd, c, fid) {
   void val;
-  if (fd.zeroUnlimited) {
-    const raw = c[fd.key];
-    const isZero = raw == null || Number(raw) === 0;
-    return (
-      `<label class="pc-row"><span>${fd.label}</span>` +
-      `<input type="number" data-id="${fid}" data-key="${fd.key}" min="${fd.min}" step="${fd.step}" placeholder="${escAttr(fd.placeholder || PLACEHOLDER_UNLIMITED)}" value="${isZero ? '' : raw}" title="留空 = 不限"></label>`
-    );
-  }
   const v = c[fd.key];
-  return (
-    `<label class="pc-row"><span>${fd.label}</span>` +
-    `<input type="number" data-id="${fid}" data-key="${fd.key}" min="${fd.min}" step="${fd.step}" placeholder="${escAttr(fd.placeholder || '')}" value="${v == null ? '' : v}"></label>`
-  );
+  const empty = v == null || (fd.zeroUnlimited && Number(v) === 0);
+  const max = fd.max == null ? '' : ` max="${fd.max}"`;
+  const title = fd.zeroUnlimited ? ' title="留空 = 不限"' : '';
+  const placeholder = fd.placeholder || (fd.zeroUnlimited ? PLACEHOLDER_UNLIMITED : '');
+  const input = `<input type="number" data-id="${fid}" data-key="${fd.key}" min="${fd.min}"${max} step="${fd.step}" placeholder="${escAttr(placeholder)}" value="${empty ? '' : v}"${title}>`;
+  const control = fd.suffix
+    ? `<span class="pc-num-suffix">${input} ${escAttr(fd.suffix)}</span>`
+    : input;
+  const note = fd.note ? `<div class="pc-fnote">${escAttr(fd.note(v))}</div>` : '';
+  return `<label class="pc-row"><span>${fd.label}</span>${control}</label>${note}`;
 }
 
 /** 数字字段类型（inline 兜底，change 钳制 + 存档热更；interface 形状见 index.js 头注释） */
@@ -57,8 +55,10 @@ export const numberType = {
           v = 0; // 留空 = 不限（0），与渲染对称
         else if (isNaN(v)) v = ctx.f.defaults[key];
         v = Math.max(fd.min != null ? fd.min : 0, v);
+        if (fd.max != null) v = Math.min(fd.max, v);
         input.value = fd.zeroUnlimited && v === 0 ? '' : v; // 0 → 留空，placeholder「不限」
         ctx.c[key] = v;
+        if (fd.note) input.closest('label').nextElementSibling.textContent = fd.note(v);
         ctx.commit();
       },
     },

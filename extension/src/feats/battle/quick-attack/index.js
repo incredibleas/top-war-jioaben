@@ -1331,6 +1331,17 @@ function normalizePvpId(value) {
   return isFinite(n) && n >= 0 && n <= 2147483647 ? Math.floor(n) : 0;
 }
 
+const DEFAULT_REFILL_MIN_PERCENT = 80;
+
+function normalizeRefillMinPercent(value) {
+  if (value == null || (typeof value === 'string' && !value.trim()))
+    return DEFAULT_REFILL_MIN_PERCENT;
+  var n = Number(value);
+  return Number.isFinite(n)
+    ? Math.min(100, Math.max(1, Math.trunc(n)))
+    : DEFAULT_REFILL_MIN_PERCENT;
+}
+
 function buildModuleCfg(c) {
   var targets = {};
   QUICK_ATTACK_TARGETS.forEach(function (spec) {
@@ -1355,6 +1366,7 @@ function buildModuleCfg(c) {
     },
     skinSwap: normalizeSkinSwapCfg(c),
     refillThor: !!c.refillThor,
+    refillMinPercent: normalizeRefillMinPercent(c.refillMinPercent),
   };
 }
 
@@ -2436,7 +2448,10 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
       var plan = new Battle().plan();
       if (step.kind === 'preset') {
         plan.preset(step.index, 0, cfg.battleStrategy).adjust();
-        plan.autoFill({ allowThor: cfg.refillThor && !cfg.battleStrategy.skipLeiShen });
+        plan.autoFill({
+          allowThor: cfg.refillThor && !cfg.battleStrategy.skipLeiShen,
+          minPercent: cfg.refillMinPercent,
+        });
       } else {
         plan.minimal(cfg.battleStrategy);
       }
@@ -2693,8 +2708,10 @@ function configure(partial) {
   if (partial.battleStrategy) cfg.battleStrategy = partial.battleStrategy;
   // 城皮切换：只认归一后的区段（normalizeSkinSwapCfg 幂等，面板键形态与已归一形态都吃得下）
   if (partial.skinSwap) cfg.skinSwap = normalizeSkinSwapCfg(partial.skinSwap);
-  // 缺格补兵：只调「是否允许占用雷神兵」，热更立即生效（下一波 build 即按新值）
+  // 下一波 build 读取最新的雷神开关与兵力下限。
   if (typeof partial.refillThor === 'boolean') cfg.refillThor = partial.refillThor;
+  if (partial.refillMinPercent != null)
+    cfg.refillMinPercent = normalizeRefillMinPercent(partial.refillMinPercent);
   // 触屏快捷条三态：配置热更即时生效（auto/on/off 切换后无需重开面板）
   if (partial.touchBar != null) {
     cfg.touchBar = normalizeTouchBarMode(partial.touchBar);
@@ -3029,6 +3046,18 @@ const REFILL_FIELDS = [
     section: '缺格补兵',
     text: '队伍有空位时自动补兵：优先同军种最高级闲置部队，没兵再用其它军种；勾选后雷神兵优先参与。',
   },
+  {
+    key: 'refillMinPercent',
+    type: 'number',
+    label: '兵力下限',
+    section: '不满换兵',
+    min: 1,
+    max: 100,
+    step: 1,
+    suffix: '%',
+    note: (value) =>
+      `兵格可上数量不足满格的${normalizeRefillMinPercent(value)}%时更换同军种其他雷神或者低级兵`,
+  },
 ];
 
 /**
@@ -3080,6 +3109,7 @@ reactor.register({
     swapIdleMode: IDLE_MODE.BATTLE,
     // 缺格补兵：补兵常开，雷神兵默认不参与（勾选后才按等级参与排序）
     refillThor: false,
+    refillMinPercent: DEFAULT_REFILL_MIN_PERCENT,
   },
   fields: CASTLE_QUICK_ATTACK_FIELDS.concat(PVP_ARMY_FIELDS, SKIN_SWAP_FIELDS).concat(
     REFILL_FIELDS,
