@@ -161,7 +161,11 @@ const generatedCrxPath = `${unpackedDir}.crx`;
 
 console.log(`[package-branch] 分支：${branch}`);
 console.log(`[package-branch] 发布目录：${releaseDir}`);
-await rm(releaseDir, { recursive: true, force: true });
+// 分支目录还存放独立构建的 APK，只清理扩展产物。
+await rm(unpackedDir, { recursive: true, force: true });
+for (const path of [zipPath, crxPath, generatedCrxPath]) {
+  await rm(path, { force: true });
+}
 await mkdir(releaseDir, { recursive: true });
 
 run(node, [
@@ -302,19 +306,6 @@ if (!verify('sha256', signedPayload, publicKey, signature)) {
   throw new Error('CRX3 SHA256-RSA 签名验证失败');
 }
 if (extensionId(publicKeyDer) !== expectedId) throw new Error('CRX3 扩展 ID 校验失败');
-
-console.log('[package-branch] 扩展产物校验通过，开始构建固定身份 Release APK');
-run(node, [
-  join(worktreeRoot, 'mobile', 'scripts', 'build-apk.mjs'),
-  `--channel=${rule.channel}`,
-  '--variant=release',
-]);
-const apkPath = join(worktreeRoot, 'mobile', 'out', 'android', branch, 'pocketcc.apk');
-if (!existsSync(apkPath) || (await stat(apkPath)).size <= 0) {
-  throw new Error(`APK 构建未生成预期产物：${apkPath}`);
-}
-console.log(`[package-branch] APK 分支闸门：${branch === 'main' ? '生成 custom-main 待上传件' : '仅本地 APK'}`);
-console.log(`[package-branch] APK：${apkPath}`);
 
 console.log(`[package-branch] 插件名称：${manifest.name}`);
 console.log(`[package-branch] 扩展 ID：${expectedId}`);

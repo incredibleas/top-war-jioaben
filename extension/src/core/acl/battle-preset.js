@@ -47,6 +47,18 @@ export const battlePreset = {
       return null;
     }
   },
+  /** 普通格满编容量；使用重算后的实际出征英雄，不受持有数或在途兵池影响。 */
+  posMax(pos, formationV2, heroIds) {
+    var inst = marchStorage();
+    if (!inst || typeof inst.getMaxCoutByPos !== 'function') return null;
+    try {
+      // 旧适配器（59f95b0）口径：0 基格位、军阵 ID、实际出征英雄 ID。
+      var cap = inst.getMaxCoutByPos(pos, formationV2, heroIds.slice());
+      return Number.isSafeInteger(cap) && cap > 0 ? cap : null;
+    } catch {
+      return null;
+    }
+  },
   /**
    * 多队列共享资源批量重算（秘境三槽）。**必须一次喂完整数组**：游戏会按数组顺序消耗
    * 同一份兵力池、英雄名单和军阵名额；拆成三次 recalc 会让三个槽各自都判成“资源可用”而超发。
