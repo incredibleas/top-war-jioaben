@@ -93,12 +93,18 @@
  * 两个间隔定档 2000（五场 15 样本按结果分隔干净：≤1.863s 全拒、≥2.012s 全过；探测档 1800 已被 dashcam
  * 20261126T035440 证伪：since855 1.37/1.82/1.86s 三发全限流）；每波 902 上线时
  * 把实际间隔记成 `since855` 进日志，日后想再压档直接按「间隔 → 过/拒」对表；仍撞限流 → 同一载荷退避重发（不限流类拒绝依旧“被拒即中止”，不拿空兵白打）；
- * 批次零成功或中途终止 → finally 按待机档归位，不让皮整场停在出征皮。
+ * 批次在 finally 收尾：有成功行军则回主战皮并等待归位；零成功时按待机档归位。
+ *
+ * 缺格补兵与英雄闸：
+ *   - 英雄闸：预设配了英雄但可派名单有缺（外出/死亡/治疗/驻防，任何原因）→ 该波不发并提示；
+ *     首波预设在发包与切皮前同步预检，每个预设 build 后复检。攻击与增援统一拦；无英雄的预设不受影响。
+ *   - 补兵：adjust 校准后因兵在外/机甲出征整格被剔的空缺格，用本队军种等级最高的闲置部队补满；
+ *     本军种没兵退用其它军种最高级的；补不到保持空缺照常发。雷神默认不参与，单兵和原生一键上阵不补。
  */
 import { sleep, parseData } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
 import { game } from '../../../core/game.js';
-import { march as marchApi, gameConf, gameData, l10n } from '../../../core/game-api.js';
+import { march as marchApi, gameConf, gameData, l10n, ui } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
 import { isTypingTarget } from '../../../core/hotkeys.js';
 import { Battle } from '../../../core/battle.js';
@@ -1315,10 +1321,10 @@ function rejectErrKey(data) {
 }
 
 /**
- * 生成模块 cfg：内置常量（各场景默认启用、行军类型取自注册表、三连间隔）+ 面板「城皮切换」区段归一。
- * @param {object} [c] 面板 cfg（registry.applyFeature 推入）；缺省时切皮区段回落「未启用 + 未选择」，
- *   与旧版无面板字段时的行为逐字节一致（零回归）。
- * @returns {object} { tripleIntervalMs, targets: { <key>: { enabled, marchTypes } }, skinSwap }
+ * 生成模块 cfg：内置常量（各场景默认启用、行军类型取自注册表、三连间隔）+ 面板「城皮切换」「缺格补兵」区段归一。
+ * @param {object} [c] 面板 cfg（registry.applyFeature 推入）；缺省时切皮区段回落「未启用 + 未选择」、
+ *   补军区段回落「不用雷神」，与旧版无面板字段时的行为逐字节一致（零回归）。
+ * @returns {object} { tripleIntervalMs, targets: { <key>: { enabled, marchTypes } }, skinSwap, refillThor }
  */
 function normalizePvpId(value) {
   var n = Number(value);
@@ -1348,6 +1354,7 @@ function buildModuleCfg(c) {
       skipLeiShen: !!c.PvpSkipLeiShenArmy,
     },
     skinSwap: normalizeSkinSwapCfg(c),
+    refillThor: !!c.refillThor,
   };
 }
 
@@ -2053,8 +2060,11 @@ function adoptLivePanel() {
   return null;
 }
 
+// 关面板会取消会话，但旧批次仍须先收尾，避免回包与新批共用切皮账本。
+var skinBatchBusy = false;
+
 function dispatchPlans(spec, target, comp, planList) {
-  if (dispatchBusy) return false;
+  if (dispatchBusy || skinBatchBusy) return false;
   var branch = null;
   if (spec.branchOf) {
     try {
@@ -2081,6 +2091,22 @@ function dispatchPlans(spec, target, comp, planList) {
         target.x,
         target.y,
       );
+      return false;
+    }
+  }
+  // 首波预设在补体力、换皮前同步预检；后续波到实际构造时再判定。
+  var first = planList[0];
+  if (first && first.kind === 'preset') {
+    var heroChk = new Battle().plan().preset(first.index).heroStatus();
+    if (heroChk && heroChk.missing.length) {
+      log.info(
+        'hero not ready, skip. key=%s;digit=%d;expected=%d;ready=%d',
+        spec.key,
+        first.index,
+        heroChk.expected,
+        heroChk.ready,
+      );
+      ui.toast('预设英雄未全部归队，未发兵');
       return false;
     }
   }
@@ -2326,14 +2352,12 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
 
   // 首波前一次性预留整批体力，避免 815 后的本地快照只够下一波、第三波才被服务器拒绝。
   // auto 会调用游戏原生出征并结束本串，但它本身同样消耗一波体力，故计入 energyWaveCount；
-  // 它不经本模块的 902 回包链，仍不计入切皮账本使用的 directWaveCount。
-  var directWaveCount = 0;
+  // 原生 auto 不经本模块的 902 回包链，仍不进入切皮账本。
   var energyWaveCount = 0;
   var presetIndex = null;
   for (var p = 0; p < planList.length; p++) {
     energyWaveCount++;
     if (planList[p].kind === 'auto') break;
-    directWaveCount++;
     if (presetIndex == null && planList[p].kind === 'preset') presetIndex = planList[p].index;
   }
   if (
@@ -2344,29 +2368,7 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
 
   // 整批只做一次 A 相预切；每条成功行军立即入账，finally 在全部发送结束后只做一次 C 相回切。
   var batchSwap = null;
-  if (directWaveCount) {
-    batchSwap = await beginMarchBatch({
-      cfg: swapCfg,
-      net: net,
-      signal: ctxRef && ctxRef.signal,
-      presetIndex: presetIndex,
-    });
-    if (batchSwap.skipped) {
-      log.debug('skin swap batch pre skip. key=%s;reason=%s', spec.key, batchSwap.reason);
-    } else {
-      log.info(
-        'skin swap batch pre. key=%s;reason=%s;landed=%s;code=%d;rt=%dms;base=%s;load=%s',
-        spec.key,
-        batchSwap.reason,
-        batchSwap.landed,
-        batchSwap.code,
-        batchSwap.rtMs,
-        batchSwap.base,
-        batchSwap.load,
-      );
-    }
-  }
-
+  var batchStarted = false;
   try {
     for (var i = 0; i < planList.length; i++) {
       if (!flowAlive(session)) return;
@@ -2399,6 +2401,32 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
         return;
       }
 
+      if (!batchStarted) {
+        batchStarted = true;
+        skinBatchBusy = true;
+        batchSwap = await beginMarchBatch({
+          cfg: swapCfg,
+          net: net,
+          signal: ctxRef && ctxRef.signal,
+          presetIndex: presetIndex,
+        });
+        if (!flowAlive(session)) return;
+        if (batchSwap.skipped) {
+          log.debug('skin swap batch pre skip. key=%s;reason=%s', spec.key, batchSwap.reason);
+        } else {
+          log.info(
+            'skin swap batch pre. key=%s;reason=%s;landed=%s;code=%d;rt=%dms;base=%s;load=%s',
+            spec.key,
+            batchSwap.reason,
+            batchSwap.landed,
+            batchSwap.code,
+            batchSwap.rtMs,
+            batchSwap.base,
+            batchSwap.load,
+          );
+        }
+      }
+
       // 行军节奏闸：902 必须距「我们最后一发真上线的 855」凑满 SKIN_MARCH_GAP_MS（实测分隔带 (1.863s, 2.012s]，定档 2000）。
       // 不区分是哪一相位发的：待机归位(D) / 在途回切(C) / 放弃回切(revert) 占同一条全局时钟——
       // 「待机=出征皮」时 A 相 no-op，玩家一见部队返程就按键，撞的正是 D 相刚发的那发，只看本波 A 相兜不住。
@@ -2406,9 +2434,43 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
       if (!(await waitMarchRhythm(spec.key, i + 1)) || !flowAlive(session)) return;
 
       var plan = new Battle().plan();
-      if (step.kind === 'preset') plan.preset(step.index, 0, cfg.battleStrategy).adjust();
-      else plan.minimal(cfg.battleStrategy);
+      if (step.kind === 'preset') {
+        plan.preset(step.index, 0, cfg.battleStrategy).adjust();
+        plan.autoFill({ allowThor: cfg.refillThor && !cfg.battleStrategy.skipLeiShen });
+      } else {
+        plan.minimal(cfg.battleStrategy);
+      }
       var marchData = plan.build();
+
+      var af = marchData.autoFillInfo;
+      if (af && af.filled.length) {
+        log.info(
+          'auto fill. key=%s;step=%d;branch=%d;filled=%s;skipped=%s',
+          spec.key,
+          i + 1,
+          af.branch,
+          af.filled
+            .map(function (f) {
+              return f.pos + ':' + f.armyId + (f.cross ? '*' : '');
+            })
+            .join(','),
+          af.skipped.length ? af.skipped.join(',') : '-',
+        );
+      }
+
+      // 不比较 heroList 长度：上阵名额的截断不代表英雄未归队。
+      var heroChk = plan.heroStatus();
+      if (heroChk && heroChk.missing.length) {
+        log.info(
+          'hero not ready after recalc, abort. key=%s;step=%d;expected=%d;ready=%d',
+          spec.key,
+          i + 1,
+          heroChk.expected,
+          heroChk.ready,
+        );
+        ui.toast('预设英雄未全部归队，未发兵');
+        return;
+      }
 
       if (!marchData.armyListNew.length) {
         log.warn('no army to dispatch, abort. key=%s;step=%d;kind=%s', spec.key, i + 1, step.kind);
@@ -2531,15 +2593,21 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
       }
     }
   } finally {
-    var post = await finishMarchBatch({
-      cfg: swapCfg,
-      net: net,
-      signal: ctxRef && ctxRef.signal,
-    });
-    var postLine = 'skin swap batch post. key=%s;reason=%s;landed=%s;code=%d;rt=%dms';
-    var postEmit =
-      post.reason === REASON.SWITCH || post.reason === REASON.REJECTED ? log.info : log.debug;
-    postEmit(postLine, spec.key, post.reason, post.landed, post.code, post.rtMs);
+    if (batchStarted) {
+      try {
+        var post = await finishMarchBatch({
+          cfg: swapCfg,
+          net: net,
+          signal: ctxRef && ctxRef.signal,
+        });
+        var postLine = 'skin swap batch post. key=%s;reason=%s;landed=%s;code=%d;rt=%dms';
+        var postEmit =
+          post.reason === REASON.SWITCH || post.reason === REASON.REJECTED ? log.info : log.debug;
+        postEmit(postLine, spec.key, post.reason, post.landed, post.code, post.rtMs);
+      } finally {
+        skinBatchBusy = false;
+      }
+    }
   }
 }
 
@@ -2590,9 +2658,9 @@ function resolveMarchType(spec, target, branch) {
 
 /**
  * 注入模块配置：`tripleIntervalMs`/`targets` 是内置常量（面板不出这两项，随 toModuleCfg 原样推入），
- * `skinSwap` 是面板「城皮切换」区段的可调项 —— 热更后下一波攻击即生效（相位 D 的宿主面现读 cfg()，无需重挂订阅）。
+ * `skinSwap`/`refillThor` 是面板可调区段 —— 热更后下一波攻击即生效（相位 D 的宿主面与补位决策都现读 cfg）。
  * enabled=false 时顺带摘净钩子（reactor 稍后会 pause；此处保证停用不留常驻包装）。
- * @param {object} partial { enabled, tripleIntervalMs, targets:{ <key>:{enabled,marchTypes} }, skinSwap }
+ * @param {object} partial { enabled, tripleIntervalMs, targets:{ <key>:{enabled,marchTypes} }, skinSwap, refillThor }
  * @returns {object} 当前 cfg
  */
 function configure(partial) {
@@ -2625,6 +2693,8 @@ function configure(partial) {
   if (partial.battleStrategy) cfg.battleStrategy = partial.battleStrategy;
   // 城皮切换：只认归一后的区段（normalizeSkinSwapCfg 幂等，面板键形态与已归一形态都吃得下）
   if (partial.skinSwap) cfg.skinSwap = normalizeSkinSwapCfg(partial.skinSwap);
+  // 缺格补兵：只调「是否允许占用雷神兵」，热更立即生效（下一波 build 即按新值）
+  if (typeof partial.refillThor === 'boolean') cfg.refillThor = partial.refillThor;
   // 触屏快捷条三态：配置热更即时生效（auto/on/off 切换后无需重开面板）
   if (partial.touchBar != null) {
     cfg.touchBar = normalizeTouchBarMode(partial.touchBar);
@@ -2947,6 +3017,21 @@ const SKIN_SWAP_FIELDS = [
 ];
 
 /**
+ * 面板字段：「缺格补兵」区段（补兵随功能常开，只留雷神勾选 + 一行说明）。
+ * 说明文字用 type:'note'（renderCheckbox 不消费 hint，挂在开关上会静默不渲染）。
+ * @type {Array<object>}
+ */
+const REFILL_FIELDS = [
+  { key: 'refillThor', type: 'checkbox', label: '补兵使用雷神兵', section: '缺格补兵' },
+  {
+    key: '_refillNote',
+    type: 'note',
+    section: '缺格补兵',
+    text: '队伍有空位时自动补兵：优先同军种最高级闲置部队，没兵再用其它军种；勾选后雷神兵优先参与。',
+  },
+];
+
+/**
  * 向 reactor 注册本功能说明书：places:['base','world'] + kinds:['homeland','wushuang','kvk','csb','adp_war']（B 档，基地与大世界都放行），
  * 不声明 offInCombat（战斗设置本就是战斗时的手动辅助）。
  */
@@ -2993,8 +3078,11 @@ reactor.register({
     swapSkinMarch: SKIN_UNSET,
     swapSkinBattle: SKIN_UNSET,
     swapIdleMode: IDLE_MODE.BATTLE,
+    // 缺格补兵：补兵常开，雷神兵默认不参与（勾选后才按等级参与排序）
+    refillThor: false,
   },
   fields: CASTLE_QUICK_ATTACK_FIELDS.concat(PVP_ARMY_FIELDS, SKIN_SWAP_FIELDS).concat(
+    REFILL_FIELDS,
     TOUCH_BAR_FIELDS,
   ),
   toModuleCfg: buildModuleCfg,
