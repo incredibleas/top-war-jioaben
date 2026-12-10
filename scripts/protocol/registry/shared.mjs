@@ -84,6 +84,11 @@ export default [
       },
       {
         name: 'CMD_ITEM_USE',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+      {
+        name: 'CMD_ITEM_USE',
         feat: 'quick-attack',
         file: 'feats/battle/quick-attack/constants.js',
       },
@@ -119,6 +124,11 @@ export default [
         name: 'CMD_GET_ALL_MY_MARCH_INFO',
         feat: 'march',
         file: 'core/march.js',
+      },
+      {
+        name: 'CMD_GET_ALL_MY_MARCH_INFO',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
     ],
   },
@@ -422,6 +432,11 @@ export default [
         file: 'core/march.js',
       },
       {
+        name: 'PUSH_USER_MARCH_INFO',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+      {
         name: 'CMD_USER_MARCH_INFO',
         feat: 'mecha-treasure',
         file: 'feats/activity/mecha-treasure/constants.js',
@@ -517,6 +532,25 @@ export default [
         name: 'PUSH_SINGLE_MAIL',
         feat: 'sea-treasure',
         file: 'feats/activity/sea-treasure/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10401,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_TOOL',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+      {
+        name: 'CMD_PUSH_TOOL',
+        feat: 'bargain-shop',
+        file: 'feats/activity/bargain-shop/constants.js',
       },
     ],
   },

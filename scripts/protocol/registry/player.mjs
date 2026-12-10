@@ -657,6 +657,20 @@ export default [
     ],
   },
   {
+    cmd: 1646,
+    dir: 'C2S',
+    note: '军火库材料合成（4 低级→1 高级，免费；ARMYEQUIP_NEW_MATERIAL_COMPOSE，V1 JSON）',
+    src: '公开 H5 客户端 game-subpack.js _onCompose（NET.send {itemId,num}，num=合成次数；应答 JSON 非空即受理）',
+    fields: 'req {itemId:材料id, num:合成次数} → resp 受理后队列/背包由刷新读取',
+    usages: [
+      {
+        name: 'CMD_COMPOSE',
+        feat: 'armory-material',
+        file: 'feats/player/armory-material/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1752,
     dir: 'C2S',
     note: '拉城市皮肤技能冷却数据（{} → d.skinSkills[]）',
@@ -681,6 +695,11 @@ export default [
         name: 'CMD_USE_CITY_SKILL',
         feat: 'city-skill',
         file: 'feats/player/city-skill/constants.js',
+      },
+      {
+        name: 'CMD_USE_CITY_SKILL',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
     ],
   },
@@ -937,6 +956,34 @@ export default [
         name: 'CMD_SHOPPING_CAR_INFO',
         feat: 'shopping-cart',
         file: 'feats/player/shopping-cart/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 5501,
+    dir: 'C2S',
+    note: '拉取全部机甲（{} → mechas[] 全量；机甲坞首拉与 30s 对账）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_MECHA_GET_ALL',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 5531,
+    dir: 'C2S',
+    note: '机甲特殊（修理）技能（PBV2 {skillId,targetMechaId} → {skill:{skillId,useCount}}）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_MECHA_USE_SPECIAL_SKILL',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
     ],
   },
@@ -1306,6 +1353,20 @@ export default [
     ],
   },
   {
+    cmd: 7585,
+    dir: 'C2S',
+    note: '圣杯修复机甲（PBV1 {header:{},crossTreasureGrailCureMecha:{mechaSpecId}}）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_CROSS_TREASURE_GRAIL_CURE_MECHA',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 8000,
     dir: 'S2C',
     note: '',
@@ -1564,20 +1625,6 @@ export default [
     ],
   },
   {
-    cmd: 10401,
-    dir: 'S2C',
-    note: '',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'PUSH_TOOL',
-        feat: 'auto-farm',
-        file: 'feats/player/auto-farm/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 10452,
     dir: 'S2C',
     note: 'push 联盟记录增量（建塔/毁塔事件；1031 重拉 kick 源 + 新机械田即时并入活表）',
@@ -1761,6 +1808,48 @@ export default [
         name: 'PUSH_DAYGROUP_CHANGE',
         feat: 'radar-task',
         file: 'feats/player/radar-task/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 20032,
+    dir: 'S2C',
+    note: '单台机甲变更推送（{data:{mechaId,cureCd,marching,level,skinId,armyType,exp},isDelete}）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_MECHA_ONE_CHANGE',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 20033,
+    dir: 'S2C',
+    note: '单台机甲部件变更推送（载荷不解析，收到即全量刷新）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_MECHA_PART_CHANGE',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 20059,
+    dir: 'S2C',
+    note: '机甲特殊技能次数推送（{skills:[{skillId,useCount}]}）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_MECHA_SKILL_INFOS',
+        feat: 'mecha-dock',
+        file: 'feats/player/mecha-dock/constants.js',
       },
     ],
   },

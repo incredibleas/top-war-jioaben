@@ -1365,6 +1365,42 @@ test('number change：钳制到 min + 回写控件值 + commit', () => {
   assert.equal(calls.commit, 1);
 });
 
+test('number：百分比显示上下界，保存时同步说明，重新渲染使用保存值', () => {
+  const fd = {
+    key: 'n',
+    label: '兵力下限',
+    min: 1,
+    max: 100,
+    step: 1,
+    suffix: '%',
+    note: (v) => `下限为 ${v}%`,
+  };
+  const note = { textContent: '' };
+  const input = { value: '', closest: () => ({ nextElementSibling: note }) };
+  const { ctx, calls } = numCtx(fd, { n: 80 }, { n: 80 });
+  assert.match(
+    numberType.render(80, fd, ctx.c, 'refill'),
+    /min="1" max="100" step="1".*value="80"> %.*下限为 80%/,
+  );
+  for (const [value, expected] of [
+    ['101', 100],
+    ['0', 1],
+    ['45.9', 45],
+    ['', 80],
+  ]) {
+    input.value = value;
+    numEv().run({ target: input }, ctx);
+    assert.equal(input.value, expected);
+    assert.equal(ctx.c.n, expected);
+    assert.equal(note.textContent, `下限为 ${expected}%`);
+    assert.match(
+      numberType.render(expected, fd, ctx.c, 'refill'),
+      new RegExp(`下限为 ${expected}%`),
+    );
+  }
+  assert.equal(calls.commit, 4);
+});
+
 test('number change：非法值回落 defaults', () => {
   const input = { value: 'abc' };
   const { ctx } = numCtx({ key: 'n', min: 0 }, { n: 0 }, { n: 7 });
