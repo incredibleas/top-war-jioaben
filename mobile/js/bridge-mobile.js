@@ -34,6 +34,15 @@ import {
   verifyIntegrity,
 } from '../../extension/src/core/update.js';
 
+/* global __PCC_MOBILE_CUSTOM_BODY__ */
+const CUSTOM_BODY =
+  typeof __PCC_MOBILE_CUSTOM_BODY__ !== 'undefined' && __PCC_MOBILE_CUSTOM_BODY__ === true;
+// 通信协议与业务库仍走 release；仅杭州正文的更新记录单独落盘，不迁入北京通道的记录。
+const bodyKey = (key) => (CUSTOM_BODY ? `${key}:mobile-custom-main` : key);
+const BODY_CACHE_KEY = bodyKey(CACHE_KEY);
+const BODY_STATE_KEY = bodyKey(STATE_KEY);
+const BODY_PREF_KEY = bodyKey(PREF_KEY);
+
 (() => {
   // 幂等守卫：同一页面内只允许绑定一次消息监听（与桌面 bridge.js 同名标志，语义一致）。
   if (window.__pocketccBridgeInited) return;
@@ -74,14 +83,14 @@ import {
     notes: '',
   };
 
-  /** @type {boolean} 偏好与快照是否已从盘上读齐 */
-  let loaded = false;
+  /** @type {Promise<void>|null} 预取与消息请求共用一次偏好、快照加载 */
+  let loading = null;
   /** @type {boolean} 一次性迁移是否已尝试（同一页面只跑一次） */
   let migrated = false;
-  /** @type {{ver:string, text:string, sha256:string, ts:number}|null} 已下载远程体的内存镜像 */
+  /** @type {{ver:string, text:string, sha256:string, ts:number, sig?:string}|null} 已下载远程体的内存镜像 */
   let cached = null;
-  /** @type {boolean} 缓存键是否已读过一次 */
-  let cacheLoaded = false;
+  /** @type {Promise<void>|null} 壳取包与预取共用同一次冷启动读取与复验 */
+  let cacheLoading = null;
   /** @type {number} 最近一次查失败的时刻（0 = 本次启动未失败过） */
   let lastFailAt = 0;
   /** @type {Promise<*>|null} 在途检查（并发去重） */
@@ -208,7 +217,13 @@ import {
       (s) =>
         new Promise((resolve, reject) => {
           const req = s.put(value, key);
-          req.onsuccess = () => resolve();
+          if (CUSTOM_BODY && key === BODY_CACHE_KEY) {
+            // 等事务提交后再替换内存镜像，写盘失败时仍可交付上一份已验证正文。
+            s.transaction.oncomplete = () => resolve();
+            s.transaction.onabort = () => reject(s.transaction.error);
+          } else {
+            req.onsuccess = () => resolve();
+          }
           req.onerror = () => reject(req.error);
         }),
     );
@@ -401,6 +416,7 @@ import {
    * @returns {{ver:string, from:string, text:string}|null}
    */
   function baselineOrNull() {
+    if (CUSTOM_BODY) return null;
     const text = assetText('remote.js');
     return text ? { ver: String(info().version || ''), from: 'baseline', text: text } : null;
   }
@@ -437,28 +453,34 @@ import {
 
   /**
    * 读已下载远程体（内存镜像优先；text 为空的半截记录按不存在处理，不得被执行）。
-   * @returns {Promise<{ver:string, text:string, sha256:string, ts:number}|null>}
+   * @returns {Promise<{ver:string, text:string, sha256:string, ts:number, sig?:string}|null>}
    */
   async function readCached() {
-    if (cacheLoaded) return cached;
-    cacheLoaded = true;
-    const t0 = Date.now();
-    try {
-      const rec = await kvGet(CACHE_KEY);
-      cached =
-        rec && rec.text
-          ? {
-              ver: String(rec.ver || ''),
-              text: rec.text,
-              sha256: String(rec.sha256 || ''),
-              ts: Number(rec.ts) || 0,
-            }
-          : null;
-      perf(`cache:load:${Date.now() - t0}ms:chars=${cached ? cached.text.length : 0}`);
-    } catch (e) {
-      console.warn('[pocketcc mobile bridge] bundle cache read failed', e);
-      cached = null;
+    if (!cacheLoading) {
+      cacheLoading = (async () => {
+        const t0 = Date.now();
+        const rec = await kvGet(BODY_CACHE_KEY);
+        if (rec && rec.text) {
+          const candidate = {
+            ver: String(rec.ver || ''),
+            text: rec.text,
+            sha256: String(rec.sha256 || ''),
+            ts: Number(rec.ts) || 0,
+          };
+          if (CUSTOM_BODY) {
+            if (typeof rec.text !== 'string' || !candidate.ver) return;
+            candidate.sig = String(rec.sig || '');
+            const v = await verifyIntegrity(candidate.text, candidate.ver, candidate);
+            if (!v.ok) throw fail(`cached bundle verify ${v.reason}`, v.reason);
+          }
+          cached = candidate;
+        }
+        perf(`cache:load:${Date.now() - t0}ms:chars=${cached ? cached.text.length : 0}`);
+      })().catch((e) => {
+        console.warn('[pocketcc mobile bridge] bundle cache read failed', e);
+      });
     }
+    await cacheLoading;
     return cached;
   }
 
@@ -467,9 +489,9 @@ import {
    * @returns {Promise<void>}
    */
   async function dropCache() {
+    await readCached();
     cached = null;
-    cacheLoaded = true;
-    await kvDel(CACHE_KEY).catch(() => {});
+    await kvDel(BODY_CACHE_KEY).catch(() => {});
     await loadLocal();
   }
 
@@ -477,13 +499,16 @@ import {
    * 读齐偏好与快照（只真读一次），并先做一次性命名空间迁移。
    * @returns {Promise<void>}
    */
-  async function loadOnce() {
-    if (loaded) return;
-    loaded = true;
+  function loadOnce() {
+    if (!loading) loading = loadUpdateState();
+    return loading;
+  }
+
+  async function loadUpdateState() {
     await migrateDevOnce();
     try {
-      const o = await kvGet([PREF_KEY, STATE_KEY]);
-      const p = o[PREF_KEY];
+      const o = await kvGet([BODY_PREF_KEY, BODY_STATE_KEY]);
+      const p = o[BODY_PREF_KEY];
       if (p && typeof p === 'object') {
         pref = {
           autoCheck: p.autoCheck !== false,
@@ -491,7 +516,7 @@ import {
           blockedId: String(p.blockedId || p.blockedVer || ''),
         };
       }
-      const s = o[STATE_KEY];
+      const s = o[BODY_STATE_KEY];
       if (s && typeof s === 'object') {
         snap = Object.assign(snap, s, {
           checkedAt: Number(s.checkedAt) || 0,
@@ -508,7 +533,7 @@ import {
 
   /** @returns {Promise<void>} 落盘偏好 */
   function savePref() {
-    return kvSet(PREF_KEY, pref).catch(() => {});
+    return kvSet(BODY_PREF_KEY, pref).catch(() => {});
   }
 
   /**
@@ -531,7 +556,7 @@ import {
    * @returns {object} 新快照
    */
   function publish() {
-    kvSet(STATE_KEY, snap).catch(() => {});
+    kvSet(BODY_STATE_KEY, snap).catch(() => {});
     window.postMessage(
       { __ns: NS, dir: 'bridge->main', ev: 'update-state', state: snapshotOut() },
       '*',
@@ -577,7 +602,7 @@ import {
 
   /**
    * 回答壳的取包请求。正式包没有包内本体，所以**启动路径必须先把远程体拿到**：
-   * 有缓存直接给（校验在写入前已完成）；无缓存就等启动预取的结果（在途复用，刚失败不重复下载）。
+   * 杭州正文先复验冷启动缓存；无可用缓存就等启动预取（在途复用，刚失败不重复下载）。
    * 下载失败/验签失败一律抛错，结果是本页无玩法，下次启动重试
    * （宁可无功能，也不执行过期或未经验签的正文）。dev 调试包例外：有包内基线，可直接交付。
    * @param {'ready'|'baseline'} prefer 取就绪包还是强制包内基线（执行抛错后的降级路径）
@@ -726,14 +751,23 @@ import {
           // 快照通道下同一版本号可能挂着好几份正文，故带 file 精确定位标签（按 file 找不着自动回落按版本）
           const tags = tagsFor(latest, d.ver, d.file);
           if (!tags.sha256 || !tags.sig) throw fail(`no integrity tag for v${d.ver}`, 'no-tag');
+          if (CUSTOM_BODY && d.file !== `pocketcc-remote-${d.ver}-${tags.sha256.slice(0, 8)}.js`) {
+            throw fail(`bad bundle name: ${d.file}`, 'bad-path');
+          }
           const text = await httpText(fileUrl, BUNDLE_TIMEOUT_MS).catch((e) => {
             throw e && e.reason ? e : fail(`bundle: ${why(e)}`, 'network');
           });
           const v = await verifyIntegrity(text, d.ver, tags);
           if (!v.ok) throw fail(`verify ${v.reason}`, v.reason || 'no-crypto');
-          cached = { ver: d.ver, text: text, sha256: v.sha256, ts: Date.now() };
-          cacheLoaded = true;
-          await kvSet(CACHE_KEY, cached);
+          const candidate = { ver: d.ver, text: text, sha256: v.sha256, ts: Date.now() };
+          if (CUSTOM_BODY) {
+            candidate.sig = tags.sig;
+            await kvSet(BODY_CACHE_KEY, candidate);
+            cached = candidate;
+          } else {
+            cached = candidate;
+            await kvSet(BODY_CACHE_KEY, cached);
+          }
           snap.notes = String(latest.notes || '');
           await loadLocal();
           console.info(

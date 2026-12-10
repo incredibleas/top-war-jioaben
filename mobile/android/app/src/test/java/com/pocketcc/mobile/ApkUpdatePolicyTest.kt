@@ -44,6 +44,7 @@ class ApkUpdatePolicyTest {
     @Test
     fun versionCodeMatchesThreeSegmentFormula() {
         assertEquals(10001, ApkUpdatePolicy.versionCodeOf("1.0.1"))
+        assertEquals(10300, ApkUpdatePolicy.versionCodeOf("1.03"))
         assertEquals(10200, ApkUpdatePolicy.versionCodeOf("1.2"))
         assertEquals(10000, ApkUpdatePolicy.versionCodeOf("1"))
         assertNull(ApkUpdatePolicy.versionCodeOf("1.0.100"))

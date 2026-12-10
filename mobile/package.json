@@ -5,6 +5,10 @@
   "type": "module",
   "license": "GPL-3.0-only",
   "description": "口袋控制中心 手机壳（Android WebView 宿主）：把扩展壳/远程体注入游戏页，内部自用",
+  "pccMainApk": {
+    "label": "pocket辅助（自用）",
+    "version": "1.03"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "apk": "node scripts/build-apk.mjs",

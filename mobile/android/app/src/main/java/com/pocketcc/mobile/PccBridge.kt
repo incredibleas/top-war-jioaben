@@ -156,7 +156,7 @@ class PccBridge(private val context: Context, private val webView: WebView) {
     /**
      * 异步 HTTPS GET（升级通道专用：OSS 未配 CORS，游戏页 fetch 拿不到清单与正文）。
      * 下载在后台线程完成，结果回到页面世界：`window.__pccHttpDone(id, ok, text)`。
-     * 入口三重校验（协议 + host + 端口），响应体限长，避免桥被当成通用 HTTPS 代理/内存放大器。
+     * 入口校验协议、主机和端口；杭州正文另限制对象路径并禁止重定向，响应体统一限长。
      *
      * @param url 目标地址（https，且必须是升级通道所在 OSS 桶）
      * @param requestId JS 生成的请求 id（回调时原样带回）
@@ -169,28 +169,19 @@ class PccBridge(private val context: Context, private val webView: WebView) {
             var ok = false
             var text = ""
             try {
-                val parsed = URL(url)
-                if (parsed.protocol != "https") throw IOException("https only: $url")
-                if (!parsed.host.equals(ALLOWED_HTTPS_HOST, ignoreCase = true)) {
-                    throw IOException("host not allowed: ${parsed.host}")
+                val customBody = BuildConfig.CUSTOM_BODY
+                val parsed = validateBodyUrl(url, customBody)
+                val conn = openBodyConnection(parsed, ms, customBody)
+                try {
+                    val code = conn.responseCode
+                    if (customBody && code !in 200..299) throw IOException("http $code")
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    text = stream?.let { readLimited(it) } ?: ""
+                    if (code !in 200..299) throw IOException("http $code")
+                    ok = true
+                } finally {
+                    conn.disconnect()
                 }
-                if (parsed.port != -1 && parsed.port != 443) {
-                    throw IOException("port not allowed: ${parsed.port}")
-                }
-                val conn = (parsed.openConnection() as HttpsURLConnection).apply {
-                    connectTimeout = minOf(5000, ms)
-                    readTimeout = ms
-                    requestMethod = "GET"
-                    useCaches = false
-                    setRequestProperty("Cache-Control", "no-cache")
-                }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.let { readLimited(it) } ?: ""
-                conn.disconnect()
-                if (code !in 200..299) throw IOException("http $code")
-                ok = true
-                text = body
             } catch (t: Throwable) {
                 text = t.message ?: t.javaClass.simpleName
             }
@@ -248,17 +239,59 @@ class PccBridge(private val context: Context, private val webView: WebView) {
     private fun sanitize(raw: String): String =
         raw.replace(Regex("[^A-Za-z0-9._-]"), "_").trimStart('.').take(80)
 
-    private companion object {
+    companion object {
         /** 设置备份上限 2 MiB（正常不到 100 KiB，留足余量） */
-        const val MAX_EXPORT_BYTES = 2 * 1024 * 1024
+        private const val MAX_EXPORT_BYTES = 2 * 1024 * 1024
 
         /** dashcam 活动文件轮转阈值：约 8 MiB，外加一份 .1 旧档 */
-        const val MAX_DASHCAM_FILE_BYTES = 8L * 1024 * 1024
+        private const val MAX_DASHCAM_FILE_BYTES = 8L * 1024 * 1024
 
-        /** 升级通道只允许从 OSS 桶拉清单/正文，页面脚本不能把桥当通用 HTTPS 代理 */
-        const val ALLOWED_HTTPS_HOST = "pocketcc.oss-cn-beijing.aliyuncs.com"
+        private const val CUSTOM_BODY_PREFIX = "/mobile/body/custom/main/"
+        private val CUSTOM_BODY_FILE = Regex("pocketcc-remote-[0-9]+\\.[0-9]+\\.[0-9]+-[0-9a-f]{8}\\.js")
+        private val CACHE_BUST = Regex("_t=[0-9]+")
 
         /** 单次 httpGet 响应体上限：正文远小于此，防异常响应撑爆内存 */
-        const val MAX_HTTP_BYTES = 8 * 1024 * 1024
+        private const val MAX_HTTP_BYTES = 8 * 1024 * 1024
+
+        internal fun validateBodyUrl(url: String, customBody: Boolean): URL {
+            val parsed = URL(url)
+            if (parsed.protocol != "https") throw IOException("https only: $url")
+            val allowedHost = if (customBody) PccHttps.APK_HOST else PccHttps.BODY_HOST
+            if (!parsed.host.equals(allowedHost, ignoreCase = true)) {
+                throw IOException("host not allowed: ${parsed.host}")
+            }
+            if (parsed.port != -1 && parsed.port != 443) {
+                throw IOException("port not allowed: ${parsed.port}")
+            }
+            if (customBody) {
+                val authority = parsed.authority
+                val exactAuthority = authority.equals(allowedHost, ignoreCase = true) ||
+                    authority.equals("$allowedHost:443", ignoreCase = true)
+                val name = parsed.path.removePrefix(CUSTOM_BODY_PREFIX)
+                val query = parsed.query
+                val allowedObject = if (name == "latest.json") {
+                    query == null || CACHE_BUST.matches(query)
+                } else {
+                    query == null && CUSTOM_BODY_FILE.matches(name)
+                }
+                if (!exactAuthority || parsed.ref != null ||
+                    !parsed.path.startsWith(CUSTOM_BODY_PREFIX) || !allowedObject
+                ) {
+                    throw IOException("body URL not allowed")
+                }
+            }
+            return parsed
+        }
+
+        internal fun openBodyConnection(parsed: URL, ms: Int, customBody: Boolean): HttpsURLConnection =
+            (parsed.openConnection() as HttpsURLConnection).apply {
+                // 初始 URL 通过白名单不代表 Location 也可信；杭州正文不跟随 3xx。
+                if (customBody) instanceFollowRedirects = false
+                connectTimeout = minOf(5000, ms)
+                readTimeout = ms
+                requestMethod = "GET"
+                useCaches = false
+                setRequestProperty("Cache-Control", "no-cache")
+            }
     }
 }

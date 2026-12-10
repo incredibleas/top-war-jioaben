@@ -1,24 +1,30 @@
-// 手机壳资产构建：① 按目标通道重建 extension/dist（保证壳产物与 bridge 同通道）；
-// ② 打包 bridge-mobile.js → assets/pcc/；③ 从 extension/dist 同步壳产物；
-// ④ 写 build-info.json（版本/通道/升级基址）供 shim 与壳同口径。
-// 远程体（remote.js）**只在 dev 通道打包**：dev 是本地调试包，离线也要能跑（不启用远程升级）；
-// snapshot/release 刻意不带——启动时一律从 OSS 拉取并验签（过期本体比没本体更危险）。
-// 通道必须与扩展本次构建一致：bridge 的 NS 由 __PCC_CHANNEL__ 派生，错通道会让 postMessage 协议静默失配，
-// 所以这里不信任「现有 dist 恰好是目标通道」，而是自己驱动一次扩展构建。
-// 远程升级（--channel=snapshot|release）只靠内置的验签公钥：客户端不含任何签名密钥，
-// 正文必须通过「sha256 比对 + ECDSA P-256 验签」才写缓存并执行（过期或伪造的本体一律拒绝）。
+// 默认按目标通道重建扩展产物，再同步壳资产并打包移动 bridge。
+// --body-profile=custom-main 在独立目录构建 release 壳和签名正文，不写扩展产物或 manifest。
+// dev 调试包内置正文；snapshot/release 的正文从 OSS 下载并验签。
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UPDATE_PUBKEY_SPKI } from '../../extension/src/core/update-keys.js';
+import {
+  CUSTOM_BODY,
+  CUSTOM_BODY_BASE,
+  CUSTOM_BODY_VERSION,
+  customBodyRequested,
+  loadCustomBodyPublicKey,
+  requireCustomBodyRelease,
+  signCustomBody,
+} from './custom-body.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mobileRoot = resolve(here, '..');
 const repoRoot = resolve(mobileRoot, '..');
 const distDir = resolve(repoRoot, 'extension', 'dist');
-const outDir = resolve(mobileRoot, 'android', 'app', 'src', 'main', 'assets', 'pcc');
+const defaultAssets = resolve(mobileRoot, 'android', 'app', 'src', 'main', 'assets', 'pcc');
+const customBody = customBodyRequested(process.argv.slice(2));
+const profileDir = resolve(mobileRoot, 'out', 'body', CUSTOM_BODY);
+const outDir = customBody ? resolve(profileDir, 'assets', 'pcc') : defaultAssets;
 
 /** @type {string[]} 从 extension/dist 原样同步的壳产物（page-boot 在 App 内不需要；远程体仅 dev 通道带） */
 const SHELL_ARTIFACTS = ['anti-throttle.js', 'shell.js'];
@@ -74,7 +80,7 @@ async function loadEsbuild() {
 
 /** @type {'dev'|'snapshot'|'release'} 手机壳目标通道（缺省 dev，与扩展一致） */
 const channel = (function pickChannel() {
-  const c = String(argVal('channel') ?? 'dev').trim();
+  const c = String(argVal('channel') ?? (customBody ? 'release' : 'dev')).trim();
   if (c !== 'dev' && c !== 'snapshot' && c !== 'release') {
     console.error(`[mobile] --channel 只认 dev / snapshot / release，收到「${c}」`);
     process.exit(1);
@@ -82,16 +88,18 @@ const channel = (function pickChannel() {
   return c;
 })();
 
-/** @type {{version:string, channel:string, ossBase:string, pubkeyConfigured:boolean}} 扩展侧权威配置（基址/版本不在此复制） */
-const ext = extensionConfig(channel);
-
-// dev 不启用远程升级：基址一律空串（与扩展 dev 构建同语义）
-const ossBase = channel === 'dev' ? '' : String(ext.ossBase || '').trim();
+if (customBody) requireCustomBodyRelease(repoRoot, channel);
+const body = customBody
+  ? { version: CUSTOM_BODY_VERSION, ossBase: CUSTOM_BODY_BASE }
+  : extensionConfig(channel);
+const { version } = body;
+const ossBase = channel === 'dev' ? '' : String(body.ossBase || '').trim();
+const publicKey = customBody ? loadCustomBodyPublicKey(repoRoot) : UPDATE_PUBKEY_SPKI;
 const APK_CHANNEL = 'custom-main';
 const APK_BASE =
   'https://czc-topwar-jiaoben-update.oss-cn-hangzhou.aliyuncs.com/mobile/android/custom/main/';
 
-if (channel !== 'dev' && ossBase && !UPDATE_PUBKEY_SPKI) {
+if (channel !== 'dev' && ossBase && !publicKey) {
   console.error(
     '[mobile] 远程升级通道缺验签公钥：先跑 node scripts/gen-update-sign-key.mjs' +
       '（公钥写进 extension/src/core/update-keys.js 后随壳分发）。',
@@ -104,9 +112,6 @@ if (channel !== 'dev' && !ossBase) {
   );
   process.exit(1);
 }
-
-/** @type {{version:string}} 版本真相源（与扩展共用根 package.json） */
-const pkg = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'));
 
 /**
  * 按目标通道重建扩展产物（单一命令链的一部分）。
@@ -128,42 +133,77 @@ function buildExtension(ch) {
   }
 }
 
-buildExtension(channel);
-
-// 再校验产物：刚构建完还缺件只能是上游脚本坏了
-const missing = SHELL_ARTIFACTS.filter((f) => !existsSync(resolve(distDir, f)));
-if (missing.length > 0) {
-  console.error(`[mobile] 扩展构建后仍缺产物：${missing.join(', ')}`);
-  process.exit(1);
+if (!customBody) {
+  buildExtension(channel);
+  const missing = SHELL_ARTIFACTS.filter((f) => !existsSync(resolve(distDir, f)));
+  if (missing.length > 0) {
+    console.error(`[mobile] 扩展构建后仍缺产物：${missing.join(', ')}`);
+    process.exit(1);
+  }
 }
 
 mkdirSync(outDir, { recursive: true });
 
 const esbuild = await loadEsbuild();
+const common = {
+  bundle: true,
+  format: 'iife',
+  target: ['chrome110'],
+  sourcemap: false,
+  legalComments: 'eof',
+  logLevel: 'info',
+  // 同一组 release 常量用于移动 bridge、壳和正文，保留原有 postMessage 及业务存储命名空间。
+  define: {
+    __PCC_CHANNEL__: JSON.stringify(channel),
+    __PCC_VERSION__: JSON.stringify(version),
+    __OSS_BASE__: JSON.stringify(ossBase),
+    ...(customBody ? { __UPDATE_PUBKEY__: JSON.stringify(publicKey) } : {}),
+  },
+};
 await esbuild.build({
+  ...common,
   entryPoints: [
     resolve(mobileRoot, 'js', 'bridge-mobile.js'),
     resolve(mobileRoot, 'js', 'mobile-ui.js'),
   ],
   outdir: outDir,
-  bundle: true,
-  format: 'iife',
-  target: ['chrome110'],
-  sourcemap: false,
-  minify: false,
-  legalComments: 'eof',
-  logLevel: 'info',
-  // 与扩展壳产物同通道；OSS 基址供 bridge-mobile.js 的升级通道使用
-  // （dev 通道为空串，update.js 的 typeof 兜底会把通道判成「未配置」）；验签公钥由 update-keys.js 静态引入
   define: {
-    __PCC_CHANNEL__: JSON.stringify(channel),
-    __PCC_VERSION__: JSON.stringify(pkg.version),
-    __OSS_BASE__: JSON.stringify(ossBase),
+    ...common.define,
+    __PCC_MOBILE_CUSTOM_BODY__: JSON.stringify(customBody),
   },
 });
 
-for (const file of SHELL_ARTIFACTS) {
-  copyFileSync(resolve(distDir, file), resolve(outDir, file));
+if (customBody) {
+  const srcDir = resolve(repoRoot, 'extension', 'src');
+  const releaseBundle = {
+    ...common,
+    minify: true,
+    legalComments: 'none',
+    define: { ...common.define, __DEVTOOLS__: 'false' },
+  };
+  await esbuild.build({
+    ...releaseBundle,
+    entryPoints: SHELL_ARTIFACTS.map((file) => resolve(srcDir, file)),
+    outdir: outDir,
+  });
+  copyFileSync(resolve(defaultAssets, 'warmup.html'), resolve(outDir, 'warmup.html'));
+
+  const { outputFiles } = await esbuild.build({
+    ...releaseBundle,
+    entryPoints: [resolve(srcDir, 'remote.entry.js')],
+    write: false,
+  });
+  const remote = outputFiles[0].text;
+  const { file, json } = await signCustomBody(repoRoot, publicKey, remote);
+  const ossOut = resolve(profileDir, 'oss');
+  mkdirSync(ossOut, { recursive: true });
+  writeFileSync(resolve(ossOut, file), remote);
+  writeFileSync(resolve(ossOut, 'latest.json'), json);
+  console.log(`[mobile] 已验签的正文待上传件 → ${ossOut}（${file} → latest.json）`);
+} else {
+  for (const file of SHELL_ARTIFACTS) {
+    copyFileSync(resolve(distDir, file), resolve(outDir, file));
+  }
 }
 
 // dev 调试包带本体作包内基线；snapshot/release 不带，并清掉旧构建残留的 remote.js，
@@ -175,20 +215,21 @@ if (channel === 'dev') {
   rmSync(baselineFile, { force: true });
 }
 
-// build-info 只放可公开的构建事实；密钥/私钥绝不落盘（客户端只内置验签公钥，随 update-keys.js 打包）
+// build-info 仅记录公开构建事实，不记录任何密钥。
 writeFileSync(
   resolve(outDir, 'build-info.json'),
   `${JSON.stringify(
     {
-      version: pkg.version,
+      version,
       // 兼容已有 build-info 消费者；APK 配置只存在于独立 apk 节点。
-      channel: channel,
-      ossBase: ossBase,
-      pubkeyConfigured: !!UPDATE_PUBKEY_SPKI,
+      channel,
+      ossBase,
+      pubkeyConfigured: !!publicKey,
       body: {
-        channel: channel,
-        ossBase: ossBase,
-        pubkeyConfigured: !!UPDATE_PUBKEY_SPKI,
+        channel,
+        ossBase,
+        pubkeyConfigured: !!publicKey,
+        ...(customBody ? { profile: CUSTOM_BODY } : {}),
       },
       apk: {
         channel: APK_CHANNEL,
@@ -203,8 +244,8 @@ writeFileSync(
 
 console.log(
   `[mobile] 资产就绪 → ${outDir}\n` +
-    `         通道 ${channel} · 版本 ${pkg.version} · 远程升级 ${ossBase && UPDATE_PUBKEY_SPKI ? `启用（${ossBase}）` : '未启用'}\n` +
-    `         验签公钥 ${UPDATE_PUBKEY_SPKI ? '已内置（ECDSA P-256）' : '未配置'}\n` +
+    `         通道 ${channel} · 版本 ${version} · 远程升级 ${ossBase && publicKey ? `启用（${ossBase}）` : '未启用'}\n` +
+    `         验签公钥 ${publicKey ? '已内置（ECDSA P-256）' : '未配置'}\n` +
     `         包内本体 ${channel === 'dev' ? '有（调试用）' : '无（启动时从 OSS 拉取）'}\n` +
     `         产物 ${SHELL_ARTIFACTS.concat('bridge-mobile.js', 'mobile-ui.js', 'build-info.json').join(', ')}`,
 );

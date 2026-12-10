@@ -8,16 +8,48 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// 版本号单一真相源：仓库根 package.json（与扩展/远程体同号）。
-// versionCode = MAJOR*10000 + MINOR*100 + PATCH，保证 1.0.1 → 1.0.2 单调递增。
-val appVersionName =
+val bodyProfile = providers.gradleProperty("pccBodyProfile").orNull
+if (bodyProfile != null && bodyProfile != "custom-main") {
+    throw GradleException("pccBodyProfile 只接受 custom-main")
+}
+val customBody = bodyProfile == "custom-main"
+val customAssets = rootProject.layout.projectDirectory.dir("../out/body/custom-main/assets")
+val branch = providers.exec {
+    workingDir(rootProject.projectDir.resolve("../.."))
+    commandLine("git", "branch", "--show-current")
+}.standardOutput.asText.get().trim()
+val mainApk = if (branch == "main") {
+    val config = JsonSlurper().parse(File(rootProject.projectDir, "../package.json")) as Map<*, *>
+    config["pccMainApk"] as Map<*, *>
+} else null
+if (customBody) {
+    if (branch != "main") throw GradleException("custom-main 正文仅允许在 main 分支构建")
+    layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("../out/android/main/custom-main/gradle"))
+}
+
+// main 线上 APK 独立编号；自用正文 APK 仍读同次移动资产的版本。
+val appVersionName = if (customBody) {
+    val infoFile = customAssets.file("pcc/build-info.json")
+    val info = providers.fileContents(infoFile).asText.orNull
+        ?: throw GradleException("缺少 custom-main 移动资产，请先运行 mobile/scripts/build.mjs --body-profile=custom-main")
+    val config = JsonSlurper().parseText(info) as Map<*, *>
+    val body = config["body"] as? Map<*, *>
+    if (body?.get("profile") != bodyProfile || body?.get("channel") != "release") {
+        throw GradleException("移动资产不是 custom-main release 正文配置")
+    }
+    config["version"] as String
+} else if (mainApk != null) {
+    mainApk["version"] as String
+} else {
     (JsonSlurper().parse(File(rootProject.projectDir, "../../package.json")) as Map<*, *>)["version"]
         as String
-val versionParts = appVersionName.split(".").map { it.toIntOrNull() }
-if (versionParts.size != 3 || versionParts.any { it == null || it !in 0..99 }) {
-    throw GradleException("Android 版本必须是三个 0..99 的数字段：$appVersionName")
 }
-val appVersionCode = versionParts[0]!! * 10000 + versionParts[1]!! * 100 + versionParts[2]!!
+// versionCode = MAJOR*10000 + MINOR*100 + PATCH。
+val versionParts = appVersionName.split(".").map { it.toIntOrNull() }
+if (versionParts.size !in 1..3 || versionParts.any { it == null || it !in 0..99 }) {
+    throw GradleException("Android 版本必须包含 1–3 个 0..99 的数字段：$appVersionName")
+}
+val appVersionCode = versionParts[0]!! * 10000 + (versionParts.getOrNull(1) ?: 0) * 100 + (versionParts.getOrNull(2) ?: 0)
 
 // 三分支共用仓库外固定签名；只有 release 任务需要加载，普通 JVM 单测不接触真实密钥。
 val releaseRequested = gradle.startParameter.taskNames.any {
@@ -75,7 +107,11 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
+        manifestPlaceholders["pccAppLabel"] = mainApk?.get("label") as? String ?: "@string/app_name"
+        buildConfigField("boolean", "CUSTOM_BODY", customBody.toString())
     }
+
+    if (customBody) sourceSets.getByName("main").assets.setSrcDirs(listOf(customAssets.asFile))
 
     buildFeatures {
         buildConfig = true
@@ -106,6 +142,12 @@ android {
             isMinifyEnabled = false
             if (releaseRequested) signingConfig = signingConfigs.getByName("release")
         }
+    }
+}
+
+androidComponents {
+    beforeVariants { variant ->
+        if (customBody && variant.buildType != "release") variant.enable = false
     }
 }
 
