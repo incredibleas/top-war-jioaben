@@ -782,8 +782,7 @@ export const PANEL_CSS = `
       font-size:var(--pc-fs-s1);font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap;overflow:hidden;}
     .pc-hlon{grid-column:6;width:15px;height:15px;margin:0;cursor:pointer;accent-color:#4aa3ff;justify-self:center;}
     /* 等级齿轮（第 5 列，不另占一行）：24px 命中区，当前区间只在 title/弹层里；自定义端点时转蓝表示已脱离系统默认区间。
-       无等级入口的行（难民营）不渲染该格，勾选固定在末列不跟着左移。块与块之间留 12px，靠距离分组而不是分隔线。 */
-    .pc-hlrow[data-hkey] + .pc-hlrow[data-hkey]{margin-top:12px;}
+       无等级入口的行（难民营）不渲染该格，勾选固定在末列不跟着左移。行距沿用 6px 上下内边距，不再叠加块间距。 */
     .pc-lvline{grid-column:5;display:flex;align-items:center;justify-content:center;min-width:0;padding:0;}
     .pc-lvbtn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;
       border-radius:6px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.04);color:#93a4b8;
