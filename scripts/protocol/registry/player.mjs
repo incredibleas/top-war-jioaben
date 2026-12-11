@@ -324,6 +324,20 @@ export default [
     ],
   },
   {
+    cmd: 1029,
+    dir: 'C2S',
+    note: '查战锤集结可搜最高等级（req {}，应答 d 为 JSON {level,rallyMixBossMaxLevel,aprilLevel,rsMinLevel}）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_SEARCH_HAMMER_MAXLEVEL',
+        feat: 'auto-hunt',
+        file: 'feats/player/auto-hunt/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1031,
     dir: 'C2S',
     note: '本人机械设施权威列表（{list:[塔对象]}，pid=自己 UID 字符串）',
