@@ -29,7 +29,7 @@ globalThis.setInterval = (fn, ms, ...rest) => {
   return h;
 };
 
-const { gameData } = await import('../../extension/src/core/game-api.js');
+const { gameData, gameConf } = await import('../../extension/src/core/game-api.js');
 const { storage } = await import('../../extension/src/core/storage.js');
 const { MENU, collectFeatureIds } = await import('../../extension/src/core/menu.js');
 const { reactor } = await import('../../extension/src/core/reactor.js');
@@ -40,6 +40,8 @@ const { CODE_NOT_SENT } = await import('../../extension/src/core/util.js');
 const orig = {
   serverTime: gameData.serverTime,
   nextDailyResetTs: gameData.nextDailyResetTs,
+  functionOnValue: gameData.functionOnValue,
+  dataConfig: gameConf.dataConfig,
   dataGet: storage.data.get,
   dataSet: storage.data.set,
   buildChallenge: sandboxArena.buildChallenge,
@@ -83,6 +85,8 @@ beforeEach(() => {
 
   gameData.serverTime = () => now;
   gameData.nextDailyResetTs = nextReset;
+  gameData.functionOnValue = () => null;
+  gameConf.dataConfig = (id) => (id === 930004 ? 5 : '');
   storage.data.get = async (key) => stamps.get(key);
   storage.data.set = async (key, value) => stamps.set(key, value);
   respond = () => ({ ok: true, code: 0, data: '{"time":5,"type":101,"rankArray":[]}' });
@@ -102,7 +106,12 @@ beforeEach(() => {
 });
 afterEach(() => {
   alive = false;
-  Object.assign(gameData, { serverTime: orig.serverTime, nextDailyResetTs: orig.nextDailyResetTs });
+  Object.assign(gameData, {
+    serverTime: orig.serverTime,
+    nextDailyResetTs: orig.nextDailyResetTs,
+    functionOnValue: orig.functionOnValue,
+  });
+  gameConf.dataConfig = orig.dataConfig;
   storage.data.get = orig.dataGet;
   storage.data.set = orig.dataSet;
   sandboxArena.buildChallenge = orig.buildChallenge;
@@ -186,7 +195,7 @@ test('预设不可用：不组装不发包、不增加次数', async () => {
     sent.map((s) => s.cmd),
     [1661],
   );
-  assert.equal(stamps.size, 0);
+  assert.equal(stamps.has('sandboxDrill.resolved'), false);
 });
 
 test('挑战业务拒绝：不计数、不落日戳，下一轮可重试', async () => {
@@ -195,7 +204,7 @@ test('挑战业务拒绝：不计数、不落日戳，下一轮可重试', async
       ? { ok: true, code: 0, data: { time: 5 } }
       : { ok: false, code: 1001, data: 'system_131840' };
   assert.equal(await feat.cycleRun(), 15 * 60 * 1000);
-  assert.equal(stamps.size, 0);
+  assert.equal(stamps.has('sandboxDrill.resolved'), false);
   assert.deepEqual(
     sent.map((s) => s.cmd),
     [1661, 3223],
@@ -213,24 +222,60 @@ test('挑战投递失败（CODE_NOT_SENT）：短重试、不计数', async () =
   respond = (cmd) =>
     cmd === 1661 ? { ok: true, code: 0, data: { time: 5 } } : { ok: false, code: CODE_NOT_SENT };
   assert.equal(await feat.cycleRun(), 20000);
-  assert.equal(stamps.size, 0);
+  assert.equal(stamps.has('sandboxDrill.resolved'), false);
 });
 
-test('完整五次循环：每次接受计一次，第五次后落当日日戳', async () => {
+test('完整五次循环：日戳只由服务器 time=0 落定', async () => {
   respond = (cmd) =>
     cmd === 1661
       ? { ok: true, code: 0, data: { time: remaining } }
       : (remaining--, { ok: true, code: 0, data: '{}' });
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     assert.equal(await feat.cycleRun(), 5000);
   }
-  // 第五次接受后直接落日戳并长睡到日界
+  // 第五次接受后仍未落日戳，须等下一次 1661 确认余额为 0
+  assert.equal(stamps.has('sandboxDrill.resolved'), false);
   assert.ok((await feat.cycleRun()) > 5000);
   assert.equal(sent.filter((s) => s.cmd === 3223).length, 5);
   assert.equal(stamps.get('sandboxDrill.resolved').resetTs, nextReset());
   sent = [];
   assert.ok((await feat.cycleRun()) > 0);
   assert.equal(sent.length, 0);
+});
+
+test('面板显示今日剩余并落盘；刷新回读后首拍即可见', async () => {
+  const spec = reactor.list().find((s) => s.id === 'sandboxDrill');
+  const field = spec.fields.find((f) => f.key === '_sandboxInfo');
+  assert.equal(field.get({}), '待查询');
+  await feat.cycleRun();
+  assert.equal(field.get({}), '4/5');
+  assert.equal(stamps.get('sandboxDrill.remain').remain, 4);
+  feat.resetForTest();
+  assert.equal(field.get({}), '待查询');
+  await feat.loadStampForTest();
+  assert.equal(field.get({}), '4/5');
+});
+
+test('服务器余额未清零时本地保险上限只停发包，不落日戳', async () => {
+  respond = (cmd) =>
+    cmd === 1661 ? { ok: true, code: 0, data: { time: 1 } } : { ok: true, code: 0, data: '{}' };
+  for (let i = 0; i < 5; i++) assert.equal(await feat.cycleRun(), 5000);
+  assert.equal(await feat.cycleRun(), 15 * 60 * 1000);
+  assert.equal(sent.filter((s) => s.cmd === 3223).length, 5);
+  assert.equal(stamps.has('sandboxDrill.resolved'), false);
+});
+
+test('海军霸主未解锁时回退陆军，读不到开关按放行', async () => {
+  const spec = reactor.list().find((s) => s.id === 'sandboxDrill');
+  spec.configure({ presetIndex: 1, enemyType: 201 });
+  gameData.functionOnValue = (key) => (key === 'navy_boss_pve' ? false : null);
+  await feat.cycleRun();
+  assert.equal(sent[1].data.type, 101);
+  sent = [];
+  gameData.functionOnValue = () => true;
+  await feat.cycleRun();
+  assert.equal(sent[1].data.type, 201);
+  spec.configure({ presetIndex: 1, enemyType: 101 });
 });
 
 test('刷新回读日戳后首拍零查询；跨日自动解禁', async () => {

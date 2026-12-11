@@ -11,14 +11,13 @@
  *
  * 完成以服务器剩余次数为准：接受（应答 s=0）计一次；业务拒绝不计数；
  *   请求已发但应答未知时只重查 1661 核对余额，余额未下降绝不重发。
- * 每次激活最多主动发起 5 次；服务器 time=0 或已确认消耗五次才落 UID 日戳。
+ * 日戳只由服务器 time=0 落定；本地发包数只作保险（上限读 DataConfig 930004，缺失回退 5）。
  */
 import { CODE_NOT_SENT, parseData, rejectText } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
-import { gameData } from '../../../core/game-api.js';
+import { gameData, gameConf } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
-import { dailyText } from '../../../core/daily-stats.js';
 import { storage } from '../../../core/storage.js';
 import { bus, EVT } from '../../../core/bus.js';
 import { sandboxArena } from './api.js';
@@ -39,8 +38,14 @@ const IDLE_TICK_MS = 1000 * 60 * 15;
 const TRANSIENT_RETRY_MS = 1000 * 20;
 /** @type {string} UID 隔离运行数据中的每日已解决日戳键 */
 const STAMP_KEY = 'sandboxDrill.resolved';
+/** @type {string} UID 隔离运行数据中的最近剩余次数键（面板回显兜底） */
+const REMAIN_KEY = 'sandboxDrill.remain';
+/** @type {number} 每日挑战上限配置 id（原生 labTimes 分母 getDataConfigData(930004)） */
+const DAILY_CAP_CONFIG_ID = 930004;
 /** @type {number} 本地哨兵：1661 应答缺少 time */
 const MALFORMED_RESPONSE = -2;
+/** @type {Object<number,string>} 军种类别 → 原生解锁开关（GameDefine.FunctionKey 值串同名） */
+const ENEMY_GATE = { 201: 'navy_boss_pve', 301: 'air_force_boss_pve' };
 
 /** @type {object|null} pocketcc.net */
 var net = null;
@@ -52,6 +57,12 @@ var resolvedResetTs = 0;
 var activeResetTs = 0;
 /** @type {number} 今日已由应答或服务器余额确认消耗的次数（拒绝/未发包不计） */
 var attempts = 0;
+/** @type {number} 最近一次服务器确认的今日剩余次数；-1=未知 */
+var remain = -1;
+/** @type {number} remain 所属的下一服务器日界 */
+var remainResetTs = 0;
+/** @type {number} 已提示过被闸门拦截的军种类别（避免每轮刷日志） */
+var gatedEnemyType = 0;
 /** @type {Promise<void>|null} 首拍日戳回读 */
 var stampLoad = null;
 /** @type {{presetIndex:number, enemyType:number}} 面板配置 */
@@ -91,22 +102,75 @@ function syncDay(now) {
     if (activeResetTs) resolvedResetTs = 0;
     activeResetTs = resetTs;
     attempts = 0;
+    if (remainResetTs !== resetTs) {
+      remain = -1;
+      remainResetTs = 0;
+    }
   }
   return resetTs;
 }
 
-/** @returns {Promise<void>} 回读当日日戳 */
+/** @returns {number} 每日挑战上限（DataConfig 930004，与原生 labTimes 分母同口径） */
+function dailyCap() {
+  var n = parseInt(String(gameConf.dataConfig(DAILY_CAP_CONFIG_ID)), 10);
+  return n > 0 ? n : DAILY_CHALLENGE_LIMIT;
+}
+
+/**
+ * 军种开关闸门（原生入口由 FunctionOn 控制）：未解锁回退陆军，读不到开关按放行。
+ * @param {number} type 面板配置的军种类别
+ * @returns {number} 实际发送的军种类别
+ */
+function resolveEnemyType(type) {
+  var key = ENEMY_GATE[type];
+  if (!key) return 101;
+  if (gameData.functionOnValue(key) !== false) {
+    if (gatedEnemyType === type) gatedEnemyType = 0;
+    return type;
+  }
+  if (gatedEnemyType !== type) {
+    gatedEnemyType = type;
+    log.info('sandbox enemy category %d locked (%s off); fallback to 101.', type, key);
+  }
+  return 101;
+}
+
+/**
+ * 记录服务器剩余次数并落盘（面板回显兜底）；值未变不写盘。
+ * @param {number} resetTs 所属日界
+ * @param {number} value 剩余次数
+ */
+function setRemain(resetTs, value) {
+  var n = Math.max(0, Number(value) || 0);
+  var changed = n !== remain || resetTs !== remainResetTs;
+  remain = n;
+  remainResetTs = resetTs;
+  if (!changed) return;
+  storage.data.set(REMAIN_KEY, { resetTs: resetTs, remain: n }).catch(function (err) {
+    log.warn('cmd 1661 remaining persist failed: %s', err && err.message);
+  });
+  bus.emit(EVT.UI_REFRESH);
+}
+
+/** @returns {Promise<void>} 回读当日日戳与剩余次数 */
 function loadStamp() {
-  return storage.data
-    .get(STAMP_KEY)
-    .then(function (v) {
-      var ts = Number(v && v.resetTs) || 0;
+  return Promise.all([storage.data.get(STAMP_KEY), storage.data.get(REMAIN_KEY)])
+    .then(function (vals) {
       var now = gameData.serverTime();
-      if (ts > 0 && now > 0 && now < ts) {
+      if (!(now > 0)) return;
+      var ts = Number(vals[0] && vals[0].resetTs) || 0;
+      if (ts > now) {
         resolvedResetTs = ts;
-        bus.emit(EVT.UI_REFRESH);
         log.debug('restored sandbox-drill day-stamp, resetTs=%d.', ts);
       }
+      var rts = Number(vals[1] && vals[1].resetTs) || 0;
+      var rn = Number(vals[1] && vals[1].remain);
+      if (rts > now && Number.isFinite(rn) && rn >= 0) {
+        remain = Math.floor(rn);
+        remainResetTs = rts;
+        log.debug('restored sandbox-drill remaining=%d, resetTs=%d.', remain, rts);
+      }
+      if (resolvedResetTs > now || remainResetTs > now) bus.emit(EVT.UI_REFRESH);
     })
     .catch(function (err) {
       log.warn('cmd 1661 day-stamp load failed: %s', err && err.message);
@@ -118,6 +182,7 @@ function loadStamp() {
  */
 function saveStamp(resetTs) {
   resolvedResetTs = resetTs;
+  setRemain(resetTs, 0);
   storage.data.set(STAMP_KEY, { resetTs: resetTs, claimed: true }).catch(function (err) {
     log.warn('cmd 1661 day-stamp persist failed: %s', err && err.message);
   });
@@ -126,7 +191,7 @@ function saveStamp(resetTs) {
 
 /**
  * 查询服务器剩余次数。
- * @returns {Promise<{ok:boolean,time:number,code:number,reason?:string}>}
+ * @returns {Promise<{ok:boolean,time:number,code:number,reason?:string,data?:*}>}
  */
 async function fetchInfo() {
   if (!net) return { ok: false, time: -1, code: CODE_NOT_SENT };
@@ -146,6 +211,7 @@ async function fetchInfo() {
       time: -1,
       code: ret ? ret.code : CODE_NOT_SENT,
       reason: ret && ret.reason,
+      data: ret && ret.data,
     };
   }
   var info = parseData(ret.data);
@@ -183,16 +249,6 @@ async function cycleRun() {
     log.info('sandbox waiting: challenge request still in flight, no duplicate send.');
     return POLL_MS;
   }
-  if (attempts >= DAILY_CHALLENGE_LIMIT) {
-    var doneReset = gameData.nextDailyResetTs(now);
-    if (doneReset) saveStamp(doneReset);
-    log.info(
-      'sandbox daily challenge limit reached: attempts=%d/%d.',
-      attempts,
-      DAILY_CHALLENGE_LIMIT,
-    );
-    return sleepToReset(doneReset);
-  }
   var cur = await fetchInfo();
   if (!roundAlive(signal)) return 0;
   if (gameData.nextDailyResetTs() !== roundResetTs) {
@@ -213,12 +269,24 @@ async function cycleRun() {
     );
     return IDLE_TICK_MS;
   }
+  setRemain(roundResetTs, cur.time);
   if (cur.time <= 0) {
     saveStamp(roundResetTs);
     log.info('sandbox daily challenges complete; server remaining=0.');
     return sleepToReset(roundResetTs);
   }
-  var built = sandboxArena.buildChallenge(cfg);
+  var cap = dailyCap();
+  if (attempts >= cap) {
+    log.warn(
+      'sandbox local send guard: attempts=%d/%d but server remaining=%d; recheck later.',
+      attempts,
+      cap,
+      cur.time,
+    );
+    return IDLE_TICK_MS;
+  }
+  var enemyType = resolveEnemyType(cfg.enemyType);
+  var built = sandboxArena.buildChallenge({ presetIndex: cfg.presetIndex, enemyType: enemyType });
   if (!built.ok) {
     log.warn(
       'sandbox silent challenge skipped: reason=%s preset=%d remaining=%d.',
@@ -254,19 +322,15 @@ async function cycleRun() {
     return IDLE_TICK_MS;
   }
   attempts++;
+  setRemain(roundResetTs, cur.time - 1);
   log.info(
-    'sandbox silent challenge accepted: attempts=%d/%d cmd=%d type=%d preset=%d remainingBefore=%d.',
+    'sandbox silent challenge accepted: attempts=%d cmd=%d type=%d preset=%d remainingAfter=%d.',
     attempts,
-    DAILY_CHALLENGE_LIMIT,
     built.cmd,
-    cfg.enemyType,
+    enemyType,
     cfg.presetIndex,
-    cur.time,
+    Math.max(cur.time - 1, 0),
   );
-  if (attempts >= DAILY_CHALLENGE_LIMIT) {
-    saveStamp(roundResetTs);
-    return sleepToReset(roundResetTs);
-  }
   return POLL_MS;
 }
 
@@ -293,7 +357,7 @@ function run(ctx) {
   ctxRef = ctx;
   syncDay(gameData.serverTime());
   stampLoad = loadStamp();
-  log.info('started; daily limit=5, server time is authoritative, silent mode.');
+  log.info('started; daily cap=%d, server time is authoritative, silent mode.', dailyCap());
   cycle.kick();
 }
 
@@ -330,10 +394,11 @@ reactor.register({
     {
       key: '_sandboxInfo',
       type: 'text',
-      label: '今日',
+      label: '今日剩余',
       get: function () {
-        var done = resolvedResetTs > 0 && gameData.serverTime() < resolvedResetTs;
-        return done ? dailyText(5, 5) : dailyText(attempts, DAILY_CHALLENGE_LIMIT);
+        var now = gameData.serverTime();
+        var known = remain >= 0 && remainResetTs > 0 && (!now || now < remainResetTs);
+        return known ? remain + '/' + dailyCap() : '待查询';
       },
     },
     {
@@ -354,7 +419,7 @@ reactor.register({
         { value: 201, label: '海军霸主' },
         { value: 301, label: '空军霸主' },
       ],
-      hint: '静默挑战提交的霸主军类别；不可用时服务器拒绝、不消耗次数',
+      hint: '静默挑战提交的霸主军类别；未解锁（FunctionOn）时自动回退陆军',
     },
   ],
   toModuleCfg: buildModuleCfg,
@@ -369,6 +434,9 @@ export function resetForTest() {
   resolvedResetTs = 0;
   activeResetTs = 0;
   attempts = 0;
+  remain = -1;
+  remainResetTs = 0;
+  gatedEnemyType = 0;
   stampLoad = null;
   cfg = { presetIndex: 1, enemyType: 101 };
 }

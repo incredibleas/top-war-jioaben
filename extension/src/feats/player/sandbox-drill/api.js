@@ -11,7 +11,7 @@
  * 新旧协议选择：与游戏一致读 FunctionOn(pve_arena_function_new_server)，
  *   开启 → 3223（新版）；关闭 → 1660（旧版）。符号读不到时按当前服务器实测默认新版。
  */
-import { game } from '../../../core/game.js';
+import { gameData } from '../../../core/game-api.js';
 import { createLog } from '../../../core/log.js';
 import { Battle } from '../../../core/battle.js';
 import { CMD_SANDBOX_FIGHT, CMD_SANDBOX_FIGHT_NEW } from './constants.js';
@@ -20,22 +20,14 @@ const log = createLog('SANDBOXDOM');
 
 /**
  * 选择挑战协议号（口径同 RealNBattleModel.start_ARENA_PVE_BATTLE）。
+ * FunctionKey.pve_arena_function_new_server 的成员名与值串同名，可用 functionOnValue 三态查询；
+ * 读不到开关时按当前服务器实测默认新版。
  * @returns {number} 3223 新版 / 1660 旧版
  */
 function pickChallengeCmd() {
-  try {
-    var gd = game.get('GameDefine');
-    var FK = gd && (gd.FunctionKey || (gd.default && gd.default.FunctionKey));
-    var key = FK && FK.pve_arena_function_new_server;
-    var dc = game.get('DataCenter');
-    var u = dc && dc.DATA && dc.DATA.UserData;
-    if (u && typeof u.FunctionOn === 'function' && typeof key === 'string' && key) {
-      return u.FunctionOn(key) ? CMD_SANDBOX_FIGHT_NEW : CMD_SANDBOX_FIGHT;
-    }
-  } catch (e) {
-    log.debug('pickChallengeCmd probe failed: %s', e && e.message);
-  }
-  return CMD_SANDBOX_FIGHT_NEW;
+  return gameData.functionOnValue('pve_arena_function_new_server') === false
+    ? CMD_SANDBOX_FIGHT
+    : CMD_SANDBOX_FIGHT_NEW;
 }
 
 export const sandboxArena = {
@@ -64,7 +56,7 @@ export const sandboxArena = {
       type: enemyType,
       challenge: 0,
       formation: 0,
-      formationV2: data.formationV2 | 0 || 0,
+      formationV2: data.formationV2 | 0,
     };
     var extra = data.extraArmy;
     if (extra && extra.armyId && (extra.armyNum | 0) > 0) body.extraArmy = extra;
