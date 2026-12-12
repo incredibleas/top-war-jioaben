@@ -154,13 +154,30 @@ test('配置的霸主类别与预设号进入挑战正文', async () => {
   spec.configure({ presetIndex: 1, enemyType: 101 });
 });
 
-test('time=0：落日戳且不发挑战', async () => {
+test('time=0 且 attempts=0：短重查 3 次后落日戳', async () => {
+  respond = () => ({ ok: true, code: 0, data: { time: 0 } });
+  assert.equal(await feat.cycleRun(), 30000);
+  assert.equal(await feat.cycleRun(), 30000);
+  assert.ok((await feat.cycleRun()) > 0);
+  assert.equal(stamps.get('sandboxDrill.resolved').resetTs, nextReset());
+  assert.deepEqual(
+    sent.map((s) => s.cmd),
+    [1661, 1661, 1661],
+  );
+});
+
+test('time=0 且 attempts>0：真正完成，落日戳', async () => {
+  respond = (cmd) =>
+    cmd === 1661
+      ? { ok: true, code: 0, data: { time: 1 } }
+      : { ok: true, code: 0, data: '{}' };
+  await feat.cycleRun();
   respond = () => ({ ok: true, code: 0, data: { time: 0 } });
   assert.ok((await feat.cycleRun()) > 0);
   assert.equal(stamps.get('sandboxDrill.resolved').resetTs, nextReset());
   assert.deepEqual(
     sent.map((s) => s.cmd),
-    [1661],
+    [1661, 3223, 1661],
   );
 });
 
@@ -278,14 +295,21 @@ test('海军霸主未解锁时回退陆军，读不到开关按放行', async ()
   spec.configure({ presetIndex: 1, enemyType: 101 });
 });
 
-test('刷新回读日戳后首拍零查询；跨日自动解禁', async () => {
+test('刷新后 loadStamp 不恢复日戳，首拍重新查 1661；跨日自动解禁', async () => {
+  respond = (cmd) =>
+    cmd === 1661
+      ? { ok: true, code: 0, data: { time: 1 } }
+      : { ok: true, code: 0, data: '{}' };
+  await feat.cycleRun();
   respond = () => ({ ok: true, code: 0, data: { time: 0 } });
   await feat.cycleRun();
   sent = [];
   feat.resetForTest();
   await feat.loadStampForTest();
+  respond = () => ({ ok: true, code: 0, data: { time: 5 } });
   await feat.cycleRun();
-  assert.equal(sent.length, 0);
+  assert.equal(sent[0].cmd, 1661);
+  assert.equal(sent[1].cmd, 3223);
   now = nextReset() + 120;
   respond = () => ({ ok: true, code: 0, data: { time: 5 } });
   sent = [];

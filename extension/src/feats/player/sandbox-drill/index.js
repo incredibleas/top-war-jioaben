@@ -36,6 +36,10 @@ const POLL_MS = 5000;
 const IDLE_TICK_MS = 1000 * 60 * 15;
 /** @type {number} 瞬态未发出的短重试（毫秒） */
 const TRANSIENT_RETRY_MS = 1000 * 20;
+/** @type {number} 跨日后首次查询 1661 返回 time=0 的短重查间隔（毫秒）：服务器日戳可能尚未刷新 */
+const RESET_STALE_MS = 1000 * 30;
+/** @type {number} time=0 且 attempts=0 时的最大短重查次数（达上限后落日戳） */
+const MAX_STALE_RETRIES = 3;
 /** @type {string} UID 隔离运行数据中的每日已解决日戳键 */
 const STAMP_KEY = 'sandboxDrill.resolved';
 /** @type {string} UID 隔离运行数据中的最近剩余次数键（面板回显兜底） */
@@ -63,6 +67,8 @@ var remain = -1;
 var remainResetTs = 0;
 /** @type {number} 已提示过被闸门拦截的军种类别（避免每轮刷日志） */
 var gatedEnemyType = 0;
+/** @type {number} 跨日后 time=0 短重查已重试次数（达上限后落日戳） */
+var staleRetries = 0;
 /** @type {Promise<void>|null} 首拍日戳回读 */
 var stampLoad = null;
 /** @type {{presetIndex:number, enemyType:number}} 面板配置 */
@@ -102,6 +108,7 @@ function syncDay(now) {
     if (activeResetTs) resolvedResetTs = 0;
     activeResetTs = resetTs;
     attempts = 0;
+    staleRetries = 0;
     if (remainResetTs !== resetTs) {
       remain = -1;
       remainResetTs = 0;
@@ -152,17 +159,12 @@ function setRemain(resetTs, value) {
   bus.emit(EVT.UI_REFRESH);
 }
 
-/** @returns {Promise<void>} 回读当日日戳与剩余次数 */
+/** @returns {Promise<void>} 回读当日剩余次数（不恢复日戳：刷新后重新查 1661 拿真实余额） */
 function loadStamp() {
   return Promise.all([storage.data.get(STAMP_KEY), storage.data.get(REMAIN_KEY)])
     .then(function (vals) {
       var now = gameData.serverTime();
       if (!(now > 0)) return;
-      var ts = Number(vals[0] && vals[0].resetTs) || 0;
-      if (ts > now) {
-        resolvedResetTs = ts;
-        log.debug('restored sandbox-drill day-stamp, resetTs=%d.', ts);
-      }
       var rts = Number(vals[1] && vals[1].resetTs) || 0;
       var rn = Number(vals[1] && vals[1].remain);
       if (rts > now && Number.isFinite(rn) && rn >= 0) {
@@ -170,7 +172,7 @@ function loadStamp() {
         remainResetTs = rts;
         log.debug('restored sandbox-drill remaining=%d, resetTs=%d.', remain, rts);
       }
-      if (resolvedResetTs > now || remainResetTs > now) bus.emit(EVT.UI_REFRESH);
+      if (remain >= 0) bus.emit(EVT.UI_REFRESH);
     })
     .catch(function (err) {
       log.warn('cmd 1661 day-stamp load failed: %s', err && err.message);
@@ -271,6 +273,16 @@ async function cycleRun() {
   }
   setRemain(roundResetTs, cur.time);
   if (cur.time <= 0) {
+    if (attempts === 0) {
+      staleRetries++;
+      if (staleRetries >= MAX_STALE_RETRIES) {
+        saveStamp(roundResetTs);
+        log.info('sandbox daily challenges complete after %d stale retries; server remaining=0.', staleRetries);
+        return sleepToReset(roundResetTs);
+      }
+      log.warn('sandbox 1661 returned time=0 (attempts=0, stale retry %d/%d); re-query in %d sec.', staleRetries, MAX_STALE_RETRIES, Math.round(RESET_STALE_MS / 1000));
+      return RESET_STALE_MS;
+    }
     saveStamp(roundResetTs);
     log.info('sandbox daily challenges complete; server remaining=0.');
     return sleepToReset(roundResetTs);
@@ -437,6 +449,7 @@ export function resetForTest() {
   remain = -1;
   remainResetTs = 0;
   gatedEnemyType = 0;
+  staleRetries = 0;
   stampLoad = null;
   cfg = { presetIndex: 1, enemyType: 101 };
 }
