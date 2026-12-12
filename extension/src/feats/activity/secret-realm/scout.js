@@ -186,7 +186,13 @@ export class ScoutEngine {
     // 派生闸（二轮收口，无面板开关）：选抓宠（petLevel>0）且自动驾驶开启才侦察——
     //   遇野宠先免费预检确认星级喂品质闸；不抓宠/drive 关时情报无消费者且省勘察车。
     const dv = env.cfg().drive || {};
-    if (g.edge('cfg-off', !(dv.enabled && Number(dv.petLevel) > 0), 'drive off or petLevel=0'))
+    if (
+      g.edge(
+        'cfg-off',
+        !dv.enabled || dv.goal === 'low' || !(Number(dv.petLevel) > 0) || env.pilotGoalComplete?.() === true,
+        'drive off, pet scouting disabled, or match goal complete',
+      )
+    )
       return tuning.scoutScanMs;
     if (
       g.edge(

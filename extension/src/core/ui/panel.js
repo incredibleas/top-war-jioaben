@@ -204,7 +204,11 @@ function renderFeatureCard(node) {
   const expandable = !!node.showFields && !!f;
   const label = node.label || (f && f.label) || fid;
   const chk = `<input type="checkbox" class="pc-en" data-id="${fid}" aria-label="启用 ${escAttr(label)}" ${c.enabled ? 'checked' : ''}>`;
-  const head = cardHead(label, chk, expandable, panelOpenBtn(f, fid));
+  const status = f?.fields?.find((fd) => fd.cardStatus);
+  const statusHTML = status
+    ? `<span class="pc-fval" data-fid="${fid}" data-fkey="${status.key}">${escAttr(status.get(c))}</span>`
+    : '';
+  const head = cardHead(label, chk, expandable, statusHTML + panelOpenBtn(f, fid));
   if (!expandable) return `<div class="pc-sec" data-fid="${fid}">${head}</div>`;
   const fields = buildFieldsHTML(fid, f);
   return (

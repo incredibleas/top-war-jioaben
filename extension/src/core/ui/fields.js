@@ -77,9 +77,16 @@ export function buildFieldsHTML(fid, f) {
     return getTypeModule('number').render(c[fd.key], fd, c, fid); // 无 type 顶层字段兜底（number module，T4）
   };
   let lastSection;
+  let gridColumns;
   let bodyOpen = false; // 当前是否有一个可折叠子分组的 body 处于打开（待闭合）状态
   const out = [];
   for (const fd of f.fields) {
+    if (fd.cardStatus) continue;
+    const section = fd.section || null;
+    // 同一分组内连续的等列数字字段共用网格，折叠体和输入事件仍走原来的路径。
+    const nextGrid = fd.gridColumns;
+    const gridChanged = section !== lastSection || nextGrid !== gridColumns;
+    if (gridChanged && gridColumns) out.push('</div>');
     if (fd.section && fd.section !== lastSection) {
       if (bodyOpen) {
         out.push('</div>');
@@ -97,7 +104,11 @@ export function buildFieldsHTML(fid, f) {
         out.push(`<div class="pc-fsec" data-sec="${escAttr(fd.section)}">${fd.section}</div>`);
       }
     }
-    lastSection = fd.section || null;
+    if (gridChanged && nextGrid) {
+      out.push(`<div class="pc-number-grid" style="--pc-number-cols:${nextGrid}">`);
+    }
+    lastSection = section;
+    gridColumns = nextGrid;
     const html = fieldHTML(fd);
     // 条件字段（fd.showIf(cfg)）：不改 fieldHTML 各分支，只在行根补一个 data-dep 标记（值=字段 key，
     //   data-depfid=功能 id），显隐交 refreshFieldVisibility 就地切 hidden —— 不重建 DOM，已绑好的控件事件全部存活
@@ -110,6 +121,7 @@ export function buildFieldsHTML(fid, f) {
         : html,
     );
   }
+  if (gridColumns) out.push('</div>');
   if (bodyOpen) out.push('</div>');
   return out.join('');
 }

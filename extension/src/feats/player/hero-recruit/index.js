@@ -1,9 +1,9 @@
 /**
- * 英雄招募每日免费领取（普通招募 / 高级招募 / 技能研究，reactor 说明书形态，直发不碰 UI）
+ * 英雄招募每日免费领取和自动用券（reactor 说明书形态，直发不碰 UI）
  *
  * 玩法：每个游戏日内，普通招募按「当日剩余免费次数」、高级招募按「免费冷却到点」、技能研究按
- *   「当日已用次数 < 每日上限」判定有免费即发一次免费单抽，循环排空到当日无可领；不花钻石/招募券，
- *   不碰付费档（useDiamond 恒 false、isFree 恒 true、num 恒 1）。
+ *   「当日已用次数 < 每日上限」判断是否可免费单抽，循环领取，不花钻石或招募券。
+ *   免费与用券独立配置；用券默认关闭，仅以单抽消耗对应招募券，始终 useDiamond:false。
  *
  * 协议（报文实证 dashcam rec/11819197501063/dashcam-rec-20261204T181949-英雄招募.ndjson）：
  *   861 HERO_GET_DATA，V1 send（dir=req:send），请求体恒 {} → 应答（JSON）携全部免费态字段；
@@ -36,8 +36,8 @@
  *   不行军不参战，offInCombat:false（领免费是商店侧动作，战斗语义无需下线）。
  *
  * 已知边界：技能研究每日上限取 DATACONFIG["20009"]；若该配置缺读（cap=0）则技能池判「不可判定」不自动领
- *   （宁可不领，绝不误发），其余两池不受影响。v1 只覆盖普通/高级/技能研究三池，PK 池/优先池（extractId 9/200/…）不领。
- *   当日累计「已领 N」为内存态、跨 reload 清零，仅作面板反馈；真正是否还有免费以每轮 861 服务端权威为准。
+ *   （宁可不领，绝不误发），其余两池不受影响。免费仅覆盖普通/高级/技能研究，PK 池/优先池不领。
+ *   免费余量以 861 为准；自动用券成功数按账号、游戏日和池保存，与免费、手动招募分开。
  */
 import { CODE_NOT_SENT, rejectText, safeParse, todayStr } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
@@ -45,6 +45,7 @@ import { gameData, gameConf } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
 import { bus, EVT } from '../../../core/bus.js';
+import { storage } from '../../../core/storage.js';
 import {
   CMD_HERO_GET_DATA,
   CMD_HERO_RECRUIT,
@@ -108,7 +109,7 @@ var lastInfo = null;
  * @returns {boolean}
  */
 function aliveFn() {
-  return ctxRef ? ctxRef.alive() : false;
+  return !!ctxRef && ctxRef.alive() && (freeEnabled() || !!mcfg.tickets);
 }
 
 /** 面板只读行就地重算（不带 rebuild；面板关着时早退，零开销，口径同 mine-cave pokePanel） */
@@ -147,24 +148,37 @@ function clampInt(v, lo, hi) {
  */
 function normalize(raw) {
   var c = raw || {};
-  return {
-    normal: c.normal !== false,
-    advanced: c.advanced !== false,
-    skill: c.skill !== false,
+  const free = c.claimFree !== false;
+  const cfg = {
+    normal: free && c.normal !== false,
+    advanced: free && c.advanced !== false,
+    skill: free && c.skill !== false,
   };
+  // 旧 allowTickets 只是预设，不代表用户已授权实际消耗招募券。
+  if (c.autoUseTickets === true) {
+    const targets = Object.fromEntries(ticketPools.map(([key]) => [key, ticketCount(c[key])]));
+    const week =
+      c.advancedWeekEnabled === true
+        ? advancedWeek.map(([key, , count]) => ticketCount(c[key] ?? count))
+        : null;
+    if (week) targets.advancedTickets = 0;
+    if (Object.values(targets).some(Boolean) || week?.some(Boolean)) cfg.tickets = { targets, week };
+  }
+  return cfg;
 }
 
 /**
- * 组装一次免费单抽请求体——逐键对齐录制（键序 extractId,num,useDiamond,isFree,useHaveNum；isFree 恒 true）。
+ * 组装一次招募单抽；免费与用券只切换 isFree，禁止钻石代付。
  * @param {number} extractId 池号
+ * @param {boolean} [isFree=true] 是否免费
  * @returns {{extractId:number,num:number,useDiamond:boolean,isFree:boolean,useHaveNum:boolean}}
  */
-function recruitBody(extractId) {
+function recruitBody(extractId, isFree = true) {
   return {
     extractId: extractId,
     num: 1,
     useDiamond: false,
-    isFree: true,
+    isFree: isFree,
     useHaveNum: false,
   };
 }
@@ -415,9 +429,19 @@ async function claimOnce(extractId) {
 }
 
 // ── 主流程 ────────────────────────────────────────────────────────────
-/** cycle 单轮：现读 861 → 排空本轮所有判可领的池（每池一次）→ 按新态/冷却排下拍。 */
+function freeEnabled() {
+  return mcfg.normal || mcfg.advanced || mcfg.skill;
+}
+
 async function cycleRun() {
-  if (!aliveFn()) return 0;
+  const freeDelay = freeEnabled() ? await freeRound() : WAIT_CAP_MS;
+  if (!aliveFn() || cycle.pending) return 0;
+  const ticketDelay = mcfg.tickets ? await ticketRound() : WAIT_CAP_MS;
+  return cycle.pending ? 0 : Math.min(freeDelay, ticketDelay);
+}
+
+/** 免费单轮：现读 861 → 领本轮可领的池（每池一次）→ 按新态/冷却排下拍。 */
+async function freeRound() {
   var now = gameData.serverTime();
   var day = todayStr(now);
   if (day !== claimed.day) {
@@ -427,7 +451,7 @@ async function cycleRun() {
   }
   var cap = readSkillCap();
   var d = await fetchFreeInfo();
-  if (!aliveFn()) return 0;
+  if (!aliveFn() || !freeEnabled()) return WAIT_CAP_MS;
   if (d && d.__busy) {
     log.debug('861 in flight, retry in %ds.', BUSY_RETRY_MS / 1000);
     return BUSY_RETRY_MS;
@@ -445,6 +469,7 @@ async function cycleRun() {
   var claimedAny = false;
   for (var i = 0; i < pools.length; i++) {
     var p = pools[i];
+    if (!mcfg[POOL_BEHAVIOR[p.extractId].key]) continue;
     var r = await claimOnce(p.extractId);
     if (!aliveFn()) return 0;
     if (r.claimed) {
@@ -473,7 +498,7 @@ async function cycleRun() {
   //   由下方 CLAIM_GAP 续拍再读纠偏。
   if (claimedAny) {
     var fresh = await fetchFreeInfo();
-    if (!aliveFn()) return 0;
+    if (!aliveFn() || !freeEnabled()) return WAIT_CAP_MS;
     if (fresh && !fresh.__busy) lastInfo = fresh;
     pokePanel();
     return CLAIM_GAP_MS;
@@ -508,9 +533,11 @@ function install(ctx) {
  * @param {object} cfg 模块配置
  */
 function configure(cfg) {
-  mcfg = normalize(cfg);
+  mcfg = cfg;
+  if (!freeEnabled()) lastInfo = null;
   log.debug('configured: normal=%s advanced=%s skill=%s', mcfg.normal, mcfg.advanced, mcfg.skill);
-  if (ctxRef && ctxRef.alive()) cycle.kick();
+  if (aliveFn()) cycle.kick();
+  else lastInfo = null;
 }
 
 /**
@@ -531,11 +558,106 @@ function pause() {
   lastInfo = null;
 }
 
-/**
- * 向 reactor 注册本功能说明书：地图限定 base/world；领免费属商店动作不参战故不设战斗门控；
- * 面板形态 = 玩家「基础设置」组内子项（menu.js inlineStatus）：行内开关 + 一个只读 text
- * （今日已领 x/应领 y，纯读最近一次 861 快照现算，零额外发包）。
- */
+// 862 用券实录：陆、海、空各算目标，但共用一份三军招募券库存。
+const ticketPools = [
+  ['normalTickets', '普通招募', EXTRACT_NORMAL, 2100001],
+  ['advancedTickets', '高级招募', EXTRACT_ADVANCED, 2100002],
+  ['skillTickets', '技能研究', EXTRACT_SKILL, 2560001],
+  ['landTickets', '陆军招募', 5, 2100005],
+  ['navyTickets', '海军招募', 6, 2100005],
+  ['airTickets', '空军招募', 7, 2100005],
+];
+const advancedWeek = [
+  ['advancedMon', '周一', 15],
+  ['advancedTue', '周二', 15],
+  ['advancedWed', '周三', 30],
+  ['advancedThu', '周四', 2],
+  ['advancedFri', '周五', 2],
+  ['advancedSat', '周六', 2],
+  ['advancedSun', '周日', 2],
+];
+const weekSection = '高级招募 · 按星期设置';
+
+function ticketCount(value) {
+  return clampInt(value, 0, Number.MAX_SAFE_INTEGER);
+}
+
+function ticketTarget(key, now) {
+  const cfg = mcfg.tickets;
+  if (!cfg) return 0;
+  if (key === 'advancedTickets' && cfg.week) {
+    const weekday = 7 - Math.ceil((gameData.nextWeeklyResetTs(now) - now) / 86400);
+    return cfg.week[weekday];
+  }
+  return cfg.targets[key];
+}
+
+async function ticketRound() {
+  const uid = gameData.myUidStr();
+  const now = gameData.serverTime();
+  const day = gameData.serverDayStartMs(now * 1000);
+  const locks = globalThis.navigator?.locks;
+  if (!uid || !day || !locks) return IDLE_TICK_MS;
+  const accountKey = 'pocketcc.heroRecruit.tickets.' + uid;
+
+  return locks.request(accountKey, { ifAvailable: true }, async (lock) => {
+    if (!lock) return BUSY_RETRY_MS;
+    const usedItems = new Set();
+    let delay = IDLE_TICK_MS;
+    for (const [key, label, extractId, itemId] of ticketPools) {
+      if (!aliveFn() || cycle.pending || !mcfg.tickets) break;
+      if (!ticketTarget(key, now) || usedItems.has(itemId)) continue;
+      const recordKey = accountKey + '.' + extractId;
+      const saved = await storage.getRaw(recordKey);
+      if (saved?.day > day || (saved?.day === day && saved.pending)) continue;
+      const done = saved?.day === day ? saved.done : 0;
+      if (!Number.isSafeInteger(done) || done < 0) continue;
+
+      const canSend = () => {
+        const time = gameData.serverTime();
+        return (
+          aliveFn() &&
+          !cycle.pending &&
+          gameData.myUidStr() === uid &&
+          gameData.serverDayStartMs(time * 1000) === day &&
+          done < ticketTarget(key, time) &&
+          gameData.itemAmount(itemId) >= 1 &&
+          !net.isSending(CMD_HERO_RECRUIT)
+        );
+      };
+      if (!canSend()) continue;
+
+      // 发包前先持久化未决标记；断线、刷新或应答不明时，当天不重发该池，避免重复扣券。
+      const pending = { day, done, pending: true };
+      await storage.setRaw(recordKey, pending);
+      const written = await storage.getRaw(recordKey);
+      if (written?.day !== day || written.done !== done || written.pending !== true) break;
+      if (!canSend()) {
+        await storage.setRaw(recordKey, { day, done, pending: false });
+        continue;
+      }
+
+      usedItems.add(itemId);
+      let ret;
+      try {
+        ret = await net.send(CMD_HERO_RECRUIT, recruitBody(extractId, false));
+      } catch (e) {
+        log.warn('hero-recruit %s 用券应答未收到，当日停止该池。', label);
+        continue;
+      }
+      const data = typeof ret?.data === 'string' ? safeParse(ret.data) : ret?.data;
+      if (!ret?.ok || ret.code !== 0 || !Array.isArray(data?.rewards) || !data.rewards.length) {
+        log.warn('hero-recruit %s 用券未确认成功，当日停止该池。code=%s', label, ret?.code);
+        continue;
+      }
+      await storage.setRaw(recordKey, { day, done: done + 1, pending: false });
+      log.info('hero-recruit %s 自动用券成功，今日累计 %d。', label, done + 1);
+      delay = CLAIM_GAP_MS;
+    }
+    return delay;
+  });
+}
+
 reactor.register({
   id: 'heroRecruit',
   label: '英雄招募',
@@ -544,17 +666,65 @@ reactor.register({
   places: ['base', 'world'],
   kinds: ['homeland'],
   offInCombat: false,
-  // 三池开关保留在配置形态里（旧存档兼容/将来可恢复面板），组内子项不展示 fields，恒按全开领取
-  defaults: { enabled: false, normal: true, advanced: true, skill: true },
+  defaults: {
+    enabled: false,
+    claimFree: true,
+    normal: true,
+    advanced: true,
+    skill: true,
+    autoUseTickets: false,
+    advancedWeekEnabled: false,
+    ...Object.fromEntries(ticketPools.map(([key]) => [key, 0])),
+    ...Object.fromEntries(advancedWeek.map(([key, , count]) => [key, count])),
+  },
   fields: [
     {
       key: 'quota',
-      label: '今日已领',
       type: 'text',
-      get: function () {
-        return claimQuota(lastInfo, readSkillCap(), nextDayStartSec(), mcfg);
+      cardStatus: true,
+      get: function (cfg) {
+        const quota =
+          cfg.enabled && cfg.claimFree !== false
+            ? claimQuota(lastInfo, readSkillCap(), nextDayStartSec(), mcfg)
+            : '—';
+        return quota === '—' ? '今日免费已领 —' : '今日免费' + quota;
       },
     },
+    { key: 'claimFree', type: 'checkbox', label: '领取免费招募' },
+    { key: 'autoUseTickets', type: 'checkbox', label: '允许自动使用招募券', section: '自动用券' },
+    {
+      type: 'note',
+      section: '自动用券',
+      text: '填写各档每日自动用券目标，0 表示不抽。免费和手动招募不计入，不消耗钻石。',
+    },
+    ...ticketPools.map(([key, label]) => ({
+      key,
+      label,
+      type: 'number',
+      section: '自动用券',
+      gridColumns: 3,
+      min: 0,
+      step: 1,
+      suffix: '次',
+    })),
+    {
+      key: 'advancedWeekEnabled',
+      type: 'checkbox',
+      label: '启用周计划',
+      section: weekSection,
+      secCollapsible: true,
+      secCollapsed: true,
+    },
+    { type: 'note', section: weekSection, text: '启用后，当天目标替代上方高级招募次数；已用券次数不重置。' },
+    ...advancedWeek.map(([key, label]) => ({
+      key,
+      label,
+      type: 'number',
+      section: weekSection,
+      gridColumns: 4,
+      min: 0,
+      step: 1,
+    })),
   ],
   toModuleCfg: normalize,
   install: install,

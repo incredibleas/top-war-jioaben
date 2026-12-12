@@ -229,6 +229,7 @@ export class ShopEngine {
     const fb = base && base.fightBeginTime;
     const key = fb == null ? '' : String(fb);
     if (!key || key === this.#matchKey) return;
+    this.#items = {};
     const first = !this.#matchKey;
     this.#matchKey = key;
     this.#refreshTries = {};
@@ -374,9 +375,10 @@ export class ShopEngine {
     if (env.secret.isSecretSending(CMD_SHOP_INFO)) return false;
     this.#busy = true;
     const xy = cur.key;
+    const matchKey = this.#matchKey;
     env.secret.sendSecret(CMD_SHOP_INFO, { x: cur.x, y: cur.y }).then((r) => {
       this.#busy = false;
-      if (!env.alive()) return;
+      if (!this.#sameMatch(matchKey)) return;
       if (isOk(r)) {
         const items = this.#parseItems(r);
         // 四家店货品独立：降级账按店记，到店重开（余额/额度/携带余量都可能已变）
@@ -440,6 +442,7 @@ export class ShopEngine {
         if (t > piece) piece = t;
       }
     }
+    if (piece > 0) this.#floorGot = true;
     env.markShopLedger(cur.key, {
       time: Math.floor(Date.now() / 1000),
       sausage: sausage,
@@ -716,6 +719,16 @@ export class ShopEngine {
     return why;
   }
 
+  #sameMatch(key) {
+    const env = this.#env;
+    const begin = env.secret.getRoomBaseInfo()?.fightBeginTime;
+    return this.#active && env.alive() && env.realmActive() && String(begin ?? '') === key;
+  }
+
+  floorBought(begin) {
+    return this.#active && this.#matchKey === String(begin) && this.#floorGot;
+  }
+
   /**
    * 面板只读状态口（低保是系统默认行为、无开关，队长/队员同权）：本场低保买到没有。
    * @returns {string}
@@ -975,9 +988,10 @@ export class ShopEngine {
     const env = this.#env;
     if (env.secret.isSecretSending(CMD_SHOP_BUY)) return false;
     this.#busy = true;
+    const matchKey = this.#matchKey;
     env.secret.sendSecret(CMD_SHOP_BUY, { specId: spec, num: qty }).then((r) => {
       this.#busy = false;
-      if (!env.alive()) return;
+      if (!this.#sameMatch(matchKey)) return;
       if (isOk(r)) {
         this.#items = this.#parseItems(r);
         this.#lastBuyEndAt = Date.now();
@@ -1030,9 +1044,10 @@ export class ShopEngine {
     // 节流时间戳在**发起时**就推进（不能只在成功路径推进，否则旧值不挪会把调度压到下限）
     this.#lastRefreshAt = Date.now();
     this.#busy = true;
+    const matchKey = this.#matchKey;
     env.secret.sendSecret(CMD_SHOP_REFRESH, { x: cur.x, y: cur.y }).then((r) => {
       this.#busy = false;
-      if (!env.alive()) return;
+      if (!this.#sameMatch(matchKey)) return;
       if (isOk(r)) {
         this.#items = this.#parseItems(r);
         this.#markLedger(cur);

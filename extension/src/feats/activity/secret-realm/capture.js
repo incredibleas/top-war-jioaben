@@ -245,7 +245,7 @@ export class CaptureEngine {
     if (st.boss) return false;
     const dv = this.#env.cfg().drive || {};
     if (dv.enabled !== true) return false; // 手动档：抓宠等级不生效，无条件自动拍
-    return !(Number(dv.petLevel) > 0);
+    return dv.goal === 'low' || !(Number(dv.petLevel) > 0);
   }
 
   /**

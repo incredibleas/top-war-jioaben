@@ -70,7 +70,8 @@ import {
   pickBeast,
   pickShop,
   pickHopTile,
-  exitStageWant as exitStageWantPure,
+  goalComplete,
+  wildPetMinQuality,
   shopStageWant as shopStageWantPure,
   beastStageWant as beastStageWantPure,
 } from './pilot-select.js';
@@ -110,7 +111,6 @@ import {
   TABLE_TIMER,
   TABLE_REALM,
   TABLE_BOSS,
-  TABLE_RSS_STATION,
   ITEM_SAUSAGE,
   ITEM_BANDAGE,
   ITEM_MEDKIT,
@@ -498,6 +498,8 @@ export class PilotEngine {
   #workUntil = 0;
   /** @type {number} 拿空兜底强制离点截止时刻 */
   #workDeadline = 0;
+  /** @type {number} 本次资源井驻留可采用的最早证据时刻 */
+  #workEvidenceSince = 0;
   /** @type {number} 进入 WORK 驻留时的点型（`#enterWork` 记录，供 `#workTick` 稳定判 BOSS/商店相位，不依赖实时 pointType） */
   #workPt = 0;
   /** @type {number} HOLD 驻留点型（④ 闸每拍锁存/清零）：硬刚档 BOSS 域不进 WORK，败后回攻补记靠它认出「败前在 BOSS 相关点」 */
@@ -1093,8 +1095,8 @@ export class PilotEngine {
     if (!k) return;
     this.#change.set(k, {
       kind: 'res',
-      bagFree: freeCount(e.bagInfo),
-      buffFree: freeCount(e.buffInfo),
+      bagFree: Array.isArray(e.bagInfo) ? freeCount(e.bagInfo) : null,
+      buffFree: Array.isArray(e.buffInfo) ? freeCount(e.buffInfo) : null,
       dropFree: 0,
       beastFree: 0,
       at: Date.now(),
@@ -1330,7 +1332,7 @@ export class PilotEngine {
     const idle = viewIdleNow({
       workMode: this.#workMode,
       bossFeeding: this.#bossFeeding(),
-      teamType: Number(tuning.driveTeamType) || 0,
+      teamType: this.#teamType(),
       idleSince: this.#idleSince,
     });
     const forced = this.#viewKick;
@@ -1515,32 +1517,31 @@ export class PilotEngine {
     return boxGot;
   }
 
-  /**
-   * 百兽期补给/状态闸（只用于「日常链走宽松档还是严格档」）。
-   *   前置：任一店账本 `piece>0`（本组已买到过百兽箱）；否则不构成百兽期。
-   *   `team_type==0` 直接为真；否则「所有 BOSS 都已 28/30 终局」为真，再否则过一长串备货闸：
-   *   41002/41003 达到面板目标（面板未配 = 无要求）、香肠 ≥ `driveSausageTarget`、已装增益里
-   *   至少 3 个 5 色（rss_station.buff_color）、背包高品质未拿满、且不在开台读秒后 0~180s 窗内。
-   * @param {number} now 毫秒
-   * @returns {boolean}
-   */
+  /** 百兽期只调整日常次序，不夺已开启的 BOSS 窗。 */
   #beastStageWant(now) {
     const env = this.#env;
-    // 外部料预解析（引擎侧只读取数），判据公式一律交给 pilot-select 纯函数（§4.3）。
     const boxGot = this.isBoxBought();
+    if (!boxGot) return false;
     const list = env.secret.getBossBaseInfo();
-    // 空清单 = 无 BOSS 未终局（vacuous true），与竞品「所有 state∈{28,30}」同口径（不再像旧实现那样早返 true 跳过备货闸）。
-    let allCleared = true;
-    if (Array.isArray(list)) {
-      for (let i = 0; i < list.length; i++) {
-        const s = list[i];
-        const st = s ? Number(s.state) || 0 : 0;
-        if (st !== ST_BOSS_DEAD_END && st !== ST_BOSS_FIGHTING_END) {
-          allCleared = false;
-          break;
-        }
-      }
-    }
+    const allCleared =
+      Array.isArray(list) &&
+      list.length > 0 &&
+      list.every((s) => {
+        const st = Number(s?.state);
+        return st === ST_BOSS_DEAD_END || st === ST_BOSS_FIGHTING_END;
+      });
+    const bossWindow =
+      this.#beastLockNow(now) ||
+      this.#shopLockNow(now) ||
+      (Array.isArray(list) &&
+        list.some((s) => {
+          const st = Number(s?.state);
+          if (st === ST_BOSS_FEED) return true;
+          const end = toNum(s?.stateEndTime);
+          if (st === ST_BOSS_FIGHTING) return !(end > 1e11 && now > end);
+          return st === ST_PLANE_MARCH && end > 1e11 && end - now <= this.#planeLeadMs() &&
+            now - end <= tuning.driveBossGraceMs;
+        }));
     const items = env.cfg().pickItems || {};
     const probes = [ITEM_BANDAGE, ITEM_MEDKIT];
     let cureOk = true;
@@ -1556,51 +1557,7 @@ export class PilotEngine {
     }
     const sausageOk =
       env.secret.getItemNumById(ITEM_SAUSAGE) >= (Number(tuning.driveSausageTarget) || 10);
-    const c5 = this.#buffColor5Count();
-    const full = typeof env.petPackFull === 'function' ? env.petPackFull() : false;
-    return beastStageWantPure({
-      teamType: Number(tuning.driveTeamType) || 0,
-      pieceShop: boxGot,
-      allBossCleared: allCleared,
-      cureOk: cureOk,
-      bandageOk: bandageOk,
-      sausageOk: sausageOk,
-      // #buffColor5Count 回 -1 = 表行读不到/不参与（旧实现据此不拦），映成纯函数域的「已满足」：
-      color5Count: c5 < 0 ? 3 : c5,
-      beastsNotFull: !full,
-      bossIn90sWindow: this.#beastLockNow(now),
-    });
-  }
-
-  /**
-   * 已装增益里的 5 色个数（逐项查 `roomBaseInfo.buffMap` 对应 `enigma_secret_realm_rss_station.buff_color==5`）。
-   *   表行读不到（或行里没有 buff_color 字段）时回 -1 = **不参与判定**（宁可不拦，也不把整条链锁死）。
-   * @returns {number}
-   */
-  #buffColor5Count() {
-    const env = this.#env;
-    const base = env.secret.getRoomBaseInfo();
-    const bm = base && base.buffMap;
-    if (!bm || typeof bm !== 'object') return 0;
-    const keys = Object.keys(bm);
-    let n = 0;
-    let unreadable = 0;
-    for (let i = 0; i < keys.length; i++) {
-      const specId = toNum(bm[keys[i]]);
-      if (!(specId > 0)) continue;
-      let row;
-      try {
-        row = env.l10n.tableRow(TABLE_RSS_STATION, specId);
-      } catch (e) {
-        row = null;
-      }
-      if (!row || row.buff_color == null) {
-        unreadable++;
-        continue;
-      }
-      if (Number(row.buff_color) === 5) n++;
-    }
-    return unreadable && !n ? -1 : n;
+    return beastStageWantPure({ pieceShop: boxGot, allBossCleared: allCleared, cureOk, bandageOk, sausageOk, bossWindow });
   }
 
   /**
@@ -1629,38 +1586,32 @@ export class PilotEngine {
     return false;
   }
 
-  /**
-   * 「该收场」三级判据：
-   *   `i` = 任一店账本 `piece>0`（本组已在某店买到过百兽箱）；
-   *   `a` = 有 BOSS 进入 state30（已被打死，本场 BOSS 收益已落袋）；
-   *   `r` = 背包高品质（quality≥4）宠物数 ≥ 携带容量；
-   *   `team_type` 取 0=i / 1=i&&a / 2=i&&a&&r，**任一档为假再用「本场战斗窗口已过」兜底**（`ServerMSTime >= fightEndTime`）。
-   * @returns {boolean} true=该收场了（只去店拿货，不再采井/打野）
-   */
-  #exitStageWant() {
+  /** 本场配置目标已达成；只读证据，不包含到点兜底，也不触发退出。 */
+  isGoalComplete() {
     const env = this.#env;
-    let boxGot = false;
-    this.#shopLedger.forEach(function (v) {
-      if (v && v.piece > 0) boxGot = true;
-    });
-    const list = env.secret.getBossBaseInfo();
-    const boss30 =
-      Array.isArray(list) &&
-      !!list.find(function (s) {
-        return s && Number(s.state) === ST_BOSS_DEAD_END;
-      });
-    const beastsFull = typeof env.petPackFull === 'function' ? env.petPackFull() : false;
-    // fightEndTime 读不到（非合法毫秒绝对时刻）时喂 Infinity，使纯函数的「serverMSTime>=end」兵底永不误触（对齐旧 #fightOver 的 `end>1e11` 闸）。
     const base = env.secret.getRoomBaseInfo();
-    const end = toNum(base && base.fightEndTime);
-    return exitStageWantPure({
-      teamType: Number(tuning.driveTeamType) || 0,
-      pieceShop: boxGot,
-      boss30: !!boss30,
-      beastsFull: !!beastsFull,
-      serverMSTime: Date.now(),
-      fightEndTime: end > 1e11 ? end : Infinity,
-    });
+    const begin = toNum(base && base.fightBeginTime);
+    if (!(begin > 1e11 && begin === this.#matchFightBegin) || !this.isBoxBought()) return false;
+    const { goal } = env.cfg().drive || {};
+    if (goal === 'low') return true;
+    const list = env.secret.getBossBaseInfo();
+    const boss30 = Array.isArray(list) && list.some((s) => Number(s?.state) === ST_BOSS_DEAD_END);
+    const beastsFull = goal !== 'rank' && boss30 && env.petPackFull?.() === true;
+    return goalComplete({ goal, pieceShop: true, boss30, beastsFull });
+  }
+
+  #teamType() {
+    const { goal } = this.#env.cfg().drive || {};
+    return goal === 'low' ? 0 : goal === 'rank' ? 1 : 2;
+  }
+
+  #fightWindowEnded(now) {
+    const end = toNum(this.#env.secret.getRoomBaseInfo()?.fightEndTime);
+    return end > 1e11 && now >= end;
+  }
+
+  #exitStageWant(now) {
+    return this.isGoalComplete() || this.#fightWindowEnded(now);
   }
 
   /**
@@ -1704,7 +1655,7 @@ export class PilotEngine {
     // 判据公式交给 pilot-select（§4.2）：高光窗子条件取纯函数内定的 120s（≡ driveShopNearEndGapMs/1000 默认值）。
     //   ⚠ 语义对齐竞品：team_type==0（纯采集不挪平台）只看节拍、不受禁店窗拦（旧实现对所有 tier 都先挡 lock）。
     return shopStageWantPure({
-      teamType: Number(tuning.driveTeamType) || 0,
+      teamType: this.#teamType(),
       sinceShopSec: gap,
       shopIntervalSec: Math.round((Number(tuning.driveShopIntervalMs) || 0) / 1000),
       bossOpeningSoon: this.#shopLockNow(now),
@@ -1921,6 +1872,7 @@ export class PilotEngine {
    * @returns {{boss:{x:number,y:number,bossId:number,state:number,endTime:number},mode:'open'|'lead',leftMs:number}|null}
    */
   #bossWindow(now, cur) {
+    if (!this.#teamType()) return null;
     const env = this.#env;
     const list = env.secret.getBossBaseInfo();
     if (!Array.isArray(list) || !list.length) return null;
@@ -2106,8 +2058,8 @@ export class PilotEngine {
     if (elapsedSec * 1000 < tuning.driveShopWarmupMs) return '';
     if (curPt === PAB_SHOP) return ''; // 已在店里，交给 shop.js
     // 到店节拍的第一道闸：任一 BOSS 开台前 0~120s → 这段路车要空出来挪平台，一律不去店
-    if (this.#shopLockNow(now)) return '';
-    if (this.#exitStageWant()) return 'exit';
+    if (this.#teamType() && this.#shopLockNow(now)) return '';
+    if (this.#exitStageWant(now)) return 'exit';
     // 到店即进冷却：缺口补不满（无货/额度空/缺刷新币）时，否则会「离店→缺口仍在→又开回同一家店」永动。
     //   ⚠ 位置在 exit 之后：收场档只拿货、不吃永动风险（也不受商店冷却约束）。
     if (now < this.#shopCoolUntil) return '';
@@ -2743,14 +2695,13 @@ export class PilotEngine {
     const pt = Number((base && base.pointType) || 0);
     const now = Date.now();
     this.#workPt = pt; // 驻留相位锁存点型，#workTick 据此判 BOSS/商店相位（不依赖实时 pointType）
+    this.#workEvidenceSince = marchStart || now;
     // 点型策略纯决策（三-4，work-mode.js）：状态补丁逐位应用，副作用（账本/冷却/kickShop）随后执行
     const patch = workEnter(pt, {
       now: now,
       key: key,
       d: env.cfg().drive || {},
       t: tuning,
-      change: this.#change.get(key) || null,
-      tile: this.#tiles.get(key) || null,
       sausageHave: env.secret.getItemNumById(ITEM_SAUSAGE) || 0,
       shopLedgerEntry: this.#shopLedger.get(key) || null,
     });
@@ -2798,12 +2749,14 @@ export class PilotEngine {
   #workTick(now) {
     const env = this.#env;
     const pt = this.#workPt;
+    const resource = pt === PAB_RESOURCE ? this.#resourceWorkEvidence(this.#toXY, now) : null;
     const f = {
       now: now,
       key: this.#toXY,
       d: env.cfg().drive || {},
       t: tuning,
-      isEmpty: this.#workMode === 'empty' ? this.#isTileEmpty(this.#toXY) : false,
+      isEmpty: resource ? resource.isEmpty : this.#workMode === 'empty' && this.#isTileEmpty(this.#toXY),
+      unclaimed: resource ? resource.unclaimed : null,
       captureBusy: false,
       bossLeaveWhy: null,
       bossWin: null,
@@ -2835,7 +2788,7 @@ export class PilotEngine {
           (s.obj === 'bossFight' ||
             (s.obj === 'plane' && s.params && s.params.source === 'bossWindow')),
       );
-      if ((Number(tuning.driveTeamType) || 0) > 0 && hasBossStage && !this.#captureBusy()) {
+      if ((this.#teamType()) > 0 && hasBossStage && !this.#captureBusy()) {
         const ep = String(this.#toXY || '').split(',');
         f.bossWin = this.#bossWindow(now, { x: Number(ep[0]), y: Number(ep[1]) });
       }
@@ -3102,29 +3055,33 @@ export class PilotEngine {
     return this.#threatReEvade < max && now - this.#threatEvadeAt >= reMs;
   }
 
-  /**
-   * 点位是否已「拿空」：
-   *   ① 过渡路：21522/21532 按点记账，res → bagFree==0 且 buffFree==0；drop → dropFree==0 且 beastFree==0；
-   *   ② 当前态路：快照 173 的 `rTime` 落在未来（井已被抽空、正在刷新）或 163 的 `iNum<=0`。
-   * @param {string} key 点位键
-   * @returns {boolean}
-   */
+  /** 井驻留只用本次行军/驻留内还新鲜的同点证据；缺一个 21522 列表不能推成零。 */
+  #resourceWorkEvidence(key, now) {
+    const fresh = (e) => e && e.at >= this.#workEvidenceSince && now - e.at <= viewFreshWinMs(tuning);
+    const c = this.#change.get(key);
+    const change = c?.kind === 'res' && fresh(c) ? c : null;
+    const unclaimed =
+      change && change.bagFree != null && change.buffFree != null
+        ? change.bagFree + change.buffFree
+        : null;
+    const tile = this.#tiles.get(key);
+    // 新鲜 rTime 可独立证明井的物料已空；若有仍可领增益、或更新的正数物料证据，则不据此判空。
+    const refreshing =
+      tile?.pt === PAB_RESOURCE &&
+      fresh(tile) &&
+      tile.rTime > now &&
+      !(change?.buffFree > 0 || (change?.bagFree > 0 && change.at >= tile.at));
+    return { unclaimed, isEmpty: this.#exhausted.has(key) || unclaimed === 0 || refreshing };
+  }
+
+  /** 掉落箱判空沿用拾取引擎、21532 变更或快照 iNum。 */
   #isTileEmpty(key) {
     if (!key) return false;
-    // 第三路（本队口径）：拾取引擎已判此点对我无可采/无需采（单人开车剩下的都是不要的）。
-    //   前两条（CHANGE 空位数 / 10018 rTime·iNum 现状态）只看服务器全局态，抓不到「有货但我不要」。
     if (this.#exhausted.has(key)) return true;
     const c = this.#change.get(key);
-    if (c) {
-      if (c.kind === 'res' && c.bagFree <= 0 && c.buffFree <= 0) return true;
-      if (c.kind === 'drop' && c.dropFree <= 0 && c.beastFree <= 0) return true;
-    }
+    if (c?.kind === 'drop' && c.dropFree <= 0 && c.beastFree <= 0) return true;
     const t = this.#tiles.get(key);
-    if (t) {
-      if (t.pt === PAB_RESOURCE) return t.rTime > Date.now() && !(c && c.buffFree > 0);
-      if (t.pt === PAB_DROP) return t.iNum != null && t.iNum <= 0;
-    }
-    return false;
+    return t?.pt === PAB_DROP && t.iNum != null && t.iNum <= 0;
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -3162,15 +3119,15 @@ export class PilotEngine {
     return {
       snap: { cur: cur, curKey: curKey, curPt: curPt, boss: win ? win.boss : null },
       shopWhy: this.#lastShopWhy,
-      teamType: Number(tuning.driveTeamType) || 0,
+      teamType: this.#teamType(),
       bossMode: win ? win.mode : null,
       onBossPlane: curPt === PAB_BOSS_PLANE,
       bossSameArea: sameArea,
       bossFeeding: this.#bossFeeding(),
-      marchPolicy: Number(tuning.driveMarchPolicy) || 0,
-      beastPolicy: Number(tuning.driveBeastPolicy) || 0,
-      // 面板抓宠等级（drivePetLevel）：0=不抓宠，等价「完全不打野」——plans 打野三 stage 的 when 见 !c.beastOff 短路（不改 tuning 值）。
-      beastOff: !(Number(b.petLevel) > 0),
+      marchPolicy: b.marchPolicy === 'share' ? 1 : 0,
+      beastPolicy: b.petPolicy === 'priority' ? 1 : 0,
+      beastOff: b.goal === 'low' || !wildPetMinQuality(b) || env.petPackFull?.() === true,
+      dailyStopped: this.#exitStageWant(now),
       relax: !!this.#beastStageWant(now),
       beastLock: !!this.#beastLockNow(now),
       // ⚠ 纯读不起表：现状 #shouldExplore 的「未起表先起表(now)」副作用只发生在链全空走到梯尾
@@ -3247,15 +3204,13 @@ export class PilotEngine {
       case 'beast': {
         // 禁走窗（开台读秒后 0~180s 不拍野）：窗内这一档直接跳过（§5.3 L24780 提前放弃）
         if (ctx.beastLock) return null;
-        // 品质门槛：优先面板 cfg().drive.petLevel（夹 [1,4]），回落 tuning.driveBeastMinQuality。
-        const bq = (this.#env.cfg().drive || {}).petLevel;
-        const minQ =
-          Number.isFinite(bq) && bq >= 1 && bq <= 4 ? bq : Number(tuning.driveBeastMinQuality) || 4;
+        const dCfg = this.#env.cfg().drive || {};
+        const minQ = wildPetMinQuality(dCfg);
+        if (!minQ) return null;
         const now = Date.now();
         // 单跳车程封顶（用户拍板：秘境任何长途行军都易被设伏，打野也不例外）：与资源档同一把尺子
         //   （cfg.drive.hopMaxSec 回落 tuning.driveHopMaxSec，× driveMapUPS）；scout.js 主动扫图半径同闸。
         //   圈外四星不追：巡航把车带近后，缓存情报（本场终态）自然选中，不改最长车程限制。
-        const dCfg = this.#env.cfg().drive || {};
         const hopSec = Number.isFinite(dCfg.hopMaxSec)
           ? dCfg.hopMaxSec
           : Number(tuning.driveHopMaxSec) || 10;
@@ -3276,7 +3231,7 @@ export class PilotEngine {
               return Number.isFinite(r) ? Number(r) : null;
             },
             marches: this.#viewMarchList,
-            marchPolicy: Number(tuning.driveMarchPolicy) || 0,
+            marchPolicy: dCfg.marchPolicy === 'share' ? 1 : 0,
           });
           this.#pickDbg = {
             src: 'view901',
@@ -3330,7 +3285,7 @@ export class PilotEngine {
             roundTier: (id) => this.#roundTier(id),
             marches: this.#viewMarchList,
             marchedList: this.#marchedListArr(),
-            marchPolicy: Number(tuning.driveMarchPolicy) || 0,
+            marchPolicy: dCfg.marchPolicy === 'share' ? 1 : 0,
             firstUnrewardedBoss: bossA,
             nearestNoSausageShop: this.#nearestNoSausageShop(snap.cur),
             // 对我已采完账（问题19）：pickup 回灌「没我得采」的井不再选（与 consumed 防重派不同，此闸防白跑）
@@ -3753,7 +3708,7 @@ export class PilotEngine {
     //   手动撤到/旧配置残留），当拍派 evade 撤往非 172 安全点——不攻打（beast 档已短路）、不拍
     //   （capture 拒拍普通野宠窗）、切断踏点触发的游戏原生自动 PVE。硬刚 stand 不豁免本分支。
     //   在途（#toKind 非空）不改道（158），到站 moored 后下一拍即离；无落点记边沿、下拍重试。
-    const petOff = !(Number(b.petLevel) > 0);
+    const petOff = b.goal === 'low' || !wildPetMinQuality(b);
     if (petOff && moored && curPt === PAB_MONSTER && env.secret.isTeamLeader() && !this.#toKind) {
       const out = this.#pickFleeTarget(curKey, cur) || this.#explorePoint(cur);
       if (out) {
@@ -4278,8 +4233,8 @@ export class PilotEngine {
       cur: cur,
       curKey: curKey,
       requireFreeSlot: true,
-      // 面板「不抓宠」（petLevel=0）时 172 不能当落脚位（踏上去即自动 PVE，问题4/5/8/10/12）
-      noMonster: !(Number((this.#env.cfg().drive || {}).petLevel) > 0),
+      // 野宠点只走有品质闸的选宠链，不能当避让落脚位。
+      noMonster: true,
       isBlack: function (k) {
         return self.#dayBlack.has(k);
       },
@@ -4305,8 +4260,8 @@ export class PilotEngine {
       curKey: curKey,
       goal: goal,
       hopMaxD: hopMaxD,
-      // 面板「不抓宠」（petLevel=0）时 172 不能当跳板（踏上去即自动 PVE，问题4/5/8/10/12）
-      noMonster: !(Number((this.#env.cfg().drive || {}).petLevel) > 0),
+      // 巡航跳板不触发未确认的野宠战斗。
+      noMonster: true,
       isBlack: function (k) {
         return self.#dayBlack.has(k);
       },
@@ -4820,7 +4775,7 @@ export class PilotEngine {
         idle: viewIdleNow({
           workMode: this.#workMode,
           bossFeeding: this.#bossFeeding(),
-          teamType: Number(tuning.driveTeamType) || 0,
+          teamType: this.#teamType(),
           idleSince: this.#idleSince,
         }),
         kickPending: this.#viewKick,

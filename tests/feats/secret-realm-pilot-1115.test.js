@@ -381,7 +381,7 @@ test('C1 低保系统默认闸契约：#tick 前置闸先于补货动作；停�
   assert.ok(src.includes('this.#floorGot = false'), '「买到」位按场复位在位');
 });
 
-test('C1 配置契约：面板二轮收口——展示行/离场/侦察开关删除，抓宠合并 drivePetLevel select + v3 migrate', () => {
+test('C1 配置契约：本场目标与宠物策略取代旧字段，保留最长单跳和默认保护', async () => {
   const src = readFileSync(path.join(featDir, 'index.js'), 'utf8');
   // 低保是系统默认行为：面板/defaults/归一链不得再有任何开关痕迹
   assert.ok(!src.includes('driveBeastBoxFirst'), '面板/defaults/归一链不得再有低保开关');
@@ -424,24 +424,40 @@ test('C1 配置契约：面板二轮收口——展示行/离场/侦察开关删
     src.includes("wildEngage: e.wildEngage === 'stand' ? 'stand' : 'evade'"),
     'sanitizeDrive 野外档归一',
   );
-  // 抓宠单键 select：不抓/至少1~4星五档，defaults 4，v2 migrate 保留旧抓宠意图
-  assert.ok(src.includes("key: 'drivePetLevel'"), '抓宠等级 select 在位');
-  assert.ok(src.includes("label: '不抓'"), 'select 含不抓档');
-  assert.ok(src.includes("label: '至少4星'"), 'select 含至少4星档');
-  assert.ok(src.includes('drivePetLevel: 4'), 'defaults 抓宠等级缺省 4');
-  assert.ok(src.includes('version: 4'), '配置版本 v4');
-  assert.ok(
-    src.includes('migrate: function (c, from)'),
-    'v4 migrate 在位（旧档保留抓宠/迎敌意愿）',
-  );
-  // 拿满自动离场废弃：leave.js 删除；侦察改派生闸（drive.enabled && petLevel>0，无面板开关）
-  assert.ok(!existsSync(path.join(featDir, 'leave.js')), 'leave.js 已删除（拿满自动离场废弃）');
-  const scout = readFileSync(path.join(featDir, 'scout.js'), 'utf8');
-  assert.ok(scout.includes('const dv = env.cfg().drive || {};'), 'scout 读运行时 drive 配置');
-  assert.ok(
-    scout.includes('!(dv.enabled && Number(dv.petLevel) > 0)'),
-    'scout 派生闸：自动驾驶开启且抓宠等级>0 才侦察',
-  );
+  await import('../../extension/src/feats/activity/secret-realm/index.js');
+  const { reactor } = await import('../../extension/src/core/reactor.js');
+  const { fields, defaults, version, migrate, toModuleCfg } = reactor.list().find((spec) => spec.id === 'secretRealm');
+  const field = (key) => fields.find((f) => f.key === key);
+  for (const [key, values] of [
+    ['drivePetPolicy', ['auto', 'priority', 'off']],
+    ['driveGoal', ['low', 'rank', 'full']],
+    ['driveMarchPolicy', ['avoid', 'share']],
+  ]) {
+    assert.deepEqual(field(key).options.map((o) => o.value), values);
+    assert.equal(field(key).showIf({ driveEnabled: false }), false);
+    assert.equal(field(key).showIf({ driveEnabled: true }), true);
+  }
+  assert.equal(field('drivePetLevel'), undefined);
+  assert.equal(field('drivePlan'), undefined);
+  assert.equal(field('driveHopSec').label, '最长单跳车程(秒)');
+  assert.equal(version, 5);
+  const current = toModuleCfg(defaults).drive;
+  assert.equal(current.hopMaxSec, 10);
+  assert.equal(current.goal, 'full');
+  assert.equal(current.petPolicy, 'auto');
+  assert.equal(current.marchPolicy, 'avoid');
+  assert.equal(current.resourceDwellMs, 8000);
+  assert.equal(toModuleCfg({ ...defaults, driveHopSec: 7, driveResourceDwell: 5 }).drive.hopMaxSec, 7);
+  assert.equal(toModuleCfg({ ...defaults, driveResourceDwell: 5 }).drive.resourceDwellMs, 5000);
+  for (const old of [0, 1, 2, 3, 4]) {
+    const saved = migrate({ ...defaults, drivePetLevel: old, driveWildEngage: 'stand' }, 4);
+    assert.equal(toModuleCfg(saved).drive.petPolicy, old === 0 ? 'off' : 'auto');
+    assert.equal(saved.driveWildEngage, 'stand');
+    assert.equal(Object.hasOwn(saved, 'drivePetLevel'), false);
+  }
+  const legacy = migrate({ ...defaults, driveBeast: false, driveWarnStand: true }, 1);
+  assert.equal(legacy.drivePetPolicy, 'off');
+  assert.equal(legacy.driveWildEngage, 'stand');
   // 系统常量：治疗掉血阈值 10% / 连输 2 场即逃
   assert.equal(C.tuning.healLossPct, 10, 'healLossPct 系统常量 10%');
   assert.equal(C.tuning.drivePvpFleeLossStreak, 2, '系统默认连输 2 场逃');

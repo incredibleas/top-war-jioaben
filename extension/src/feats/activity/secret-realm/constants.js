@@ -142,7 +142,6 @@ export const CMD_REVIVE = 8552;
  * ENIGMA_SECRET_ROOM_LEAVE：退出 BOSS 战区（req `{uid:UID+""}`，`ok===1` 后游戏 `pabFightQuit()`）。
  *：`baseActivityInfo.type===1 && isPABServer()` 时额外 `leaveObserve()+purge()+emit(UPDATE_PAB_SELF_ATTACK,0)`；
  *   未选完 options 时 tips enigma_realm203。**整场退出、不是「换个点」** → 不作为「立即转移」手段。
- * @deprecated 二轮收口废弃拿满自动离场（leave.js 已删）：停止读取，键保留供旧录制对拍/注册表兼容。
  * @type {number}
  */
 export const CMD_LEAVE_AREA = 8589;
@@ -153,7 +152,6 @@ export const CMD_LEAVE_AREA = 8589;
  *   不是背包写入（配合 21521 段 `roomBagInfo.backItemIds/backBeasts` = 撤离带出选择结果）。
  * ⚠ **8581 的线路形态只有源码级依据**（游戏侧那条自动离场路径不由本 feat 走），逐键形态未经报文核对，
  *   且宠物清单键 `beastInfo` 未实机确认存在。
- * @deprecated 二轮收口废弃拿满自动离场（leave.js 已删）：停止读取，键保留供旧录制对拍/注册表兼容。
  * @type {number}
  */
 export const CMD_BAG_GET_SET = 8581;

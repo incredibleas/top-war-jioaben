@@ -284,3 +284,112 @@ test('E6 换场闩失效：latch.fb 与本场 fightBeginTime 不同 → 不恢�
     rig.eng.stop();
   }
 });
+
+const { LeaveEngine } = await import('../../extension/src/feats/activity/secret-realm/leave.js');
+const OK = { code: 0, data: { ok: 1 } };
+
+function leaveRig(t, uid) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: FB + 1000 });
+  const base = { fightBeginTime: FB, fightEndTime: FB + 5000, leaderUid: '1', teamId: '20' };
+  const cfg = { leave: { enabled: false }, drive: { enabled: false, goal: 'low' } };
+  const sent = [];
+  const responses = [];
+  const pets = [];
+  const secret = {
+    getRoomBaseInfo: () => base,
+    teamContext: () => ({ ok: false, selfUid: uid }),
+    uidText: (v) => String(v ?? ''),
+    getNMarchState: () => ({ ARRIVED: 2 }),
+    teamIsMooring: () => true,
+    petPackCapacity: () => 3,
+    getRoomBagPets: () => pets,
+    fightQuitAction: () => () => sent.push('quit'),
+    isSecretSending: () => false,
+    sendSecret: async (cmd, data) => {
+      sent.push([cmd, data]);
+      return responses.length ? responses.shift() : OK;
+    },
+  };
+  const env = {
+    alive: () => true,
+    realmActive: () => true,
+    cfg: () => cfg,
+    floorBought: () => true,
+    secret,
+    log: { debug() {}, warn() {}, info() {} },
+    l10n: { tableRow: (_table, id) => ({ quality: id }) },
+  };
+  return { env, base, cfg, sent, responses, pets, secret };
+}
+
+test('自动退场：默认关；队长停店才提交；稳定取高品质并补位，重开不重复', async (t) => {
+  const rig = leaveRig(t, '1');
+  const eng = new LeaveEngine(rig.env);
+  t.after(() => eng.stop());
+  eng.start();
+  await flush();
+  assert.deepEqual(rig.sent, []);
+  rig.cfg.leave.enabled = true;
+  eng.kick();
+  await flush();
+  assert.deepEqual(rig.sent, []);
+  const high = { toString: () => '9007199254740993' };
+  rig.pets.push({ id: '9', cfgId: 1 }, { id: '8', cfgId: 2 }, { id: high, cfgId: 4 }, { id: '7', cfgId: 4 });
+  Object.assign(rig.base, { pointType: C.PAB_SHOP, marchState: 2 });
+  eng.kick();
+  await flush();
+  assert.deepEqual(rig.sent, [
+    [C.CMD_BAG_GET_SET, { itemIds: [], uuIds: [high, '7', '8'] }],
+    [C.CMD_LEAVE_AREA, { uid: '1' }],
+    'quit',
+  ]);
+  assert.equal(rig.sent[0][1].uuIds[0], high);
+  eng.stop();
+  const restarted = new LeaveEngine(rig.env);
+  t.after(() => restarted.stop());
+  restarted.start();
+  await flush();
+  assert.equal(rig.sent.length, 3);
+});
+
+test('自动退场：队员不必停店，未知清单不提交，两段应答都必须业务成功', async (t) => {
+  const rig = leaveRig(t, '2');
+  rig.cfg.leave.enabled = true;
+  rig.secret.getRoomBagPets = () => null;
+  const eng = new LeaveEngine(rig.env);
+  t.after(() => eng.stop());
+  eng.start();
+  await flush();
+  assert.deepEqual(rig.sent, []);
+  rig.secret.getRoomBagPets = () => [];
+  rig.responses.push({ code: 0, data: {} });
+  eng.kick();
+  await flush();
+  assert.deepEqual(rig.sent, [[C.CMD_BAG_GET_SET, { itemIds: [], uuIds: [] }]]);
+  rig.responses.push(OK, { code: 0, data: { ok: 0 } });
+  t.mock.timers.setTime(FB + 11000);
+  eng.kick();
+  await flush();
+  assert.deepEqual(rig.sent.slice(1), [
+    [C.CMD_BAG_GET_SET, { itemIds: [], uuIds: [] }],
+    [C.CMD_LEAVE_AREA, { uid: '2' }],
+  ]);
+});
+
+test('自动退场：到时队长不必停店；选包在途暂停后不继续发退场', async (t) => {
+  const rig = leaveRig(t, '3');
+  rig.base.leaderUid = '3';
+  rig.base.fightEndTime = FB + 1000;
+  rig.cfg.leave.enabled = true;
+  rig.env.floorBought = () => false;
+  let resolveBag;
+  rig.responses.push(new Promise((resolve) => { resolveBag = resolve; }));
+  const eng = new LeaveEngine(rig.env);
+  t.after(() => eng.stop());
+  eng.start();
+  assert.equal(rig.sent[0][0], C.CMD_BAG_GET_SET);
+  eng.stop();
+  resolveBag(OK);
+  await flush();
+  assert.equal(rig.sent.length, 1);
+});
