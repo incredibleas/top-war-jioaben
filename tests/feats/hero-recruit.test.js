@@ -67,6 +67,296 @@ test('normalize：三池默认开，仅显式 false 才关；enabled 等非范�
   assert.deepEqual(normalize({ enabled: true }), { normal: true, advanced: true, skill: true });
 });
 
+test('关闭免费领取不排队；重新打开恢复原有池偏好，周计划独立覆盖高级用券目标', () => {
+  const raw = { normal: false, autoUseTickets: true, advancedWeekEnabled: true, advancedTickets: 10 };
+  const off = normalize({ ...raw, claimFree: false });
+  assert.deepEqual(planPools(off, REC, NOW, 5), []);
+  assert.deepEqual(off.tickets.week, [15, 15, 30, 2, 2, 2, 2]);
+  assert.equal(off.tickets.targets.advancedTickets, 0);
+  assert.equal(normalize({ ...raw, autoUseTickets: false, allowTickets: true }).tickets, undefined);
+  const on = normalize({ ...raw, claimFree: true });
+  assert.deepEqual(
+    planPools(on, REC, NOW, 5).map((pool) => pool.extractId),
+    [2, 4],
+  );
+});
+
+test('关闭免费领取时忽略在途的免费额度，重开后重新查询且只发免费单抽', async (t) => {
+  const { reactor } = await import('../../extension/src/core/reactor.js');
+  const { gameData } = await import('../../extension/src/core/game-api.js');
+  t.mock.method(gameData, 'serverTime', () => NOW);
+  const spec = reactor.list().find((item) => item.id === 'heroRecruit');
+  const sent = [];
+  let alive = true;
+  let reply;
+  const ctx = {
+    alive: () => alive,
+    net: {
+      install: () => true,
+      isSending: () => false,
+      send(cmd, body) {
+        sent.push([cmd, body]);
+        if (cmd === 861)
+          return new Promise((resolve) => {
+            reply = resolve;
+          });
+        alive = false;
+        return Promise.resolve({ ok: true, data: { rewards: [] } });
+      },
+    },
+  };
+  const raw = { advanced: false, skill: false, advancedTickets: 30 };
+  spec.install(ctx);
+  spec.configure(spec.toModuleCfg({ ...raw, claimFree: false }));
+  spec.run(ctx);
+  assert.deepEqual(sent, []);
+
+  spec.configure(spec.toModuleCfg(raw));
+  assert.deepEqual(sent, [[861, {}]]);
+  spec.configure(spec.toModuleCfg({ ...raw, claimFree: false }));
+  reply({ ok: true, data: REC });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [[861, {}]]);
+
+  spec.configure(spec.toModuleCfg(raw));
+  assert.deepEqual(sent, [
+    [861, {}],
+    [861, {}],
+  ]);
+  reply({ ok: true, data: REC });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [
+    [861, {}],
+    [861, {}],
+    [862, recruitBody(1)],
+  ]);
+  spec.pause();
+});
+
+test('自动用券：六档券余额、改目标补差、重启/换号/日切、应答不明不重发', async (t) => {
+  const { reactor } = await import('../../extension/src/core/reactor.js');
+  const { gameData } = await import('../../extension/src/core/game-api.js');
+  const { storage } = await import('../../extension/src/core/storage.js');
+  const spec = reactor.list().find((item) => item.id === 'heroRecruit');
+  const time = Date.parse('2026-12-11T23:59:00+08:00') / 1000;
+  let now = time;
+  let uid = '1111111111111111';
+  let alive = true;
+  let lockAvailable = true;
+  let reply;
+  const success = { ok: true, code: 0, data: '{"rewards":[{}]}' };
+  const sent = [];
+  const saved = new Map();
+  const counts = new Map([
+    [2100001, 1],
+    [2100002, 50],
+    [2560001, 1],
+    [2100005, 1],
+  ]);
+  t.mock.method(gameData, 'serverTime', () => now);
+  t.mock.method(gameData, 'myUidStr', () => uid);
+  t.mock.method(gameData, 'itemAmount', (id) => counts.get(id) || 0);
+  t.mock.method(storage, 'getRaw', async (key) => saved.get(key));
+  t.mock.method(storage, 'setRaw', async (key, value) => saved.set(key, value));
+  const navigatorProp = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { locks: { request: async (_name, _options, cb) => cb(lockAvailable ? {} : null) } },
+  });
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (...args) => realSetTimeout(...args).unref());
+  t.after(() => {
+    alive = false;
+    spec.pause();
+    if (navigatorProp) Object.defineProperty(globalThis, 'navigator', navigatorProp);
+    else delete globalThis.navigator;
+  });
+
+  const ctx = {
+    alive: () => alive,
+    net: {
+      install: () => true,
+      isSending: () => false,
+      async send(cmd, body) {
+        sent.push([cmd, body]);
+        const item = { 1: 2100001, 2: 2100002, 4: 2560001, 5: 2100005, 6: 2100005, 7: 2100005 }[
+          body.extractId
+        ];
+        counts.set(item, counts.get(item) - 1);
+        return reply ? reply() : success;
+      },
+    },
+  };
+  const raw = { claimFree: false, autoUseTickets: true };
+  const all = {
+    normalTickets: 1,
+    advancedTickets: 1,
+    skillTickets: 1,
+    landTickets: 1,
+    navyTickets: 1,
+    airTickets: 1,
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const tick = async (cfg) => {
+    spec.configure(spec.toModuleCfg({ ...raw, ...cfg }));
+    await flush();
+  };
+  const pools = () => sent.map(([, body]) => body.extractId);
+  const record = (id) => saved.get(`pocketcc.heroRecruit.tickets.${uid}.${id}`);
+
+  spec.install(ctx);
+  await tick({ ...all, autoUseTickets: false });
+  assert.deepEqual(sent, []);
+  lockAvailable = false;
+  await tick(all);
+  assert.deepEqual(sent, []);
+  lockAvailable = true;
+  await tick(all);
+  assert.deepEqual(pools(), [1, 2, 4, 5]);
+  await tick(all);
+  assert.deepEqual(pools(), [1, 2, 4, 5]); // 三军共用券，余额已为 0
+  counts.set(2100005, 2);
+  await tick(all);
+  await tick(all);
+  assert.deepEqual(pools(), [1, 2, 4, 5, 6, 7]);
+  for (const [cmd, body] of sent) {
+    assert.equal(cmd, 862);
+    assert.deepEqual(body, {
+      extractId: body.extractId,
+      num: 1,
+      useDiamond: false,
+      isFree: false,
+      useHaveNum: false,
+    });
+  }
+
+  const week = { advancedTickets: 20, advancedWeekEnabled: true, advancedFri: 2, advancedSat: 1 };
+  await tick(week);
+  await tick(week);
+  assert.equal(record(2).done, 2); // 周五目标覆盖 20，含此前插件已经完成的一次
+  for (let i = 0; i < 9; i++) await tick({ ...week, advancedFri: 10 });
+  assert.equal(record(2).done, 10);
+  assert.equal(pools().filter((id) => id === 2).length, 10);
+  await tick({ ...week, advancedFri: 3 });
+  await tick({ ...week, advancedFri: 0 });
+  assert.equal(pools().filter((id) => id === 2).length, 10);
+
+  await tick({ autoUseTickets: false });
+  spec.pause();
+  spec.run(ctx);
+  await tick({ ...week, advancedFri: 10 });
+  assert.equal(pools().filter((id) => id === 2).length, 10);
+  now += 120; // 北京时间跨到周六，不依赖运行测试设备的时区
+  await tick(week);
+  assert.equal(record(2).done, 1);
+  uid = '2222222222222222';
+  await tick(week);
+  assert.equal(record(2).done, 1);
+  assert.equal(pools().filter((id) => id === 2).length, 12);
+
+  reply = () => ({ ...success, data: '{"rewards":[]}' });
+  await tick({ advancedTickets: 2 });
+  assert.deepEqual(record(2), { day: gameData.serverDayStartMs(), done: 1, pending: true });
+  reply = null;
+  await tick({ autoUseTickets: false });
+  spec.pause();
+  spec.run(ctx);
+  await tick({ advancedTickets: 5 });
+  assert.equal(pools().filter((id) => id === 2).length, 13);
+
+  uid = '3333333333333333';
+  let settle;
+  reply = () => new Promise((resolve) => { settle = resolve; });
+  await tick({ advancedTickets: 2 });
+  assert.deepEqual(record(2), { day: gameData.serverDayStartMs(), done: 0, pending: true });
+  alive = false;
+  spec.pause();
+  settle(success);
+  await flush();
+  assert.deepEqual(record(2), { day: gameData.serverDayStartMs(), done: 1, pending: false });
+  alive = true;
+  spec.configure(spec.toModuleCfg({ ...raw, advancedTickets: 1 }));
+  spec.run(ctx);
+  await flush();
+  assert.equal(pools().filter((id) => id === 2).length, 14);
+});
+
+test('英雄招募独立卡片：单一总开关，六池默认 0，周计划默认关闭且收起', async () => {
+  const { MENU } = await import('../../extension/src/core/menu.js');
+  const { reactor } = await import('../../extension/src/core/reactor.js');
+  const [basics, recruit] = MENU.find((node) => node.id === 'player').children;
+  assert.equal(basics.id, 'playerBasics');
+  assert.ok(!basics.children.some((node) => node.id === 'heroRecruit'));
+  assert.equal(recruit.id, 'heroRecruit');
+  assert.equal(recruit.showFields, true);
+
+  const { defaults, fields } = reactor.list().find((spec) => spec.id === recruit.id);
+  assert.equal(defaults.enabled, false);
+  assert.equal(defaults.claimFree, true);
+  assert.equal(defaults.autoUseTickets, false);
+  assert.equal(defaults.advancedWeekEnabled, false);
+  assert.ok(!fields.some((field) => field.key === 'enabled'));
+  assert.equal(fields.find((field) => field.cardStatus).get(defaults), '今日免费已领 —');
+  const pools = fields.filter((field) => field.type === 'number' && field.section === '自动用券');
+  assert.deepEqual(
+    pools.map((field) => defaults[field.key]),
+    [0, 0, 0, 0, 0, 0],
+  );
+  const week = fields.find((field) => field.key === 'advancedWeekEnabled');
+  assert.ok(week.secCollapsible && week.secCollapsed);
+  const days = fields.filter((field) => field.type === 'number' && field.section === week.section);
+  assert.deepEqual(
+    days.map((field) => defaults[field.key]),
+    [15, 15, 30, 2, 2, 2, 2],
+  );
+});
+
+test('英雄招募数字输入按 3 列和 4 列排列，周计划网格保留在折叠体内', async (t) => {
+  const { buildFieldsHTML } = await import('../../extension/src/core/ui/fields.js');
+  const { configs } = await import('../../extension/src/core/registry.js');
+  const { reactor } = await import('../../extension/src/core/reactor.js');
+  const spec = reactor.list().find(({ id }) => id === 'heroRecruit');
+  configs[spec.id] = { ...spec.defaults };
+  t.after(() => delete configs[spec.id]);
+
+  const html = buildFieldsHTML(spec.id, spec);
+  const grids = [
+    ...html.matchAll(/<div class="pc-number-grid" style="--pc-number-cols:(\d)">(.*?)<\/div>/g),
+  ];
+  assert.deepEqual(
+    grids.map(([, columns, rows]) => [
+      columns,
+      ...Array.from(rows.matchAll(/data-key="([^"]+)"/g), ([, key]) => key),
+    ]),
+    [
+      [
+        '3',
+        'normalTickets',
+        'advancedTickets',
+        'skillTickets',
+        'landTickets',
+        'navyTickets',
+        'airTickets',
+      ],
+      [
+        '4',
+        'advancedMon',
+        'advancedTue',
+        'advancedWed',
+        'advancedThu',
+        'advancedFri',
+        'advancedSat',
+        'advancedSun',
+      ],
+    ],
+  );
+  assert.match(html, /<\/div><button[^>]+pc-fsectoggle[^>]+aria-expanded="false"/);
+  assert.match(
+    html,
+    /<div class="pc-fsec-body" hidden>.*data-key="advancedWeekEnabled".*--pc-number-cols:4.*<\/div><\/div>$/,
+  );
+});
+
 test('recruitBody：逐键对齐录制（键序 extractId,num,useDiamond,isFree,useHaveNum；isFree 恒 true、num 恒 1、钻石/背包恒 false）', () => {
   assert.deepEqual(Object.keys(recruitBody(4)), [
     'extractId',

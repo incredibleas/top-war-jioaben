@@ -339,6 +339,9 @@ test('克隆原生 Label 显示摘要，并由查看按钮打开第一队详情�
   const target = comp('other', { layoutAsComponent: true });
   const opened = [];
   const closed = [];
+  let tracked = false;
+  let toggles = 0;
+  let account = 'self';
   const controller = controllerWith(
     () => ({
       ok: true,
@@ -346,6 +349,15 @@ test('克隆原生 Label 显示摘要，并由查看按钮打开第一队详情�
     }),
     77,
     {
+      myUid: () => account,
+      trackingControls: {
+        status: () => tracked,
+        toggle(comp) {
+          assert.equal(comp, target);
+          toggles++;
+          tracked = !tracked;
+        },
+      },
       createDetailModal(rows, doc, onClose) {
         opened.push(rows);
         return {
@@ -381,6 +393,15 @@ test('克隆原生 Label 显示摘要，并由查看按钮打开第一队详情�
     [view.intelNode],
     '弹窗内容区只新增独立情报文本',
   );
+  const trackingButton = view.trackingButton;
+  assert.equal(trackingButton.parent, view.button.parent);
+  assert.equal(trackingButton.active, true);
+  assert.equal(text(trackingButton), '跟踪');
+  assert.deepEqual(trackingButton.getComponent(Button).clickEvents, []);
+  assert.equal(trackingButton._events.get('touchend').length, 1);
+  trackingButton.emit('touchend');
+  assert.equal(text(trackingButton), '停止跟踪');
+  assert.equal(opened.length, 0);
   view.button.emit('touchend');
   assert.equal(text(view.button), '查看');
   assert.equal(view.button.getComponent(Button)._pressed, false);
@@ -398,6 +419,25 @@ test('克隆原生 Label 显示摘要，并由查看按钮打开第一队详情�
   assert.equal(view.intelNode.destroyed, true, '关闭时销毁情报文本');
   assert.equal(target.node.children.includes(view.intelNode), false);
   assert.equal(target.BtnLayout.node.children.includes(view.button), false);
+  assert.equal(trackingButton.destroyed, true);
+  assert.equal(target.BtnLayout.node.children.includes(trackingButton), false);
+  trackingButton.emit('touchend');
+  assert.equal(toggles, 1, '已关闭面板的旧按钮不再切换跟踪');
+  await controller.show(target);
+  const reopened = controller.view().trackingButton;
+  assert.equal(text(reopened), '停止跟踪');
+  assert.equal(
+    target.BtnLayout.node.children.filter((node) => node.name === trackingButton.name).length,
+    1,
+  );
+  reopened.emit('touchend');
+  assert.equal(text(reopened), '跟踪');
+  account = 'another';
+  reopened.emit('touchend');
+  assert.equal(toggles, 2, '换号后旧面板不能发起跟踪');
+  controller.refreshTracking();
+  assert.equal(reopened.getComponent(Button).interactable, false);
+  controller.disable();
 });
 
 test('缺少原生 BtnLayout 或 BtnAttack 时不创建地图浮层', async () => {

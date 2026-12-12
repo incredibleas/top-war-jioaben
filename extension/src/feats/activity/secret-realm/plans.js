@@ -46,6 +46,7 @@ import { PAB_BOSS_PLANE } from './constants.js';
  *   marchPolicy: number,                // tuning.driveMarchPolicy（2=跟人优先）
  *   beastPolicy: number,                // tuning.driveBeastPolicy（0/1/2=打野档插入位置）
  *   beastOff: boolean,                  // 面板 drivePetLevel=0（不抓宠）派生（true=完全不打野，短路打野三档，等价 beastPolicy=2）
+ *   dailyStopped: boolean,              // 达成目标或比赛结束后不再巡航
  *   relax: boolean,                     // #beastStageWant（百兽期＝安心抓宠，链形不同）
  *   beastLock: boolean,                 // #beastLockNow（开台读秒后 0~180s 禁走窗，窗内跳打野档）
  *   shouldExplore: boolean              // 纯读：已起表且闲逛超时（起表副作用在引擎梯尾，对齐现状 L2391/2465-2468）
@@ -67,6 +68,7 @@ export const CTX_KEYS = Object.freeze([
   'marchPolicy',
   'beastPolicy',
   'beastOff',
+  'dailyStopped',
   'relax',
   'beastLock',
   'shouldExplore',
@@ -171,6 +173,8 @@ export const PLANS = {
         terminal: true,
         when: (c) => c.teamType > 0 && c.bossFeeding, // L2056
       },
+
+      { id: 'goalWait', obj: 'wait', terminal: true, when: (c) => c.dailyStopped },
 
       // ── 日常链（L2070-2119，非 terminal：逐档试，选不到即顺延下一档）──
       { id: 'follow', obj: 'follow', chain: true, when: (c) => c.marchPolicy === 2 }, // L2071 acts.unshift('follow')

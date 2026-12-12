@@ -389,12 +389,18 @@ function hlEl(hkey, idx, part, props = {}) {
 }
 const hlEv = (sel) => huntlistType.events.find((e) => e.sel === sel);
 
-test('huntlist events 声明：三路 change（chk/sel/n）', () => {
-  assert.equal(huntlistType.events.length, 3);
-  assert.ok(huntlistType.events.every((e) => e.on === 'change'));
-  assert.equal(hlEv('.pc-hlchk').sel, '.pc-hlchk');
-  assert.equal(hlEv('.pc-hlsel').sel, '.pc-hlsel');
-  assert.equal(hlEv('.pc-hln').sel, '.pc-hln');
+test('huntlist events 声明：三路 change（chk/sel/n）+ 两路 click（lvbtn/lvact）', () => {
+  assert.equal(huntlistType.events.length, 5);
+  const changes = huntlistType.events.filter((e) => e.on === 'change');
+  assert.deepEqual(
+    changes.map((e) => e.sel),
+    ['.pc-hlchk', '.pc-hlsel', '.pc-hln'],
+  );
+  const clicks = huntlistType.events.filter((e) => e.on === 'click');
+  assert.deepEqual(
+    clicks.map((e) => e.sel),
+    ['.pc-lvbtn', '[data-lvact]'],
+  );
 });
 
 test('huntlist catalog 对齐：乱序保留已存值 / 补缺行 / 剔已删行', () => {

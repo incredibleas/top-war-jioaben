@@ -102,9 +102,20 @@
  *     本军种没兵退用其它军种最高级的；补不到保持空缺照常发。雷神默认不参与，单兵和原生一键上阵不补。
  */
 import { sleep, parseData } from '../../../core/util.js';
+import { setCityTrackingControls } from '../city-defense-intel/index.js';
 import { createLog } from '../../../core/log.js';
 import { game } from '../../../core/game.js';
-import { march as marchApi, gameConf, gameData, l10n, ui } from '../../../core/game-api.js';
+import {
+  march as marchApi,
+  gameConf,
+  gameData,
+  l10n,
+  nav,
+  ui,
+  worldMap,
+} from '../../../core/game-api.js';
+import { defense } from '../../../core/defense.js';
+import { CMD_MOVE_CITY_POSITION } from '../auto-defense/constants.js';
 import { reactor } from '../../../core/reactor.js';
 import { isTypingTarget } from '../../../core/hotkeys.js';
 import { Battle } from '../../../core/battle.js';
@@ -1342,6 +1353,15 @@ function normalizeRefillMinPercent(value) {
     : DEFAULT_REFILL_MIN_PERCENT;
 }
 
+const DEFAULT_RELOCATE_DISTANCE = 6;
+
+function normalizeRelocateDistance(value) {
+  var n = Number(value);
+  return value != null && String(value).trim() && Number.isSafeInteger(n) && n >= 0
+    ? n
+    : DEFAULT_RELOCATE_DISTANCE;
+}
+
 function buildModuleCfg(c) {
   var targets = {};
   QUICK_ATTACK_TARGETS.forEach(function (spec) {
@@ -1359,6 +1379,8 @@ function buildModuleCfg(c) {
       normalizeCastleQuickAttackPlan(c.castleQuickAttack3Plan, 3),
     ],
     autoRefillStamina: !!c.quickAttackAutoRefillStamina,
+    relocateBeforeAttack: c.relocateBeforeAttack === true,
+    relocateDistance: normalizeRelocateDistance(c.relocateDistance),
     battleStrategy: {
       mechas: [c.PvpMecha1, c.PvpMecha2, c.PvpMecha3].map(normalizePvpId),
       formations: [c.PvpAdvFormation1, c.PvpAdvFormation2, c.PvpAdvFormation3].map(normalizePvpId),
@@ -1474,6 +1496,152 @@ function cancelDispatch() {
 
 function flowAlive(session) {
   return aliveFn() && session === dispatchSession;
+}
+
+var relocationPending = false;
+var trackedCastle = null;
+const PUSH_TILEINFO = 10018;
+
+function currentAccount() {
+  var dc = game.get('DataCenter');
+  var user = dc && dc.DATA && dc.DATA.UserData;
+  return user && user.UID ? String(user.UID) : null;
+}
+
+function castlePid(comp) {
+  var pid = comp.cityInfo && comp.cityInfo.pid;
+  return pid ? String(pid) : null;
+}
+
+function onTrackedTiles(ev) {
+  var tracked = trackedCastle;
+  if (!tracked || !aliveFn()) return;
+  if (tracked.account !== currentAccount()) {
+    trackedCastle = null;
+    setCityTrackingControls(castleTrackingControls);
+    return;
+  }
+  var data = parseData(ev && ev.data);
+  var tiles = data && data.pointInfos;
+  if (!Array.isArray(tiles)) return;
+  for (var tile of tiles) {
+    if (!tile || !tile.p || String(tile.p.pid) !== tracked.pid) continue;
+    if (tile.x == null || tile.y == null || tile.k == null) continue;
+    var x = Number(tile.x),
+      y = Number(tile.y),
+      z = Number(tile.k);
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || z <= 0) continue;
+    if (tracked.x === x && tracked.y === y && tracked.z === z) continue;
+    Object.assign(tracked, { x: x, y: y, z: z });
+    nav.flyTo({ x: x, y: y, z: z, click: false });
+    return;
+  }
+}
+
+var castleTrackingControls = {
+  status: function (comp) {
+    if (
+      !aliveFn() ||
+      comp.isValid === false ||
+      comp.node.activeInHierarchy === false ||
+      Number(comp._btnType) !== CITY_BTN_ENEMY
+    )
+      return null;
+    var pid = castlePid(comp);
+    var account = currentAccount();
+    if (!pid || !account || pid === account) return null;
+    if (trackedCastle && trackedCastle.account !== account) trackedCastle = null;
+    if (trackedCastle && trackedCastle.pid === pid) return true;
+    var target = readCityTarget(comp);
+    return target && (Number(target.serverId) || worldMap.viewServerId()) ? false : null;
+  },
+  toggle: function (comp) {
+    var status = castleTrackingControls.status(comp);
+    if (status == null) return;
+    if (status) {
+      trackedCastle = null;
+      return;
+    }
+    var target = readCityTarget(comp);
+    trackedCastle = {
+      account: currentAccount(),
+      pid: castlePid(comp),
+      x: target.x,
+      y: target.y,
+      z: Number(target.serverId) || worldMap.viewServerId(),
+    };
+  },
+};
+
+async function prepareCastleRelocation(target, comp, session) {
+  var current = gameData.myWorldPos();
+  var readZone = function () {
+    return worldMap.selfServerId() || worldMap.serverId();
+  };
+  var zone = readZone();
+  var targetZone = Number(target.serverId) || worldMap.viewServerId();
+  var account = currentAccount();
+  var pid = castlePid(comp);
+  var valid = function () {
+    var tile = readCityTarget(comp);
+    return (
+      flowAlive(session) &&
+      currentAccount() === account &&
+      castlePid(comp) === pid &&
+      readZone() === zone &&
+      (Number(tile && tile.serverId) || worldMap.viewServerId()) === targetZone &&
+      comp._btnType === CITY_BTN_ENEMY &&
+      tile &&
+      tile.x === target.x &&
+      tile.y === target.y &&
+      tile.serverId === target.serverId
+    );
+  };
+  var abort = function (reason) {
+    if (flowAlive(session)) ui.toast('迁城攻击：' + reason + '，未发兵');
+    return false;
+  };
+  if (!current || !account || !pid || !zone || targetZone !== zone || !valid())
+    return abort('无法确认同区城堡坐标');
+  if (Math.hypot(current.x - target.x, current.y - target.y) <= cfg.relocateDistance) return true;
+  if (!march.canMarch()) return abort('没有空闲行军队列');
+  if (!(gameData.itemAmount(defense.ITEM_MOVE_CITY) > 0)) return abort('没有迁城道具');
+
+  relocationPending = true;
+  try {
+    var spot = await defense.findRelocatableSpot(target, {
+      mode: 'near',
+      exclude: current,
+      ctx: { net: net, serverId: zone },
+    });
+    if (!valid()) return abort('目标已变化');
+    if (!cfg.relocateBeforeAttack) return abort('设置已关闭');
+    if (!spot) return abort('目标附近没有可用落点');
+    var origin = gameData.myWorldPos();
+    if (!origin || origin.x !== current.x || origin.y !== current.y) return abort('主城坐标已变化');
+    if (!(gameData.itemAmount(defense.ITEM_MOVE_CITY) > 0)) return abort('没有迁城道具');
+    if (net.isSending(CMD_MOVE_CITY_POSITION)) return abort('已有迁城请求在处理');
+    var ret = await net.sendGuarded(CMD_MOVE_CITY_POSITION, {
+      itemId: defense.ITEM_MOVE_CITY,
+      amount: 1,
+      isPurchase: 0,
+      x: spot.x,
+      y: spot.y,
+    });
+    if (!ret || !ret.ok) return abort('迁城未成功');
+
+    // 911 回执只表示受理，必须等原生主城坐标刷新后才能放行整串。
+    for (var deadline = Date.now() + 2000; ;) {
+      var landed = gameData.myWorldPos();
+      if (readZone() !== zone || currentAccount() !== account) return abort('账号或战区已变化');
+      if (landed && landed.x === spot.x && landed.y === spot.y)
+        return (valid() && cfg.relocateBeforeAttack) || abort('目标或设置已变化');
+      if (Date.now() >= deadline) return abort('未确认迁城落地');
+      await sleep(250);
+    }
+  } finally {
+    relocationPending = false;
+  }
 }
 
 function actionEnergy() {
@@ -2076,7 +2244,7 @@ function adoptLivePanel() {
 var skinBatchBusy = false;
 
 function dispatchPlans(spec, target, comp, planList) {
-  if (dispatchBusy || skinBatchBusy) return false;
+  if (dispatchBusy || skinBatchBusy || relocationPending) return false;
   var branch = null;
   if (spec.branchOf) {
     try {
@@ -2276,6 +2444,10 @@ function syncTouchBar() {
  * （无面板/无条时零动作），失效即沿 hasLivePanel 的收摊路径清登记并收起。
  */
 function barWatch() {
+  if (trackedCastle && trackedCastle.account !== currentAccount()) {
+    trackedCastle = null;
+    setCityTrackingControls(castleTrackingControls);
+  }
   if (!touchBar || !activePanel) return;
   hasLivePanel();
 }
@@ -2292,6 +2464,13 @@ function barWatch() {
  */
 async function attackFlow(spec, target, planList, branch, comp, session) {
   var key = branch || pickBranch(spec, target);
+  if (
+    cfg.relocateBeforeAttack &&
+    spec.key === 'city' &&
+    key === 'attack' &&
+    (!(await prepareCastleRelocation(target, comp, session)) || !flowAlive(session))
+  )
+    return;
   // auto 不依赖 PocketCC 的 marchType、容量读取、编队构造或发包链；无论成败都在本步结束整串。
   if (planList.length && planList[0].kind === 'auto') {
     if (await ensureActionEnergy(spec, key, session)) {
@@ -2705,6 +2884,10 @@ function configure(partial) {
   if (typeof partial.autoRefillStamina === 'boolean') {
     cfg.autoRefillStamina = partial.autoRefillStamina;
   }
+  if (typeof partial.relocateBeforeAttack === 'boolean')
+    cfg.relocateBeforeAttack = partial.relocateBeforeAttack;
+  if ('relocateDistance' in partial)
+    cfg.relocateDistance = normalizeRelocateDistance(partial.relocateDistance);
   if (partial.battleStrategy) cfg.battleStrategy = partial.battleStrategy;
   // 城皮切换：只认归一后的区段（normalizeSkinSwapCfg 幂等，面板键形态与已归一形态都吃得下）
   if (partial.skinSwap) cfg.skinSwap = normalizeSkinSwapCfg(partial.skinSwap);
@@ -2781,6 +2964,9 @@ function run(ctx) {
   touchBar = createTouchBar({ onFire: barFire, slots: cfg.touchBarSlots });
   // 面板关闭的漏触发兜底：条最迟半个周期内跟着面板收起（托管定时器，pause 自动清）
   ctx.setInterval(barWatch, BAR_WATCH_MS);
+  // 10018 是视口地块增量；由 reactor 随 run/pause 挂摘，不依赖客户端 EventId。
+  ctx.on.push(PUSH_TILEINFO, onTrackedTiles);
+  setCityTrackingControls(castleTrackingControls);
   // 新版遗迹没有稳定类名，运行期只按已证实节点名和 _siteData 扫描。
   ruinedScanTimer = ctxRef.setInterval(scanRuinedPanel, 500);
   // 按键监听运行期常驻：与面板开关解耦，覆盖「feat 恢复前已打开面板」的时序缺口
@@ -2809,6 +2995,8 @@ function run(ctx) {
  * 切皮订阅不摘就会在功能停用后仍按陈旧配置切皮肤（reactor 的触发器摘除管不到这条自持订阅）。
  */
 function pause() {
+  trackedCastle = null;
+  setCityTrackingControls(null);
   disarmSkinSwap();
   stopClassRetry();
   // 触屏快捷条随暂停销毁（resume 由 run 重建）：按钮留在屏上会把「暂停了怎么还能点」变成误发
@@ -2879,6 +3067,26 @@ const CASTLE_QUICK_ATTACK_FIELDS = [
     type: 'checkbox',
     label: '体力不足时自动补药',
     section: '城堡快攻',
+  },
+  {
+    key: 'relocateBeforeAttack',
+    type: 'checkbox',
+    label: '迁城攻击',
+    section: '城堡快攻',
+  },
+  {
+    key: 'relocateDistance',
+    type: 'number',
+    label: '距离大于多少格时迁城',
+    section: '城堡快攻',
+    min: 0,
+    step: 1,
+  },
+  {
+    key: '_relocateAttackNote',
+    type: 'note',
+    section: '城堡快攻',
+    text: '仅攻击敌城时生效。距离严格大于设定值才迁城；只用背包道具，不花钻石。未确认落地不出兵。',
   },
   {
     key: '_castleQuickAttackPlanNote',
@@ -3095,6 +3303,8 @@ reactor.register({
     castleQuickAttack2Plan: 'preset:2',
     castleQuickAttack3Plan: 'preset:3',
     quickAttackAutoRefillStamina: false,
+    relocateBeforeAttack: false,
+    relocateDistance: DEFAULT_RELOCATE_DISTANCE,
     PvpMecha1: 0,
     PvpMecha2: 0,
     PvpMecha3: 0,
