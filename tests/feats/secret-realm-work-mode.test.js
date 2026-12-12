@@ -56,12 +56,20 @@ test('enter 172 野怪：固定驻留 driveStayMonsterMs，不重路由', () => 
   assert.equal(p.workDeadline, 0);
 });
 
-test('enter 173 井：empty 档无驻留地板（workUntil=0），拿不空受天花板 driveWorkMaxMs 兜底', () => {
+test('enter 173 井：最短驻留 2s，默认上限 8s，可配置但不能低于最短驻留', () => {
   const f = facts();
   const p = enter(C.PAB_RESOURCE, f);
   assert.equal(p.workMode, 'empty');
-  assert.equal(p.workUntil, 0); // 拿空当拍即走，旧 resDwellMs 动态地板已废
-  assert.equal(p.workDeadline, f.now + 45000);
+  assert.equal(p.workUntil, f.now + 2000);
+  assert.equal(p.workDeadline, f.now + 8000);
+  for (const [resourceDwellMs, expected] of [
+    [12000, 12000],
+    [1000, 2000],
+  ]) {
+    const configured = enter(C.PAB_RESOURCE, { ...f, d: { resourceDwellMs } });
+    assert.equal(configured.workUntil, f.now + 2000);
+    assert.equal(configured.workDeadline, f.now + expected);
+  }
 });
 
 test('enter 163 掉落箱：empty 档无动态地板（workUntil=0），同样带天花板', () => {
@@ -112,30 +120,38 @@ test('enter 其余点型（176 平台）：driveWorkDwellMs 固定驻留', () =>
   assert.equal(p.workUntil, 100000 + 8000);
 });
 
-test('tick empty：isEmpty 当拍即走（无 settle 结算窗/无驻留地板，判空两路皆服务器结算后权威态）', () => {
+test('tick empty：井在最短驻留结束后判空即走；掉落箱判空不等待', () => {
   const f = facts({ isEmpty: true });
-  const s = { workMode: 'empty', workUntil: 0, workDeadline: 145000 };
-  const r = tick(C.PAB_RESOURCE, s, f);
-  assert.equal(r.leave, true, '拿空当拍即走');
-  assert.equal(r.sleep, 0);
-  assert.equal(r.patch, undefined, '不再带 workEmptyAt 补丁');
-  // 旧地板料源（workUntil 动态驻留）不再拦路：即使 workUntil 未到也当拍走
-  const r2 = tick(C.PAB_RESOURCE, { ...s, workUntil: 107000 }, f);
-  assert.equal(r2.leave, true);
-  assert.equal(r2.sleep, 0);
+  const well = enter(C.PAB_RESOURCE, f);
+  assert.deepEqual(tick(C.PAB_RESOURCE, well, { ...f, now: f.now + 1999 }), {
+    leave: false,
+    sleep: 1,
+  });
+  assert.deepEqual(tick(C.PAB_RESOURCE, well, { ...f, now: f.now + 2000 }), {
+    leave: true,
+    sleep: 0,
+  });
+  assert.deepEqual(tick(C.PAB_DROP, enter(C.PAB_DROP, f), f), { leave: true, sleep: 0 });
+  const interrupted = tick(C.PAB_RESOURCE, well, { ...f, bossWin: { mode: 'open' } });
+  assert.equal(interrupted.leave, true, 'BOSS 开窗可以打断最短驻留');
+  assert.match(interrupted.log.tpl, /reason=boss_window/);
 });
 
-test('tick empty：未判空 → 分段轮询；到天花板强制离点（empty_ceiling 日志）', () => {
+test('tick 173 井：未判空时按未领取数缩短等待，未知或数值较大时仍受驻留上限约束', () => {
   const f = facts({ isEmpty: false });
-  const s = { workMode: 'empty', workUntil: 0, workDeadline: 145000 };
-  const r1 = tick(C.PAB_RESOURCE, s, f);
-  assert.equal(r1.leave, false);
-  assert.equal(r1.sleep, 1000); // min(driveScanMs, 45000)
-  assert.equal(r1.patch, undefined);
-  const r2 = tick(C.PAB_RESOURCE, s, { ...f, now: 145000 });
-  assert.equal(r2.leave, true);
-  assert.match(r2.log.tpl, /reason=empty_ceiling/);
-  assert.deepEqual(r2.log.args, ['10,20']);
+  const s = enter(C.PAB_RESOURCE, f);
+  for (const [unclaimed, limit] of [
+    [3, 3500],
+    [null, 8000],
+    [20, 8000],
+  ]) {
+    const before = tick(C.PAB_RESOURCE, s, { ...f, unclaimed, now: f.now + limit - 1 });
+    assert.deepEqual(before, { leave: false, sleep: 1 });
+    const at = tick(C.PAB_RESOURCE, s, { ...f, unclaimed, now: f.now + limit });
+    assert.equal(at.leave, true);
+    assert.match(at.log.tpl, /reason=empty_ceiling/);
+    assert.deepEqual(at.log.args, ['10,20']);
+  }
 });
 
 test('tick BOSS：拍宠让路不赶车；bossLeaveWhy/no-window 两条提前离点', () => {

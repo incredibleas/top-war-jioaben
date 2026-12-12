@@ -35,6 +35,7 @@ const {
   beastOwnedByMeOrFree,
   resourceCost,
   exitStageWant,
+  goalComplete,
   shopStageWant,
   beastStageWant,
   pickShop,
@@ -350,44 +351,30 @@ test('resourceCost：打分随"距起点/未领奖BOSS/无香肠店"三锚加权
   assert.ok(Math.abs(withShop - (5 + 10 / 6)) < 1e-9);
 });
 
-test('exitStageWant：team_type 分级 + 整场到点兜底（§4.1）', () => {
-  const base = { serverMSTime: 1000, fightEndTime: 9_999_999 };
-  // tier0：只要买到过百兽箱(pieceShop)
-  assert.equal(
-    exitStageWant({ ...base, teamType: 0, pieceShop: true, boss30: false, beastsFull: false }),
-    true,
-  );
-  assert.equal(exitStageWant({ ...base, teamType: 0, pieceShop: false }), false);
-  // tier1：需 pieceShop && boss30
-  assert.equal(
-    exitStageWant({ ...base, teamType: 1, pieceShop: true, boss30: false, beastsFull: true }),
-    false,
-  );
-  assert.equal(
-    exitStageWant({ ...base, teamType: 1, pieceShop: true, boss30: true, beastsFull: false }),
-    true,
-  );
-  // tier2：三者齐
-  assert.equal(
-    exitStageWant({ ...base, teamType: 2, pieceShop: true, boss30: true, beastsFull: false }),
-    false,
-  );
-  assert.equal(
-    exitStageWant({ ...base, teamType: 2, pieceShop: true, boss30: true, beastsFull: true }),
-    true,
-  );
-  // 兜底：到 fightEndTime 一律收场
-  assert.equal(
-    exitStageWant({
-      teamType: 2,
-      pieceShop: false,
-      boss30: false,
-      beastsFull: false,
-      serverMSTime: 5000,
-      fightEndTime: 5000,
-    }),
-    true,
-  );
+test('exitStageWant：按低保/排名/全程目标收场，到点停止采集但不算达成', () => {
+  const base = {
+    serverMSTime: 1000,
+    fightEndTime: 5000,
+    pieceShop: true,
+    boss30: true,
+    beastsFull: true,
+  };
+  for (const goal of ['low', 'rank', 'full']) {
+    assert.equal(exitStageWant({ ...base, goal }), true);
+    assert.equal(exitStageWant({ ...base, goal, pieceShop: false }), false);
+  }
+  assert.equal(exitStageWant({ ...base, goal: 'low', boss30: false, beastsFull: false }), true);
+  assert.equal(exitStageWant({ ...base, goal: 'rank', boss30: false }), false);
+  assert.equal(exitStageWant({ ...base, goal: 'rank', beastsFull: false }), true);
+  assert.equal(exitStageWant({ ...base, goal: 'full', boss30: false }), false);
+  assert.equal(exitStageWant({ ...base, goal: 'full', beastsFull: false }), false);
+  assert.equal(exitStageWant({ ...base, goal: 'full', beastsFull: undefined }), false);
+
+  const incomplete = { ...base, goal: 'full', pieceShop: false, serverMSTime: 4999 };
+  assert.equal(exitStageWant(incomplete), false);
+  const ended = { ...incomplete, serverMSTime: 5000 };
+  assert.equal(exitStageWant(ended), true);
+  assert.equal(goalComplete(ended), false);
 });
 
 test('shopStageWant：节拍/禁店窗/高光窗加密（§4.2）', () => {
@@ -438,24 +425,30 @@ test('shopStageWant：节拍/禁店窗/高光窗加密（§4.2）', () => {
   ); // since<=120 不够
 });
 
-test('beastStageWant：buff_color==5 增益数≥3 等六项齐才安心（§4.3）', () => {
-  const ok = {
-    teamType: 2,
+test('beastStageWant：已兑换且 BOSS 全部终局，或补给齐全且不在 BOSS 窗口', () => {
+  const supplied = {
     pieceShop: true,
-    allBossCleared: true,
+    allBossCleared: false,
     cureOk: true,
     bandageOk: true,
     sausageOk: true,
-    color5Count: 3,
-    beastsNotFull: true,
-    bossIn90sWindow: false,
+    bossWindow: false,
   };
-  assert.equal(beastStageWant(ok), true);
-  assert.equal(beastStageWant({ ...ok, color5Count: 2 }), false, '5色增益数<3 不安心');
-  assert.equal(beastStageWant({ ...ok, pieceShop: false }), false, '没买到百兽箱直接否');
-  assert.equal(beastStageWant({ ...ok, bossIn90sWindow: true }), false);
-  // tier0：只要 pieceShop
-  assert.equal(beastStageWant({ teamType: 0, pieceShop: true }), true);
+  assert.equal(beastStageWant(supplied), true);
+  for (const key of ['pieceShop', 'cureOk', 'bandageOk', 'sausageOk']) {
+    assert.equal(beastStageWant({ ...supplied, [key]: false }), false, `缺少 ${key}`);
+  }
+  assert.equal(beastStageWant({ ...supplied, bossWindow: true }), false);
+  const cleared = {
+    pieceShop: true,
+    allBossCleared: true,
+    cureOk: false,
+    bandageOk: false,
+    sausageOk: false,
+    bossWindow: false,
+  };
+  assert.equal(beastStageWant(cleared), true);
+  assert.equal(beastStageWant({ ...cleared, pieceShop: false }), false);
 });
 
 test('pickShop：链尾兜底店必过三连前置（本次核心补丁，§5.2）', () => {
