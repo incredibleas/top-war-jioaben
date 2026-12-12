@@ -82,6 +82,7 @@ export const MENU = [
         ],
       },
       { id: 'heroRecruit', kind: 'feature', label: '英雄招募', showFields: true },
+      { id: 'sandboxDrill', kind: 'feature', label: '沙盘演习', showFields: true },
       { id: 'armoryMaterial', kind: 'feature', label: '军火库生产', showFields: true },
       { id: 'potionCraft', kind: 'feature', label: '机械制药', showFields: true },
       { id: 'playerLike', kind: 'feature', label: '玩家点赞', showFields: true },
@@ -148,11 +149,14 @@ export const MENU = [
             inlineStatus: true,
           },
           { id: 'redBag', kind: 'feature', label: '红包自动领取', inlineStatus: true },
-          { id: 'bargainShop', kind: 'feature', label: '惊喜折扣砍价', inlineStatus: true },
           { id: 'aureoleSlot', kind: 'feature', label: '摇摇机', inlineStatus: true },
           { id: 'cityAward', kind: 'feature', label: '城市庆典宝箱', inlineStatus: true },
         ],
       },
+      // 惊喜折扣砍价：自动分享/自动兑换两个独立开关属独立参数，group 子项不渲染详细参数
+      //   （panel.js renderGroupCard 的 inlineStatus 分支提前 return，只画开关行 + 首个只读 text），
+      //   故平级卡片；showFields 同时决定该功能的详细参数是否落盘（registry.FIELD_VISIBLE）
+      { id: 'bargainShop', kind: 'feature', label: '惊喜折扣砍价', showFields: true },
       { id: 'titanBlessing', kind: 'feature', label: '泰坦祝福', showFields: true },
       { id: 'floatCar', kind: 'feature', label: '花车空投', showFields: true },
       { id: 'launchSilo', kind: 'feature', label: '占领发射井', showFields: true },
