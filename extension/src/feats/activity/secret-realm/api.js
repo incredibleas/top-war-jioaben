@@ -802,16 +802,15 @@ export const secretRealm = {
     var out = [];
     for (var i = 0; i < list.length; i++) {
       var b = list[i];
-      if (!b) continue;
-      out.push({ cfgId: Number(b.cfgId) || 0, id: b.id });
+      if (!b || b.id == null || !(Number(b.cfgId) > 0)) return null;
+      out.push({ cfgId: Number(b.cfgId), id: b.id });
     }
     return out;
   },
   /**
    * 宠物携带背包**总容量** = 基础格数 dataConfig(3017) + 增益 `GameDefine.BuffType.PabExtraPackItemNum` 的扩容。
    *   即 `Number(getDataConfigData(3017)) + pab.getPabBuffValueByType(GameDefine.BuffType.PabExtraPackItemNum)`。
-   * 任一环取不到即** fail-safe 回 0**（调用方把 0 当「容量未知、不触发 exit 档」：leave.js 二轮收口已退役，
-   *   现 petPackIsFull→exit 档同口径，防把未坐实的阈值当成「拿满」）：
+   * 任一环取不到即回 0：拿满判据和撤离选包都不使用未知容量。
    *   3017 读不到/为 0、控制器无 getPabBuffValueByType、BuffType 枚举缺成员，都收 0。
    * @returns {number} 总容量（0 = 容量不可信，不触发离场）
    */
@@ -820,20 +819,36 @@ export const secretRealm = {
     var base = Number(conf && conf.dataConfig(3017)) || 0;
     if (!(base > 0)) return 0;
     var p = secretRealm.getPabController();
-    if (!p || typeof p.getPabBuffValueByType !== 'function') return base;
+    if (!p || typeof p.getPabBuffValueByType !== 'function') return 0;
     var GD = probe(SYM.modules.gameDefine + '.BuffType', () =>
       ns(game.get(SYM.modules.gameDefine)),
     );
     var BT = GD && (GD.BuffType || (GD.default && GD.default.BuffType));
     var extraType = BT && BT.PabExtraPackItemNum;
-    if (extraType == null) return base; // 增益类型枚举取不到 → 只算基础格（少报扩容，判满偏保守）
-    var extra; // 不给死初值：try 与 catch 两条路径各自赋值，旧 `= 0` 从未被读到
+    if (extraType == null) return 0;
     try {
-      extra = Number(p.getPabBuffValueByType(extraType)) || 0;
+      var raw = p.getPabBuffValueByType(extraType);
+      var extra = raw == null || raw === '' ? NaN : Number(raw);
+      return Number.isSafeInteger(extra) && extra >= 0 && Number.isSafeInteger(base + extra)
+        ? base + extra
+        : 0;
     } catch (e) {
-      extra = 0;
+      return 0;
     }
-    return base + (extra > 0 ? extra : 0);
+  },
+  /** 获取当前秘境控制器的原生退场入口，保留方法接收者；环境变化后旧入口不可再调用。 */
+  fightQuitAction() {
+    var p = secretRealm.getPabController();
+    if (!secretRealm.isPabBattleMap() || !p || typeof p.pabFightQuit !== 'function') return null;
+    var quit = p.pabFightQuit;
+    return function () {
+      if (
+        !secretRealm.isPabBattleMap() ||
+        secretRealm.getPabController() !== p ||
+        p.pabFightQuit !== quit
+      ) return false;
+      return quit.call(p);
+    };
   },
   /**
    * 行军到某瓦片（秘境 8521 MARCH_MOVE，req `{x,y}`）——「上平台」与「攻打 BOSS」同一个入口。

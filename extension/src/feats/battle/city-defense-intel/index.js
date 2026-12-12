@@ -412,6 +412,13 @@ function layoutNodeOf(comp) {
   return findNamed(comp && comp.node, 'BtnLayout');
 }
 
+var trackingControls = null;
+
+export function setCityTrackingControls(controls) {
+  trackingControls = controls;
+  if (installed) installed.controller.refreshTracking();
+}
+
 /**
  * 管理单个活动城市弹窗的请求、缓存、节点挂载与还原。
  * deps 可注入游戏 API、Cocos 和时钟，既隔离运行时漂移，也便于测试完整生命周期。
@@ -453,12 +460,13 @@ export function createIntelController(deps) {
       }
       if (previous.intelNode && previous.intelNode.destroy) previous.intelNode.destroy();
     } finally {
-      if (previous.button && previous.button.parent) {
-        previous.button.removeFromParent
-          ? previous.button.removeFromParent()
-          : previous.button.parent.removeChild(previous.button);
+      for (var button of [previous.button, previous.trackingButton]) {
+        if (!button) continue;
+        if (button.parent) {
+          button.removeFromParent ? button.removeFromParent() : button.parent.removeChild(button);
+        }
+        if (button.destroy) button.destroy();
       }
-      if (previous.button && previous.button.destroy) previous.button.destroy();
     }
   }
 
@@ -473,6 +481,20 @@ export function createIntelController(deps) {
     );
     var button = buttonComponent(view.button, ccApi);
     if (button) button._pressed = false;
+  }
+
+  function trackingFor(panel) {
+    if (view !== panel || panel.account !== mine() || panel.uid !== uidOf(panel.comp)) return null;
+    return deps.trackingControls || trackingControls;
+  }
+
+  function refreshTracking() {
+    if (!view || !view.trackingButton) return;
+    var controls = trackingFor(view);
+    var status = controls && controls.status(view.comp);
+    setText(view.trackingButton, status ? '停止跟踪' : '跟踪', ccApi);
+    var button = buttonComponent(view.trackingButton, ccApi);
+    if (button) button.interactable = status != null;
   }
 
   function mount(comp, uid, gen) {
@@ -531,19 +553,34 @@ export function createIntelController(deps) {
     }
     layout.addChild(button);
     setText(button, '查看', ccApi);
+    var trackingButton = cloneNode(ccApi, button, 'pocketcc_city_tracking');
     var touch = ccApi.Node.EventType ? ccApi.Node.EventType.TOUCH_END : 'touchend';
     if (button.on) button.on(touch, showDetail);
-    view = {
+    var panel = {
       comp: comp,
+      uid: uid,
+      account: mine(),
       root: root,
       layout: layout,
       button: button,
+      trackingButton: trackingButton,
       statusLabel: statusLabel,
       intelNode: intelNode,
       intelLabel: intelLabel,
       summaryText: '正在加载城防情报…',
       list: null,
     };
+    view = panel;
+    if (trackingButton) {
+      layout.addChild(trackingButton);
+      trackingButton.on(touch, function () {
+        var controls = trackingFor(panel);
+        if (!controls) return;
+        controls.toggle(comp);
+        refreshTracking();
+      });
+      refreshTracking();
+    }
     renderIntel(view.summaryText);
     return true;
   }
@@ -621,6 +658,7 @@ export function createIntelController(deps) {
   return {
     show: show,
     disable: hide,
+    refreshTracking: refreshTracking,
     request: request,
     cache: cache,
     inFlight: inFlight,

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const sourcePath = fileURLToPath(
   new URL('../../extension/src/feats/battle/quick-attack/index.js', import.meta.url),
@@ -15,6 +16,102 @@ function blockBetween(start, end) {
   assert.notEqual(to, -1, `缺少结束标记：${end}`);
   return source.slice(from, to);
 }
+
+test('迁城攻击：严格大于阈值、道具专用、确认落地才放行', async () => {
+  const target = { x: 10, y: 10, serverId: 1 };
+  const spot = { x: 11, y: 11 };
+  let pos = { x: 4, y: 10 };
+  let amount = 1;
+  let candidate = spot;
+  let reply = { ok: true };
+  let refresh = true;
+  let clock = 0;
+  let searches = 0;
+  const requests = [];
+  const notices = [];
+  const gate = runInNewContext(
+    'var relocationPending = false;\n' +
+      blockBetween('async function prepareCastleRelocation(', 'function actionEnergy()') +
+      '\nprepareCastleRelocation',
+    {
+      gameData: { myWorldPos: () => pos, itemAmount: () => amount },
+      worldMap: { selfServerId: () => 1, viewServerId: () => 1 },
+      CITY_BTN_ENEMY: 0,
+      currentAccount: () => 'me',
+      castlePid: () => 'enemy',
+      readCityTarget: () => target,
+      flowAlive: () => true,
+      ui: { toast: (message) => notices.push(message) },
+      cfg: { relocateDistance: 6, relocateBeforeAttack: true },
+      march: { canMarch: () => true },
+      defense: { ITEM_MOVE_CITY: 42, findRelocatableSpot: async () => (++searches, candidate) },
+      CMD_MOVE_CITY_POSITION: 911,
+      net: {
+        isSending: () => false,
+        sendGuarded: async (cmd, body) => (requests.push([cmd, { ...body }]), reply),
+      },
+      Date: { now: () => clock },
+      sleep: async (ms) => {
+        clock += ms;
+        if (refresh) pos = spot;
+      },
+    },
+  );
+  assert.equal(await gate(target, { _btnType: 0 }, 1), true);
+  assert.equal(searches, 0, '距离恰等于阈值不迁城');
+  pos = { x: 3, y: 10 };
+  amount = 0;
+  assert.equal(await gate(target, { _btnType: 0 }, 1), false);
+  amount = 1;
+  candidate = null;
+  assert.equal(await gate(target, { _btnType: 0 }, 1), false);
+  assert.deepEqual(requests, []);
+  candidate = spot;
+  reply = { ok: false };
+  assert.equal(await gate(target, { _btnType: 0 }, 1), false);
+  reply = { ok: true };
+  refresh = false;
+  assert.equal(await gate(target, { _btnType: 0 }, 1), false, '成功回执不能代替坐标更新');
+  assert.match(notices.at(-1), /未确认迁城落地/);
+  requests.length = 0;
+  refresh = true;
+  assert.equal(await gate(target, { _btnType: 0 }, 1), true);
+  assert.deepEqual(requests, [[911, { itemId: 42, amount: 1, isPurchase: 0, ...spot }]]);
+  const flow = blockBetween('async function attackFlow(', 'function configure(');
+  assert.equal(flow.match(/prepareCastleRelocation\(/g).length, 1);
+  assert.ok(flow.indexOf('prepareCastleRelocation(') < flow.indexOf('runNativeAutoStep('));
+});
+
+test('手动跟踪：只响应匹配 PID 的坐标和战区变化，换号清空', () => {
+  let account = 'me';
+  const jumps = [];
+  const state = runInNewContext(
+    "var trackedCastle = { account: 'me', pid: '42', x: 1, y: 2, z: 3 };\n" +
+      blockBetween('function onTrackedTiles(', 'var castleTrackingControls =') +
+      '\n({ update: (tile) => onTrackedTiles({ data: { pointInfos: [tile] } }), active: () => trackedCastle })',
+    {
+      aliveFn: () => true,
+      parseData: (data) => data,
+      currentAccount: () => account,
+      setCityTrackingControls() {},
+      castleTrackingControls: {},
+      nav: { flyTo: (point) => jumps.push({ ...point }) },
+    },
+  );
+  state.update({ p: { pid: 42 }, x: 1, y: 2, k: 3 });
+  state.update({ p: { pid: 43 }, x: 9, y: 9, k: 3 });
+  state.update({ p: { pid: 42 }, x: 1, y: 2, k: 4 });
+  state.update({ p: { pid: 42 }, x: 1, y: 2, k: 4 });
+  state.update({ p: { pid: 42 }, x: 2, y: 3, k: 4 });
+  assert.deepEqual(jumps, [
+    { x: 1, y: 2, z: 4, click: false },
+    { x: 2, y: 3, z: 4, click: false },
+  ]);
+  account = 'other';
+  state.update({ p: { pid: 42 }, x: 3, y: 3, k: 4 });
+  assert.equal(state.active(), null);
+  assert.equal(jumps.length, 2);
+});
 
 test('不满换兵：字段默认 80%，热更进入下一波 autoFill 且不绕过 PVP 雷神限制', () => {
   const fields = blockBetween('const REFILL_FIELDS = [', 'reactor.register({');
@@ -311,12 +408,12 @@ test('四按钮控制器：挂载、忙态、目标切换和共存节点生命�
   }
   class Button {}
   class Label {}
-  function makeButton() {
+  function makeButton(text = '') {
     const root = new Node('BtnAttack');
     root.button = { clickEvents: [{}], interactable: true };
     const content = new Node('New Layout');
     const labelNode = new Node('New Label');
-    labelNode.label = { string: '' };
+    labelNode.label = { string: text, node: labelNode };
     labelNode.removeComponent = function (name) {
       this.removed = name;
     };
@@ -327,11 +424,16 @@ test('四按钮控制器：挂载、忙态、目标切换和共存节点生命�
     return root;
   }
   const layout = new Node('BtnLayout');
-  const coexist = new Node('pocketcc_city_defense_detail');
+  const coexist = new Node('pocketcc_city_tracking');
   layout.addChild(coexist);
   const actions = [];
   const controller = createPanelButtonsController({
-    cc: { instantiate: makeButton, Button, Label, Node: { EventType: { TOUCH_END: 'touchend' } } },
+    cc: {
+      instantiate: () => makeButton(),
+      Button,
+      Label,
+      Node: { EventType: { TOUCH_END: 'touchend' } },
+    },
     onAction: (index) => actions.push(index),
   });
   const first = {};
@@ -357,4 +459,87 @@ test('四按钮控制器：挂载、忙态、目标切换和共存节点生命�
   assert.equal(layout.children[0], coexist);
   controller.hide();
   assert.deepEqual(layout.children, [coexist]);
+});
+
+test('城堡跟踪：只导航至手动选择的单个目标，支持取消、换号和停用', () => {
+  const flights = [];
+  let account = 'me';
+  let controls = null;
+  let onPush;
+  const { start, stop } = runInNewContext(
+    blockBetween('var trackedCastle =', 'async function prepareCastleRelocation(') +
+      blockBetween('function pause() {', '  disarmSkinSwap();') +
+      `}
+      ({ start: function (ctx) {
+        ${blockBetween('  ctx.on.push(PUSH_TILEINFO,', '  // 新版遗迹')}
+      }, stop: pause })`,
+    {
+      game: { get: () => ({ DATA: { UserData: { UID: account } } }) },
+      aliveFn: () => true,
+      CITY_BTN_ENEMY: 0,
+      readCityTarget: (comp) => comp.tileInfo,
+      worldMap: { viewServerId: () => 1 },
+      nav: { flyTo: (pos) => flights.push({ ...pos }) },
+      parseData: (data) => (typeof data === 'string' ? JSON.parse(data) : data),
+      setCityTrackingControls: (value) => (controls = value),
+    },
+  );
+  const ctx = {
+    on: {
+      push(cmd, callback) {
+        assert.equal(cmd, 10018);
+        onPush = callback;
+      },
+    },
+  };
+  const update = (...pointInfos) => onPush({ data: { pointInfos } });
+  const castle = (pid, type = 0) => ({
+    _btnType: type,
+    cityInfo: { pid },
+    node: { activeInHierarchy: true },
+    tileInfo: { x: 0, y: 2, serverId: 1 },
+  });
+  const tile = (pid, x = 1, k = 1) => ({ x, y: 2, k, p: { pid } });
+  const a = castle('A');
+  const b = castle('B');
+  assert.equal(controls, null);
+  start(ctx);
+  assert.equal(controls.status(castle('ally', 2)), null);
+  assert.equal(controls.status(a), false);
+  update(tile('A'));
+  controls.toggle(a);
+  assert.equal(controls.status(a), true);
+  onPush({ data: {} });
+  update(tile('B'), tile('A', 0), { ...tile('A'), k: null });
+  assert.deepEqual(flights, [], '不跟随其他城堡、未改变的位置或缺字段的更新');
+  onPush({ data: JSON.stringify({ pointInfos: [tile('B'), tile('A', 0, 2)] }) });
+  assert.deepEqual(flights, [{ x: 0, y: 2, z: 2, click: false }]);
+  update(tile('A', 0, 2));
+  assert.equal(flights.length, 1, '重复更新不导航');
+  controls.toggle(b);
+  assert.equal(controls.status(a), false);
+  assert.equal(controls.status(b), true);
+  update(tile('A'));
+  update(tile('B'));
+  assert.equal(flights.length, 2);
+  assert.deepEqual(flights[1], { x: 1, y: 2, z: 1, click: false });
+  controls.toggle(b);
+  update(tile('B', 2));
+  controls.toggle(a);
+  account = 'other';
+  update(tile('A'));
+  account = 'me';
+  assert.equal(controls.status(a), false);
+  controls.toggle(a);
+  stop();
+  update(tile('A'));
+  assert.equal(controls, null);
+  onPush = null;
+  start(ctx);
+  const reopened = castle('A');
+  assert.equal(controls.status(reopened), false);
+  assert.equal(flights.length, 2);
+  controls.toggle(reopened);
+  update(tile('A'));
+  assert.equal(flights.length, 3);
 });

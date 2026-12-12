@@ -361,17 +361,39 @@ test('D5 BOSS 捕获窗受击（避战档）：不打断捕获，保持让路', 
   }
 });
 
-// ── D6 v4 迁移契约（源码断言，同 1115 面板收口范式）──────────────────────
-test('D6 v4 迁移：driveWarnStand → 双域 select（勾过=两域 stand / 未勾=野外 evade+BOSS stand），旧键删除', () => {
-  const idx = readFileSync(path.join(featDir, 'index.js'), 'utf8');
-  assert.ok(idx.includes('if (from >= 4) return c;'), 'v4 迁移闸在位');
-  assert.ok(
-    idx.includes("out.driveWildEngage = out.driveWarnStand === true ? 'stand' : 'evade';"),
-    '勾过硬刚 → 野外 stand；未勾 → 野外 evade',
-  );
-  assert.ok(idx.includes("out.driveBossEngage = 'stand';"), 'BOSS 落新缺省硬刚');
-  assert.ok(idx.includes('delete out.driveWarnStand;'), '旧布尔键迁移后删除');
-  assert.ok(!idx.includes("key: 'driveWarnStand'"), '旧 checkbox 不得残留');
+test('D6 配置迁移：v3 拆分迎敌档，v4 升 v5 保留迎敌选择，v5 不重复迁移', async (t) => {
+  const setInterval = globalThis.setInterval;
+  // 注册功能时导入的常驻定时器不应阻止测试进程退出。
+  t.mock.method(globalThis, 'setInterval', (...args) => setInterval(...args).unref());
+  await import('../../extension/src/feats/activity/secret-realm/index.js');
+  const { reactor } = await import('../../extension/src/core/reactor.js');
+  const spec = reactor.list().find((s) => s.id === 'secretRealm');
+
+  for (const [legacy, wild] of [
+    [{ driveWarnStand: true }, 'stand'],
+    [{ driveWarnStand: false }, 'evade'],
+    [{}, 'evade'],
+  ]) {
+    const migrated = spec.migrate({ ...spec.defaults, ...legacy }, 3);
+    assert.equal(migrated.driveWildEngage, wild);
+    assert.equal(migrated.driveBossEngage, 'stand');
+    assert.equal(Object.hasOwn(migrated, 'driveWarnStand'), false);
+  }
+
+  const v4 = {
+    ...spec.defaults,
+    driveWildEngage: 'stand',
+    driveBossEngage: 'evade',
+    drivePetLevel: 0,
+  };
+  const v5 = spec.migrate(v4, 4);
+  assert.notEqual(v5, v4);
+  assert.equal(v5.driveWildEngage, 'stand');
+  assert.equal(v5.driveBossEngage, 'evade');
+  assert.equal(v5.drivePetPolicy, 'off');
+  assert.equal(Object.hasOwn(v5, 'drivePetLevel'), false);
+  assert.deepEqual(spec.migrate(v5, 5), v5, 'v5 不应把放弃抓宠重置为自动');
+  assert.ok(!spec.fields.some((field) => field.key === 'driveWarnStand'), '旧 checkbox 不得残留');
   const pilot = readFileSync(path.join(featDir, 'pilot.js'), 'utf8');
   assert.ok(!pilot.includes('warnStand'), 'pilot 不再读旧布尔档');
 });

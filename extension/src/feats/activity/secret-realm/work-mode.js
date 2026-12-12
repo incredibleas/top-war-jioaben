@@ -1,10 +1,11 @@
 /**
  * WORK 相位按点型策略（三-4：从 pilot.#enterWork/#workTick 抽出的纯决策层，离线可测）。
  *
- * 四种点型策略（与旧 if 分支逐位等价）：
- *   • 172 野怪 → monster：固定驻留 driveStayMonsterMs，等拍宠/交战结算；
- *   • 173 井 / 163 掉落箱 → resource：拿空当拍即走（判空由 pilot 喂 isEmpty，两路料源皆服务器结算后权威态），
- *     无驻留地板；拿不空受天花板 driveWorkMaxMs 兜底；
+ * 按点型执行驻留策略：
+ *   • 172 野怪 → 固定驻留 driveStayMonsterMs，等拍宠/交战结算；
+ *   • 173 井 → 常规驻留至少约 2s；用本点新鲜完整的未领取数调整时长，未知时靠可靠判空或上限离点；
+ *   • 163 掉落箱 → 拿空当拍即走，无驻留地板；拿不空受 driveWorkMaxMs 兜底；
+
  *   • 161 商店 → shop：动态驻留 max(基墙, 缺口×driveShopUnitMs) 封顶 基墙+driveShopExtraMs，
  *     驻留满后缺口未补再续留至多 driveShopExtraMs（分段轮询，补满当拍即走）；
  *   • 其余（176/177/178/174…）→ dwell：driveWorkDwellMs；BOSS 相关点加三条提前离点判据
@@ -23,6 +24,9 @@ import {
   PAB_BOSS_GUARD,
   PAB_BOSS_PLANE,
 } from './constants.js';
+
+const RESOURCE_MIN_MS = 2000;
+const RESOURCE_DEFAULT_MS = 8000;
 
 /**
  * 点型是否 BOSS 相关（与 pilot.isBossish 同口径；本文件自带一份避免反向 import pilot）。
@@ -51,10 +55,13 @@ export function enter(pt, f) {
   if (pt === PAB_MONSTER) {
     // 到 172 后本拍不重路由，等拍宠/交战把点数结算完
     patch.workUntil = now + (Number(t.driveStayMonsterMs) || 0);
-  } else if (pt === PAB_RESOURCE || pt === PAB_DROP) {
+  } else if (pt === PAB_RESOURCE) {
     patch.workMode = 'empty';
-    // 拿空当拍即走，无驻留地板（旧 resDwellMs 动态地板已废：判空两路料源皆服务器结算后态，地板属冗余驻留）
-    patch.workUntil = 0;
+    patch.workUntil = now + RESOURCE_MIN_MS;
+    const limit = Number.isFinite(d.resourceDwellMs) ? d.resourceDwellMs : RESOURCE_DEFAULT_MS;
+    patch.workDeadline = now + Math.max(RESOURCE_MIN_MS, limit);
+  } else if (pt === PAB_DROP) {
+    patch.workMode = 'empty';
     patch.workDeadline = now + t.driveWorkMaxMs;
   } else if (pt === PAB_SHOP) {
     // 驻留时长按缺口动态放宽：`max(基墙, 待补件数 × driveShopUnitMs)`。
@@ -90,7 +97,7 @@ export function enter(pt, f) {
  * @param {object} s 相位状态 {workMode,workUntil,workDeadline}
  * @param {object} f 事实包：
  *   now 毫秒；key 点位键；d 面板 drive 配置；t tuning；
- *   isEmpty 三路判空结果（empty 档）；
+ *   isEmpty 可靠判空结果（empty 档）；unclaimed 井的新鲜完整未领取数（未知为 null）；
  *   captureBusy/bossLeaveWhy/bossWin/bossLiveHere（BOSS 档提前离点判据，pilot 预先算好；
  *   empty 档只喂 bossWin：BOSS 窗中断，问题21②）；
  *   sausageHave/sausageTarget（shop 缺口续留）；shopGiveUp（刷店止损信号，四-2：true 时缺口也不续留）
@@ -112,12 +119,18 @@ export function tick(pt, s, f) {
         },
       };
     }
-    if (f.isEmpty) {
-      // 拿空当拍即走：判空两路（21522/21532 账归零 / 快照 rTime/iNum）皆服务器结算后权威态，
-      //   不存在「离队丢结算」窗，旧 settle 结算窗与动态驻留地板均属冗余驻留（已废）。
-      return { leave: true, sleep: 0 };
+    let deadline = s.workDeadline;
+    if (pt === PAB_RESOURCE) {
+      if (now < s.workUntil) {
+        return { leave: false, sleep: Math.min(t.driveScanMs, s.workUntil - now) };
+      }
+      if (Number.isInteger(f.unclaimed) && f.unclaimed >= 0) {
+        const arrivedAt = s.workUntil - RESOURCE_MIN_MS;
+        deadline = Math.min(deadline, arrivedAt + Math.max(RESOURCE_MIN_MS, f.unclaimed * 800 + 1100));
+      }
     }
-    if (now >= s.workDeadline) {
+    if (f.isEmpty) return { leave: true, sleep: 0 };
+    if (now >= deadline) {
       return {
         leave: true,
         sleep: 0,
@@ -127,7 +140,7 @@ export function tick(pt, s, f) {
         },
       };
     }
-    return { leave: false, sleep: Math.min(t.driveScanMs, s.workDeadline - now) };
+    return { leave: false, sleep: Math.min(t.driveScanMs, deadline - now) };
   }
   // dwell 相位：BOSS 点提前离点（不等满驻留）——现场瓦片判死或投喂窗且无石头可领
   if (bossish(pt)) {

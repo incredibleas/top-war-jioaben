@@ -205,6 +205,12 @@ export const PANEL_CSS = `
     /* placeholder（如 0=不限 的「不限」提示）：与打野 .pc-hln 同款亮色，避免浏览器默认浅灰看不清；聚焦时隐去 */
     .pc-row input[type=number]::placeholder{color:#cfe3ff;opacity:1;}
     .pc-row input[type=number]:focus::placeholder{color:transparent;}
+    .pc-number-grid{display:grid;grid-template-columns:repeat(var(--pc-number-cols),minmax(0,1fr));gap:8px;margin:8px 0 4px;}
+    .pc-number-grid > .pc-row{justify-content:flex-start;align-content:center;flex-wrap:wrap;gap:4px;margin:0;}
+    .pc-number-grid > .pc-row > span:first-child{flex:0 0 auto;white-space:nowrap;}
+    .pc-number-grid .pc-row input[type=number]{width:40px;min-width:0;padding-inline:3px;text-align:center;appearance:textfield;}
+    .pc-number-grid input[type=number]::-webkit-inner-spin-button,
+    .pc-number-grid input[type=number]::-webkit-outer-spin-button{appearance:none;margin:0;}
     .pc-row input[type=text].pc-fstr{width:140px;flex:0 0 auto;padding:3px 6px;border-radius:6px;box-sizing:border-box;
       border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.06);color:#e8eef7;font:inherit;
       font-variant-numeric:tabular-nums;}

@@ -339,6 +339,7 @@ export class BossEngine {
     //   已停在 176/177/178 上才发攻打行军（到平台后攻打仍照旧由本引擎接管）；非 BOSS 点一律让位，
     //   避免 drive 的 TO 行军与攻打行军互抢那一条 8521 在途位（见 pilot.js 文件头）。关掉 drive 时行为不变。
     const drv = env.cfg().drive;
+    if (g.edge('drive-low', drv?.enabled === true && drv.goal === 'low', 'low goal skips BOSS')) return;
     if (
       g.edge(
         'drive-driving',

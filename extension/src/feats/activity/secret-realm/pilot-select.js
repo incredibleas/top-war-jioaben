@@ -17,6 +17,7 @@ import {
   PAB_COMMON_PLANE,
   ST_PVP_READY,
   ST_PVP_FIGHTING,
+  QUALITY_HIGH,
 } from './constants.js';
 import { dist } from './util.js';
 
@@ -199,7 +200,7 @@ export function resolveHop(cands, goal, hopMaxDist) {
 
 /**
  * 选异能兽（竞品 `marchBeast` 主路，本地 entities 部分按 §3.1 全换视口 901）。
- * 归属闸用 `beastOwnedByMeOrFree`（double 比）。品质经 ctx.qualityFor 注入（未侦察回 null → 按 2 计）。
+ * 归属闸用 `beastOwnedByMeOrFree`（double 比）。品质经 ctx.qualityFor 注入；未确认不派车。
  * @param {Array} points
  * @param {{
  *   startPoint:{x:number,y:number}, minQuality?:number, maxDist?:number,
@@ -224,9 +225,8 @@ export function pickBeast(points, ctx) {
     if (Number(m.state) !== 0) continue;
     if (Array.isArray(m.teams) && m.teams.length > 0) continue;
     if (hasMarchTargeting(ctx.marches, p.x, p.y, policy)) continue;
-    const q = qualityFor(p.x, p.y);
-    const quality = q == null ? 2 : Number(q);
-    if (!(quality >= minQuality)) continue;
+    const quality = Number(qualityFor(p.x, p.y));
+    if (!Number.isFinite(quality) || !(quality > 0 && quality >= minQuality)) continue;
     const dd = dist(p.x, p.y, (ctx.startPoint || {}).x, (ctx.startPoint || {}).y);
     if (!(dd > 0 && dd <= maxDist)) continue;
     // 排序：quality desc, dist asc
@@ -245,19 +245,25 @@ export function pickBeast(points, ctx) {
 // ─────────── 阶段网关（§4，竞品 exitStage/shopStage/beastStage）───────────
 // 外部料（背包/BOSS 态/增益/buff_color）一律由 pilot 预解析进 ctx，网关只做纯布尔决策。
 
-/**
- * 收场判据（竞品 exitStageWant）。按 team_type 分级 + 整场到点兜底。
- * @param {{teamType:number, pieceShop:boolean, boss30:boolean, beastsFull:boolean, serverMSTime:number, fightEndTime:number}} ctx
- * @returns {boolean}
- */
+/** 目标达成与时钟无关；无法确认的证据不得当作已完成。 */
+export function goalComplete({ goal, pieceShop, boss30, beastsFull }) {
+  if (pieceShop !== true) return false;
+  if (goal === 'low') return true;
+  return boss30 === true && (goal === 'rank' || beastsFull === true);
+}
+
+/** 到点只停止日常采集，不算目标达成。 */
 export function exitStageWant(ctx) {
-  const tier =
-    ctx.teamType === 0
-      ? ctx.pieceShop
-      : ctx.teamType === 1
-        ? ctx.pieceShop && ctx.boss30
-        : ctx.pieceShop && ctx.boss30 && ctx.beastsFull;
-  return !!tier || Number(ctx.serverMSTime) >= Number(ctx.fightEndTime);
+  return goalComplete(ctx) || Number(ctx.serverMSTime) >= Number(ctx.fightEndTime);
+}
+
+/** 正式宠物策略只选史诗；无策略键时兼容旧版引擎夹具的 0～4 档。 */
+export function wildPetMinQuality(drive) {
+  if (drive.petPolicy === 'off') return 0;
+  if (drive.petPolicy === 'auto' || drive.petPolicy === 'priority') return QUALITY_HIGH;
+  if (drive.petLevel == null) return QUALITY_HIGH;
+  const n = Number(drive.petLevel);
+  return Number.isFinite(n) ? Math.max(0, Math.min(QUALITY_HIGH, Math.round(n))) : QUALITY_HIGH;
 }
 
 /**
@@ -274,23 +280,11 @@ export function shopStageWant(ctx) {
   return !ctx.bossOpeningSoon && (since > i || (ctx.nearEndWindow && since > 120));
 }
 
-/**
- * 可安心抓百兽判据（竞品 beastStageWant）。
- * 新知识：buffMap 中 buff_color==5 的增益数 ≥ 3 才算“安心”（§4.3）。
- * @param {{teamType:number, pieceShop:boolean, allBossCleared:boolean, cureOk:boolean, bandageOk:boolean, sausageOk:boolean, color5Count:number, beastsNotFull:boolean, bossIn90sWindow:boolean}} ctx
- * @returns {boolean}
- */
+/** 已兑换碎片，且 BOSS 全部终局，或补给到位且不在 BOSS 窗口。 */
 export function beastStageWant(ctx) {
-  if (!ctx.pieceShop) return false;
-  if (ctx.teamType === 0) return true;
   return (
-    ctx.allBossCleared &&
-    ctx.cureOk &&
-    ctx.bandageOk &&
-    ctx.sausageOk &&
-    Number(ctx.color5Count) >= 3 &&
-    ctx.beastsNotFull &&
-    !ctx.bossIn90sWindow
+    ctx.pieceShop &&
+    (ctx.allBossCleared || (ctx.cureOk && ctx.bandageOk && ctx.sausageOk && !ctx.bossWindow))
   );
 }
 
