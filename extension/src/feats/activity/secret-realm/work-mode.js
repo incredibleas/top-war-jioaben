@@ -3,11 +3,10 @@
  *
  * 按点型执行驻留策略：
  *   • 172 野怪 → 固定驻留 driveStayMonsterMs，等拍宠/交战结算；
- *   • 173 井 → 常规驻留至少约 2s；用本点新鲜完整的未领取数调整时长，未知时靠可靠判空或上限离点；
+ *   • 173 井 → 给队友保留面板窗口；本点可靠判空可提前走，在途领取可等到应答超时；
  *   • 163 掉落箱 → 拿空当拍即走，无驻留地板；拿不空受 driveWorkMaxMs 兜底；
 
- *   • 161 商店 → shop：动态驻留 max(基墙, 缺口×driveShopUnitMs) 封顶 基墙+driveShopExtraMs，
- *     驻留满后缺口未补再续留至多 driveShopExtraMs（分段轮询，补满当拍即走）；
+ *   • 161 商店 → 给队友保留面板窗口，不因补货止损提前结束，也不因静态缺口续留；
  *   • 其余（176/177/178/174…）→ dwell：driveWorkDwellMs；BOSS 相关点加三条提前离点判据
  *     （现场瓦片判死/投喂交接、全图无窗且本点无活、拍宠让路），分段轮询不睡满。
  *
@@ -25,7 +24,7 @@ import {
   PAB_BOSS_PLANE,
 } from './constants.js';
 
-const RESOURCE_MIN_MS = 2000;
+const RESOURCE_MIN_MS = 4000;
 const RESOURCE_DEFAULT_MS = 8000;
 
 /**
@@ -64,16 +63,8 @@ export function enter(pt, f) {
     patch.workMode = 'empty';
     patch.workDeadline = now + t.driveWorkMaxMs;
   } else if (pt === PAB_SHOP) {
-    // 驻留时长按缺口动态放宽：`max(基墙, 待补件数 × driveShopUnitMs)`。
-    //   香肠 buy_times=1、一根一刷，买满 10 根需 ≈9 刷——固定 25s 盖不住（实证只买到 7 根）。
     const baseMs = Number.isFinite(d.shopDwellMs) ? d.shopDwellMs : t.driveShopDwellMs;
-    const need = Math.max(0, (Number(t.driveSausageTarget) || 0) - (f.sausageHave || 0));
-    // 动态驻留套总天花板 `基墙 + driveShopExtraMs`：target 被配大时不致线性失控久停
-    const ms = Math.min(
-      Math.max(baseMs, need * (Number(t.driveShopUnitMs) || 0)),
-      baseMs + (Number(t.driveShopExtraMs) || 0),
-    );
-    patch.workUntil = now + ms;
+    patch.workUntil = now + baseMs;
     patch.shopErrandDone = true;
     patch.shopLastAt = now;
     // 账本：到店就记 time（秒）+ visited=1（真到店，锚点建账播的初值不算）
@@ -119,14 +110,13 @@ export function tick(pt, s, f) {
         },
       };
     }
-    let deadline = s.workDeadline;
+    const deadline = s.workDeadline;
     if (pt === PAB_RESOURCE) {
       if (now < s.workUntil) {
         return { leave: false, sleep: Math.min(t.driveScanMs, s.workUntil - now) };
       }
-      if (Number.isInteger(f.unclaimed) && f.unclaimed >= 0) {
-        const arrivedAt = s.workUntil - RESOURCE_MIN_MS;
-        deadline = Math.min(deadline, arrivedAt + Math.max(RESOURCE_MIN_MS, f.unclaimed * 800 + 1100));
+      if (f.pickupPending && now < deadline + t.driveScanMs * 2) {
+        return { leave: false, sleep: Math.min(t.driveScanMs, deadline + t.driveScanMs * 2 - now) };
       }
     }
     if (f.isEmpty) return { leave: true, sleep: 0 };
@@ -141,6 +131,9 @@ export function tick(pt, s, f) {
       };
     }
     return { leave: false, sleep: Math.min(t.driveScanMs, deadline - now) };
+  }
+  if (pt === PAB_MONSTER && (f.captureBusy || f.pveBusy)) {
+    return { leave: false, sleep: t.driveScanMs };
   }
   // dwell 相位：BOSS 点提前离点（不等满驻留）——现场瓦片判死或投喂窗且无石头可领
   if (bossish(pt)) {
@@ -177,27 +170,8 @@ export function tick(pt, s, f) {
   } else if (s.workUntil && now < s.workUntil) {
     return { leave: false, sleep: s.workUntil - now };
   }
-  // 商店缺口续留：到点但香肠仍未补满 → 最多再延 driveShopExtraMs 后强制离店（仍受三重永动闸约束）；
-  //   shopGiveUp（四-2 刷店连续未命中止损）时不续留，当拍即走（pilot 已同步截短 workUntil）
-  if (pt === PAB_SHOP) {
-    const target = Number(t.driveSausageTarget) || 0;
-    const have = f.sausageHave || 0;
-    if (have < target && !f.shopGiveUp) {
-      const extra = Number(t.driveShopExtraMs) || 0;
-      const ceiling = (s.workUntil || now) + extra;
-      // 同 BOSS 窗：分段轮询，补满当拍即可离店，不空等到 ceiling
-      if (now < ceiling) {
-        return { leave: false, sleep: Math.min(t.driveScanMs, ceiling - now) };
-      }
-      return {
-        leave: true,
-        sleep: 0,
-        log: {
-          tpl: 'pilot: shop %s sausage still short (%d/%d) after extra %ds, force leave. reason=shop_extra_ceiling',
-          args: [f.key, have, target, Math.round(extra / 1000)],
-        },
-      };
-    }
+  if (pt === PAB_SHOP && f.shopPending && now < s.workUntil + t.driveScanMs * 2) {
+    return { leave: false, sleep: Math.min(t.driveScanMs, s.workUntil + t.driveScanMs * 2 - now) };
   }
   return { leave: true, sleep: 0 };
 }

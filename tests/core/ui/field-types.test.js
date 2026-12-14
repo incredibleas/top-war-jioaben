@@ -1407,6 +1407,14 @@ test('number：百分比显示上下界，保存时同步说明，重新渲染�
   assert.equal(calls.commit, 4);
 });
 
+test('number change：钳制到 max（端口等有上限字段）', () => {
+  const input = { value: '70000' };
+  const { ctx } = numCtx({ key: 'n', min: 1, max: 65535 }, { n: 7391 });
+  numEv().run({ target: input }, ctx);
+  assert.equal(ctx.c.n, 65535);
+  assert.equal(input.value, 65535);
+});
+
 test('number change：非法值回落 defaults', () => {
   const input = { value: 'abc' };
   const { ctx } = numCtx({ key: 'n', min: 0 }, { n: 0 }, { n: 7 });

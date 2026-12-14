@@ -258,21 +258,36 @@ export class ShopEngine {
     if (g.edge('realm-off', !env.realmActive(), 'not in pab realm')) return tuning.shopSweepMs;
     // 换场复位先于一切业务闸：引擎长期存活跨场，不复位则刷新预算/进度账/去重表跨场累计
     this.#syncMatch(env.secret.getRoomBaseInfo());
+    // 终局闸：大BOSS 死局收场后本场一律不再买（含已停在店里的情况）——用户口径「打完大BOSS就不再从商店自动购买」。
+    if (
+      g.edge(
+        'endgame',
+        typeof env.endgameActive === 'function' && env.endgameActive(),
+        'final BOSS dead, shop purchases stopped for this match',
+      )
+    )
+      return tuning.shopSweepMs;
     const sc = env.cfg().shop;
     // 补货总闸（只管低保之外的补货）：
     //   ① 持有清单里任一行勾了「店」渠道（sc.enabled）→ 用户显式要求的补货；
     //   ② **自动驾驶开着（drive.enabled）** → 车会自己开到店，不买白跑一趟；自动驾驶即「替我开去商店」的
-    //      意图表达，故没勾「店」渠道时也允许到店自动购买。
+    //      意图表达，故没勾「店」渠道时也允许到店自动购买；
+    //   ③ **香肠（41011）低于默认目标** → 独立的香肠补满档（不再要求自动驾驶：停店即买，见 #grabSausage）。
     //   低保（type3）前置闸**不受本总闸约束**——系统默认行为，队长/队员同权（见 #floorOwedWhy）。
     const dv = env.cfg().drive;
     const autoBuy = !!(dv && dv.enabled);
-    const restock = !!(sc && sc.enabled) || autoBuy;
+    const sausageTarget = Number(tuning.driveSausageTarget) || 0;
+    const sausageNeed =
+      sausageTarget > 0 &&
+      env.bigBossEnded?.() !== true &&
+      env.secret.getItemNumById(ITEM_SAUSAGE) < sausageTarget;
+    const restock = !!(sc && sc.enabled) || autoBuy || sausageNeed;
     const floorOwed = this.#floorOwedQuick();
     if (
       g.edge(
         'master-off',
         !restock && !floorOwed,
-        'pickItems no shop channel, drive off, floor secured',
+        'pickItems no shop channel, drive off, sausage full, floor secured',
       )
     ) {
       return tuning.shopSweepMs;
@@ -282,12 +297,12 @@ export class ShopEngine {
       this.#loadedXY = '';
       g.edge('docked', false, '');
       // 没停在商店点：
-      //   · 自动驾驶开着 **或低保还欠** → **短轮询**：车随时可能到店（队员由队长带到店也是同一个驻留窗），
+      //   · 自动驾驶开着 / 香肠缺口 / 低保还欠 → **短轮询**：车随时可能到店（队员由队长带到店也是同一个驻留窗），
       //     而到店只停 driveShopDwellMs（默认 25s），本引擎若睡满 shopSweepMs（10 分钟）就错过了整个驻留窗
       //     = 用户口径「到店也不买货」；
-      //   · 手动档且低保已买到 → 保守长睡，等玩家把队开到店里再醒（本引擎绝不主动开车）。
+      //   · 手动档且香肠已满、低保已买到 → 保守长睡，等玩家把队开到店里再醒（本引擎绝不主动开车）。
       //   闸名用 not-docked：实战最高危路径「到店也不买」就靠这条 + detail 定性。
-      const shortPoll = autoBuy || floorOwed;
+      const shortPoll = autoBuy || sausageNeed || floorOwed;
       g.edge(
         'not-docked',
         true,
@@ -471,14 +486,18 @@ export class ShopEngine {
       return false;
     }
     const buyBalance = env.secret.getItemNumById(cur0.buyId);
-    // drive 模式下香肠(41011) 由 #grabSausage 独占补满（含 driveSausageRefreshMax 预算刷店）；
-    //   通用清单不得重复处理该品目——否则 #grabSausage soldOut 不再置 done 后，本路径的裸
-    //   #sendRefresh 会绕过预算把刷币刷干（手动档 #grabSausage 空转，故仅在 drive 开启时让位）。
+    // 香肠(41011) 由 #grabSausage 独占补满（含 driveSausageRefreshMax 预算刷店），低于默认目标时生效
+    //   （不再要求自动驾驶：停店即买）；通用清单不得重复处理该品目——否则 #grabSausage soldOut 不再置 done 后，
+    //   本路径的裸 #sendRefresh 会绕过预算把刷币刷干。持有已达标时交回通用清单（尊重用户更大的目标）。
+    const sausageTarget = Number(tuning.driveSausageTarget) || 0;
+    const sausageManaged =
+      sausageTarget > 0 && env.secret.getItemNumById(ITEM_SAUSAGE) < sausageTarget;
+    // 补货总闸（低保之外的部分）：清单任一行勾「店」或自动驾驶开启或香肠待补；三者皆无 → 本轮补货不动作。
     const driveOn = !!(env.cfg().drive && env.cfg().drive.enabled);
-    // 补货总闸（低保之外的部分）：清单任一行勾「店」或自动驾驶开启；两者皆无 → 本轮补货不动作。
     const sc = env.cfg().shop;
-    if (!(sc && sc.enabled) && !driveOn) return false;
-    if (this.#grabSausage(cur, buyBalance)) return true;
+    const bossEnded = env.bigBossEnded?.() === true;
+    if (!(sc && sc.enabled) && !driveOn && (bossEnded || !sausageManaged)) return false;
+    if (!bossEnded && this.#grabSausage(cur, buyBalance)) return true;
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (k.indexOf(KEY_ITEM) !== 0) continue;
@@ -486,7 +505,11 @@ export class ShopEngine {
       if (!e || Number(e.shop) !== 1) continue; // 只看商店补货渠道勾选
       const itemId = Number(k.slice(KEY_ITEM.length));
       if (!(itemId > 0)) continue;
-      if (driveOn && itemId === ITEM_SAUSAGE) continue; // 香肠由 #grabSausage 预算化独占，见上
+      if ((sausageManaged || bossEnded) && itemId === ITEM_SAUSAGE) continue;
+      if (itemId === 41006) {
+        if (this.#grabStrongBait(cur, e.max, buyBalance)) return true;
+        continue;
+      }
       const specs = this.#specsOf(itemId);
       if (!specs.length) continue;
       /** @type {number[]} 本店在售且本会话未降级的货行 */
@@ -589,6 +612,47 @@ export class ShopEngine {
     return false;
   }
 
+  canAffordItem(item) {
+    const currency = this.#currency();
+    if (!currency) return false;
+    const balance = this.#env.secret.getItemNumById(currency.buyId);
+    return this.#specsOf(item).some((spec) => {
+      const cost = Number(this.#row(spec)?.cost);
+      return cost > 0 && balance >= cost;
+    });
+  }
+
+  #grabStrongBait(cur, max, balance) {
+    const item = 41006;
+    const have = this.#env.secret.getItemNumById(item);
+    const target = this.#targetLimit(item, max);
+    const room = Math.min(this.#carryRoom(item), target > 0 ? target - have : Infinity);
+    if (room < 1) return false;
+    let refreshPrice = Infinity;
+    let inStock = false;
+    for (const spec of this.#specsOf(item)) {
+      if (this.#done[spec]) continue;
+      const row = this.#row(spec);
+      const cost = Number(row?.cost);
+      const quota = Number(row?.buy_times);
+      if (!(cost > 0 && quota > 0)) continue;
+      if (spec in this.#items && quota > this.#items[spec]) {
+        inStock = true;
+        const qty = Math.min(room, quota - this.#items[spec], Math.floor(balance / cost));
+        if (qty > 0) return this.#sendBuy(cur, spec, qty, 0, this.#bought[spec] || 0);
+      }
+      if (Number(row.type) !== 3) refreshPrice = Math.min(refreshPrice, cost);
+    }
+    if (inStock || !Number.isFinite(refreshPrice) || !(balance >= refreshPrice)) {
+      this.#note(
+        'bait-buy' + cur.key,
+        'shop: strong bait cannot buy one (stock, price or balance).',
+      );
+      return false;
+    }
+    return this.#refreshFor(cur, 'strong bait', item);
+  }
+
   /**
    * 惰性建货表索引（表静态，每会话一次）：`itemId → specId 列表` + `type3 行清单`。
    * 表未就绪/抛错/空表 → 返回 false 且不落缓存（下拍可重建）。
@@ -644,7 +708,7 @@ export class ShopEngine {
    * @returns {boolean}
    */
   #floorOwedQuick() {
-    if (this.#floorGot) return false;
+    if (this.#floorGot || this.#env.boxBoughtThisMatch?.()) return false;
     if (!this.#ensureIndex()) return false;
     const list = this.#type3Specs || [];
     for (let i = 0; i < list.length; i++) {
@@ -663,7 +727,7 @@ export class ShopEngine {
    * @returns {string} ''|'buy'|'broke'|'carry'|'noshelf'
    */
   #floorOwedWhy(balance) {
-    if (this.#floorGot) return '';
+    if (this.#floorGot || this.#env.boxBoughtThisMatch?.()) return '';
     if (!this.#ensureIndex()) return '';
     const list = this.#type3Specs || [];
     let why = '';
@@ -823,16 +887,15 @@ export class ShopEngine {
 
   /**
    * 香肠（41011 全素香肠）的**默认补满**：目标持有量 `tuning.driveSausageTarget`(10)。
-   *   只在**自动驾驶开着**时生效（手动档不篡改用户意图）：人已停在本店、背包香肠不足目标就买一笔，
-   *   直到买满或本店额度耗尽。香肠是投喂 BOSS 的硬通货，故不受持有清单「店」勾选控制。
+   *   与自动驾驶解耦：队伍停在商店就补到目标（不要求 drive.enabled 或持有清单勾选），
+   *   直到买满或本店额度耗尽。香肠是投喂 BOSS 的硬通货，故不受持有清单「店」勾选控制；
+   *   终局（大BOSS 死后）由 #tick 的 endgame 闸整体停购。
    * @param {{x:number,y:number,key:string}} cur 当前商店点
    * @param {number} buyBalance 购买币余额
    * @returns {boolean} true=这一拍发出了一笔购买
    */
   #grabSausage(cur, buyBalance) {
     const env = this.#env;
-    const dv = env.cfg().drive;
-    if (!dv || !dv.enabled) return false;
     const target = Number(tuning.driveSausageTarget) || 0;
     if (!(target > 0)) return false;
     const have = env.secret.getItemNumById(ITEM_SAUSAGE);
@@ -941,38 +1004,31 @@ export class ShopEngine {
    * @param {string} what 目标品描述（日志用）
    * @returns {boolean} true=本拍发出了一笔 8543
    */
-  #refreshFor(cur, what) {
+  #refreshFor(cur, what, item = ITEM_SAUSAGE) {
     const env = this.#env;
+    const sausage = item === ITEM_SAUSAGE;
+    const key = sausage ? cur.key : cur.key + ':' + item;
+    if (env.secret.isSecretSending(CMD_SHOP_REFRESH)) return false;
     // 四-2 止损：本店已连续刷不中目标品 → 本场不再烧币（离店信号已经 env.shopRefreshGiveUp 发给 pilot）
-    if (this.#refreshGaveUp[cur.key]) return false;
+    if (this.#refreshGaveUp[key]) return false;
     const max = Number(tuning.driveSausageRefreshMax) || 0;
-    if (!(max > 0)) {
-      // 预算闸关（用户配 0）：不在架/额度买完也无刷可用 → 止损离店（问题6/20）
-      this.#giveUpShop(cur, 'refresh_budget_off');
-      return false;
-    }
-    const tries = Number(this.#refreshTries[cur.key]) || 0;
+    const tries = Number(this.#refreshTries[key]) || 0;
     if (tries >= max) {
-      // 预算烧尽的成因有「不在架」与「本店额度买完」两种（需求 2 后不只前者），统一措辞为 short
-      this.#note(
-        'rmax' + cur.key,
-        'shop: ' + what + ' still short at ' + cur.key + ' after ' + max + ' refreshes, give up.',
-      );
-      this.#giveUpShop(cur, 'refresh_budget_spent');
+      this.#note('rmax' + key, 'shop: ' + what + ' refresh budget exhausted at ' + cur.key);
+      if (sausage) this.#giveUpShop(cur, max > 0 ? 'refresh_budget_spent' : 'refresh_budget_off');
       return false;
     }
     const cur0 = this.#currency();
     if (!cur0) return false;
     const rcost = this.#refreshCost();
-    if (rcost > 0 && env.secret.getItemNumById(cur0.refreshId) < rcost) {
-      this.#note('rcur' + cur.key, 'shop: ' + what + ' still short, no refresh currency.');
-      // 缺刷新币是硬约束（刷不了也买不了）：旧实现只 note 不回灌，车白等 extra 续留窗（问题6/20）
-      this.#giveUpShop(cur, 'no_refresh_currency');
+    if (!(rcost > 0) || env.secret.getItemNumById(cur0.refreshId) < rcost) {
+      this.#note('rcur' + key, 'shop: ' + what + ' still short, no refresh currency.');
+      if (sausage) this.#giveUpShop(cur, 'no_refresh_currency');
       return false;
     }
-    this.#refreshTries[cur.key] = tries + 1;
+    this.#refreshTries[key] = tries + 1;
     env.log.info('shop: %s short at %s, refreshing (%d/%d).', what, cur.key, tries + 1, max);
-    return this.#sendRefresh(cur, true);
+    return this.#sendRefresh(cur, item, key);
   }
 
   /**
@@ -1034,11 +1090,11 @@ export class ShopEngine {
   /**
    * 发一次 8543 刷新（扣 1 刷新币）。成功用应答 items 刷新 getTime（非 type3 归零）→ 下一拍能继续买。
    * @param {{x:number,y:number,key:string}} cur 当前商店点
-   * @param {boolean} [forSausage] 是否香肠预算刷（#refreshFor 路径）：是则更新连续未命中账，
-   *   达 driveSausageRefreshMissMax 触发止损（本店停刷 + 通知 pilot 提前离店，四-2）
+   * @param {number} [item] 预算刷新的目标道具
+   * @param {string} [key] 店铺与道具的预算键
    * @returns {boolean}
    */
-  #sendRefresh(cur, forSausage) {
+  #sendRefresh(cur, item, key) {
     const env = this.#env;
     if (env.secret.isSecretSending(CMD_SHOP_REFRESH)) return false;
     // 节流时间戳在**发起时**就推进（不能只在成功路径推进，否则旧值不挪会把调度压到下限）
@@ -1052,34 +1108,32 @@ export class ShopEngine {
         this.#items = this.#parseItems(r);
         this.#markLedger(cur);
         env.log.info('shop: refreshed %s.', cur.key);
-        // 四-2 命中率止损：只对香肠预算刷记账；刷出香肠货位=命中清零，连续未命中达阈 → 本店停刷 + 离店信号
-        if (forSausage) {
-          const sSpecs = this.#specsOf(ITEM_SAUSAGE) || [];
+        if (item) {
+          const sSpecs = this.#specsOf(item);
           let onShelf = false;
           for (let i = 0; i < sSpecs.length; i++) {
             // 与 #grabSausage 同口径：已降级的货行不算命中，否则 miss 恒清零、止损永不触发（会烧干刷新预算）
             if (this.#done[sSpecs[i]]) continue;
-            if (sSpecs[i] in this.#items) {
+            if (Number(this.#row(sSpecs[i])?.buy_times) > this.#items[sSpecs[i]]) {
               onShelf = true;
               break;
             }
           }
           const step = refreshMissStep(
-            this.#refreshMiss[cur.key],
+            this.#refreshMiss[key],
             onShelf,
             Number(tuning.driveSausageRefreshMissMax) || 0,
           );
-          this.#refreshMiss[cur.key] = step.miss;
-          if (step.giveUp && !this.#refreshGaveUp[cur.key]) {
-            this.#refreshGaveUp[cur.key] = 1;
+          this.#refreshMiss[key] = step.miss;
+          if (step.giveUp && !this.#refreshGaveUp[key]) {
             env.log.info(
-              'shop: sausage still off-shelf at %s after %d consecutive refreshes, stop refreshing and leave. reason=refresh_miss_stop',
+              'shop: item %d off-shelf at %s after %d refreshes. reason=refresh_miss_stop',
+              item,
               cur.key,
               step.miss,
             );
-            // 账本的 sausageShelf=0 已由 #markLedger 按应答 items 回写（喂 pilot #shopAllTried 白跑惩罚）；
-            //   这里只发「提前离店」信号，防重派靠 pilot 离站时的 #consume（10min）。
-            if (typeof env.shopRefreshGiveUp === 'function') env.shopRefreshGiveUp(cur.key);
+            if (item === ITEM_SAUSAGE) this.#giveUpShop(cur, 'refresh_miss_stop');
+            else this.#refreshGaveUp[key] = 1;
           }
         }
         this.#kickSoon();

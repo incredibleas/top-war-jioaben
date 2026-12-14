@@ -2,7 +2,7 @@
 // 契约（用户拍板口径）：
 //   · 主动 901 扫图只收「单跳车程内」（hopMaxSec×driveMapUPS，与打野派车同尺）的 172/state=0 野生点，
 //     不为打四星扩圈、不改最长车程限制；扫图受 scoutViewGapMs 间隔闸；
-//   · 真「先 8536 后 8537」链：新点恒先免费预检；应答带 beastId 直接囤（不花道具）；
+//   · 先读原生侦察缓存；未命中才免费 8536，付费 8537 前再读原生缓存；应答带 beastId 直接囤；
 //     有兽无 beastId（{beastType,pveId}）记 paidPending，花道具闸（速率+库存）开时 8537 补探；
 //     空应答（场上无兽）进 scoutReQueryMs 重查冷却；
 //   · 41001 产量巨大不设余量预算：库存>0 即可花，库存 0 只免费预检不烧道具；
@@ -29,6 +29,8 @@ globalThis.chrome = globalThis.chrome || {
   runtime: { id: 'test', sendMessage() {}, getURL: (s) => s, onMessage: { addListener() {} } },
 };
 
+const { game } = await import('../../extension/src/core/game.js');
+const { secretRealm } = await import('../../extension/src/feats/activity/secret-realm/api.js');
 const { ScoutEngine } = await import('../../extension/src/feats/activity/secret-realm/scout.js');
 const C = await import('../../extension/src/feats/activity/secret-realm/constants.js');
 
@@ -146,11 +148,14 @@ test('S1 主动扫图单跳圈：无 push 候选→901 以当前位置为中心�
       '以当前停泊点为中心',
     );
     assert.deepEqual(rig.views[0].opt, { width: 20, height: 30, viewLevel: 1 }, '与 pilot 同参');
+    const notified = [];
+    rig.env.scoutPurpleFound = () => notified.push(rig.eng.qualityAt(110, 100));
     await rig.step(600); // 过 in-flight 退避 → 候选择优发 8536
     assert.equal(infos(rig).length, 1, '只有圈内空闲野生点进候选');
     assert.deepEqual(infos(rig)[0].data, { x: 110, y: 100 });
     assert.equal(scouts(rig).length, 0, '缺省应答已侦察（带 beastId）→ 不花道具');
     assert.equal(rig.eng.qualityAt(110, 100), 4, '免费预检囤到四星情报');
+    assert.deepEqual(notified, [4], '免费应答先落地紫宠，再通知重评');
     assert.equal(rig.eng.qualityAt(150, 100), null, '圈外点不探不囤');
   } finally {
     rig.eng.stop();
@@ -194,6 +199,8 @@ test('S4 8536 优先链：预检带 beastId 直接囤不花道具；有兽无 be
         : { code: 0, data: { beastType: 2, pveId: 502119, beastId: 39 } },
   });
   try {
+    const notified = [];
+    rig.env.scoutPurpleFound = () => notified.push(rig.eng.qualityAt(110, 100));
     rig.push([tile(110, 100)]);
     await rig.step(T.scoutScanMs); // push 不 kick，兜底拍到点择优
     assert.equal(infos(rig).length, 1, '新点恒先免费预检');
@@ -204,6 +211,7 @@ test('S4 8536 优先链：预检带 beastId 直接囤不花道具；有兽无 be
     assert.equal(rig.eng.qualityAt(110, 100), 4);
     await rig.step(T.scoutGapMs + T.scoutScanMs);
     assert.equal(rig.sent.length, 2, '已侦察是终态：速率闸到点也不重探同点');
+    assert.deepEqual(notified, [4], '只有成功付费确认紫宠时才通知一次');
   } finally {
     rig.eng.stop();
   }
@@ -321,6 +329,111 @@ test('S10 换场复位：fightBeginTime 变化清缓存/拉黑，同坐标可重
     // 复位拍同拍即重探（快照仍新鲜）：已侦察终态本永不重探，同坐标再发 8536 即证旧缓存已清
     assert.equal(infos(rig).length, 2, '换场后同坐标允许重探（旧情报不作数）');
     assert.equal(rig.eng.qualityAt(110, 100), 4, '重探后囤的是新一场情报');
+  } finally {
+    rig.eng.stop();
+  }
+});
+
+test('原生适配口只读当前实例的 getScoutInfo(x, y)，未就绪或没有 beastId 返回 null', (t) => {
+  let inst = null;
+  function EnigmaBeastController() {}
+  EnigmaBeastController.getInstance = () => inst;
+  t.mock.method(game, 'get', (name) =>
+    name === 'EnigmaBeastController' ? { default: EnigmaBeastController } : null,
+  );
+  assert.equal(secretRealm.getScoutBeastId(110, 100), null);
+  inst = {
+    getScoutInfo(x, y) {
+      assert.equal(this, inst);
+      assert.deepEqual([x, y], [110, 100]);
+      return { beastId: 39 };
+    },
+  };
+  const read = t.mock.method(inst, 'getScoutInfo');
+  assert.equal(secretRealm.getScoutBeastId(110, 100), 39);
+  assert.deepEqual(read.mock.calls[0].arguments, [110, 100]);
+  inst = { getScoutInfo: () => ({ beastType: 2 }) };
+  assert.equal(secretRealm.getScoutBeastId(110, 100), null);
+});
+
+test('原生命中不发免费或付费请求，只有紫宠在落地后通知且不重复', async (t) => {
+  const rig = await boot(t, { stock: 0, view: false });
+  try {
+    const reads = [];
+    const notified = [];
+    rig.env.secret.getScoutBeastId = (x, y) => {
+      reads.push([x, y]);
+      return x === 110 ? 39 : 24;
+    };
+    rig.env.scoutPurpleFound = () => notified.push(rig.eng.qualityAt(110, 100));
+    rig.push([tile(110, 100), tile(112, 100)]);
+    await rig.step(T.scoutScanMs);
+    assert.deepEqual(reads, [
+      [110, 100],
+      [112, 100],
+    ]);
+    assert.equal(rig.eng.qualityAt(112, 100), 3);
+    assert.deepEqual(notified, [4]);
+    rig.push([tile(110, 100)]);
+    await rig.step(T.scoutScanMs);
+    assert.deepEqual(notified, [4]);
+    assert.equal(rig.sent.length, 0);
+  } finally {
+    rig.eng.stop();
+  }
+});
+
+test('8536 后同步到本机的侦察情报在付费前复查命中，不发 8537', async (t) => {
+  const rig = await boot(t, {
+    view: false,
+    resp: () => ({ code: 0, data: { beastType: 2, pveId: 502119 } }),
+  });
+  try {
+    let nativeId = null;
+    const notified = [];
+    rig.env.secret.getScoutBeastId = () => nativeId;
+    rig.env.scoutPurpleFound = () => notified.push(rig.eng.qualityAt(110, 100));
+    rig.push([tile(110, 100)]);
+    await rig.step(T.scoutScanMs);
+    assert.deepEqual(
+      rig.sent.map((s) => s.cmd),
+      [C.CMD_BEAST_INFO],
+    );
+    assert.deepEqual(notified, []);
+    nativeId = 39;
+    await rig.step(600);
+    assert.deepEqual(notified, [4]);
+    assert.deepEqual(
+      rig.sent.map((s) => s.cmd),
+      [C.CMD_BEAST_INFO],
+    );
+  } finally {
+    rig.eng.stop();
+  }
+});
+
+test('停用再启动时，旧的 8536 应答不能污染当前缓存或通知紫宠', async (t) => {
+  let reply;
+  const pending = new Promise((resolve) => {
+    reply = resolve;
+  });
+  const rig = await boot(t, { view: false, resp: () => pending });
+  try {
+    const notified = [];
+    rig.env.scoutPurpleFound = () => notified.push(rig.eng.qualityAt(110, 100));
+    rig.push([tile(110, 100)]);
+    await rig.step(T.scoutScanMs);
+    assert.equal(infos(rig).length, 1);
+    rig.eng.stop();
+    rig.eng.start({ on: { push: (cmd, fn) => rig.handlers.set(cmd, fn) } });
+    reply({ code: 0, data: { beastId: 39 } });
+    await flush();
+    assert.equal(rig.eng.qualityAt(110, 100), null);
+    assert.deepEqual(notified, []);
+    rig.env.secret.getScoutBeastId = () => 39;
+    rig.push([tile(110, 100)]);
+    await rig.step(T.scoutScanMs);
+    assert.deepEqual(notified, [4]);
   } finally {
     rig.eng.stop();
   }

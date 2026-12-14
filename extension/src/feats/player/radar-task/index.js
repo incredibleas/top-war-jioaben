@@ -93,6 +93,7 @@ import { reactor } from '../../../core/reactor.js';
 import { bus, EVT } from '../../../core/bus.js';
 import { storage } from '../../../core/storage.js';
 import { l10n, gameData } from '../../../core/game-api.js';
+import { game } from '../../../core/game.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createCycle } from '../../../core/cycle.js';
@@ -283,7 +284,46 @@ var ctxRef = null;
 /** @type {boolean} install 幂等守卫 */
 var installed = false;
 
-/** @type {object} 模块配置（configure 灌入）：{preset:number,minStamina:number} */
+// 三个匹配维度分开保存，避免道具 ID、类型和分组同值时串选。
+const rewardOptions = [
+  ['id', 324001, '纯彩晶碟'],
+  ['id', 1700098, '专精研究报告'],
+  ['id', 1600029, '职业道具自选宝箱'],
+  ['id', 2300003, '橙色万能碎片'],
+  ['id', 3300001, '金币砰砰宝箱'],
+  ['id', 3610009, '科技道具自选箱'],
+  ['id', 99910101, '元素宝箱'],
+  ['type', 16, '钻石'],
+  ['type', 106, '雷神元素'],
+  ['type', 17, '强化部件宝箱'],
+  ['type', 56, '自选兵种宝箱'],
+  ['type', 65, '天赋加速'],
+  ['group', 3900001, '军阵科技'],
+].map(([field, value, label]) => ({ field, value, label, key: `reward_${field}_${value}` }));
+
+// 仅在筛选开启时读本地预览。按事件实例查表，不以 taskId 或领奖回包推断。
+function matchesReward(id, selected, row = l10n.tableRow, getTools = () => game.get('GameTools')) {
+  try {
+    const event = row('radar_event', String(id));
+    if (event?.reward_v2 == null) return false;
+    const reward = row('REWARD', event.reward_v2);
+    if (!reward) return false;
+    const mod = getTools();
+    const tools = mod?.default || mod?.GameTools || mod;
+    const items = tools?.ParseRewardToRewardItemList?.(reward, null, false);
+    return Object.values(items || {}).some((entry) => {
+      if (entry?.ItemId == null) return false;
+      if (selected.some((opt) => opt.field === 'id' && opt.value === Number(entry.ItemId)))
+        return true;
+      const item = row('ITEM', String(entry.ItemId));
+      return selected.some((opt) => opt.field !== 'id' && opt.value === Number(item?.[opt.field]));
+    });
+  } catch (err) {
+    log.debug('radar reward preview failed. id=%s err=%s', id, String(err));
+    return false;
+  }
+}
+
 var MCFG = normalize({});
 
 /**
@@ -450,6 +490,9 @@ function normalize(raw) {
     preset: preset,
     minStamina: minStamina,
     darkAction: darkAction,
+    ...Object.fromEntries(
+      rewardOptions.filter(({ key }) => raw[key] === true).map(({ key }) => [key, true]),
+    ),
   };
 }
 
@@ -713,6 +756,7 @@ function candCmp(a, b) {
 function pickCandidate(all, mcfg, resolve, execKey, blacklist, opts) {
   var out = { pick: null, gated: false, unknown: false, unsupported: [], blacklisted: 0 };
   var arr = [];
+  const selected = rewardOptions.filter(({ key }) => mcfg[key] === true);
   for (var t of all) {
     if (t.state !== 0 && t.state !== 1 && t.state !== 3) continue;
     if (execKey && t.id === execKey) continue;
@@ -732,6 +776,7 @@ function pickCandidate(all, mcfg, resolve, execKey, blacklist, opts) {
       out.unsupported.push(t); // 208：v1 不做，交调用侧当日 latch 告警
       continue;
     }
+    if (selected.length && !matchesReward(t.id, selected, opts?.tableRow, opts?.getTools)) continue;
     if (act.needsTroops) {
       if (!mcfg.preset) {
         out.gated = true; // 想动但没配预设 → no-preset 归因
@@ -1715,6 +1760,7 @@ function buildDefaults() {
     preset: 0,
     minStamina: 8,
     darkAction: 'rally',
+    ...Object.fromEntries(rewardOptions.map(({ key }) => [key, false])),
   };
 }
 
@@ -1770,6 +1816,12 @@ function buildFields() {
         },
       ],
     },
+    ...rewardOptions.map(({ key, label }, index) => ({
+      key,
+      label,
+      type: 'checkbox',
+      section: index === 0 ? '包含奖励（任选其一命中，不选则不限）' : undefined,
+    })),
   ];
 }
 

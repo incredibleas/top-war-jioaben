@@ -65,6 +65,56 @@ const {
   SEND_QUEUE_FULL,
 } = mod;
 
+test('雷达包含奖励：按实例预览，元素宝箱精确匹配，多选任一命中，清空恢复不限', () => {
+  const tasks = [
+    { id: '100', taskId: 40001, state: 0, dayGroupId: 1 },
+    { id: '101', taskId: 40001, state: 0 },
+  ];
+  const calls = [];
+  const opts = {
+    tableRow(table, id) {
+      calls.push([table, id]);
+      if (table === 'radar_event') return { reward_v2: 'pool' + id };
+      if (table === 'REWARD') return { pool: id };
+      if (table === 'ITEM' && id === '99910001') return { type: 16, group: 3900001 };
+      return null;
+    },
+    getTools: () => ({
+      default: {
+        ParseRewardToRewardItemList: ({ pool }, target, flag) => {
+          calls.push([pool, target, flag]);
+          return [{ ItemId: 99910001 }, { ItemId: pool === 'pool101' ? '99910101' : 12 }];
+        },
+      },
+    }),
+  };
+  const pick = (raw, overrides) =>
+    pickCandidate(tasks, normalize(normalize(raw)), () => ({ type: 201, quality: 1 }), null, null, {
+      ...opts,
+      ...overrides,
+    }).pick;
+  const chest = { reward_id_99910101: true };
+  assert.ok(pick({}));
+  assert.equal(calls.length, 0);
+  assert.equal(pick(chest).id, '101');
+  assert.deepEqual(calls.slice(0, 3), [
+    ['radar_event', '100'],
+    ['REWARD', 'pool100'],
+    ['pool100', null, false],
+  ]);
+  assert.equal(pick(chest, { onlyStart: true }).id, '101');
+  tasks.pop();
+  assert.equal(pick(chest), null);
+  assert.ok(pick({ ...chest, reward_type_16: true }));
+  assert.ok(pick({ reward_group_3900001: true }));
+  assert.equal(pick(chest, { tableRow: () => null }), null);
+  assert.equal(pick(chest, { getTools: () => null }), null);
+  assert.ok(pick({ reward_id_99910101: false }));
+  tasks[0].state = TYPE_ACTIONS[201].fromState;
+  assert.equal(pick({ preset: 1, ...chest }), null);
+  assert.ok(pick({ preset: 1, reward_type_16: true }));
+});
+
 test('normalize：产出 {preset, minStamina, darkAction}（四类任务恒定开启、旧存档开关字段一律忽略），preset 取整钳 [0,8]、非法值归 0=不派兵；minStamina 取整钳非负并钳上界；darkAction 仅认 attack、其余含缺省归 rally', () => {
   assert.deepEqual(normalize({}), { preset: 0, minStamina: 0, darkAction: 'rally' });
 

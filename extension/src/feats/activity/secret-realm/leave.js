@@ -71,8 +71,11 @@ export class LeaveEngine {
     if (checkTrigger && !(Number.isSafeInteger(end) && end > begin && now >= end)) {
       if (!env.floorBought(begin)) return null;
       const { goal } = cfg.drive;
-      const bosses = goal === 'low' ? null : secret.getBossBaseInfo();
-      const boss30 = Array.isArray(bosses) && bosses.some((s) => Number(s?.state) === ST_BOSS_DEAD_END);
+      const bosses = goal === 'rank' ? secret.getBossBaseInfo() : null;
+      const boss30 =
+        goal === 'full'
+          ? env.bigBossEnded()
+          : Array.isArray(bosses) && bosses.some((s) => Number(s?.state) === ST_BOSS_DEAD_END);
       const beastsFull = goal === 'full' && boss30 && env.petPackFull();
       if (!goalComplete({ goal, pieceShop: true, boss30, beastsFull })) return null;
       if (uid === leader) {
@@ -82,7 +85,8 @@ export class LeaveEngine {
           Number(base.pointType) !== PAB_SHOP ||
           Number(base.marchState) !== Number(arrived) ||
           !secret.teamIsMooring()
-        ) return null;
+        )
+          return null;
       }
     }
     return { cfg, uid, leader, key: `${begin}/${secret.uidText(base.teamId)}/${uid}` };
@@ -102,7 +106,8 @@ export class LeaveEngine {
         (typeof pet.id === 'number' && !Number.isSafeInteger(pet.id)) ||
         ids.has(id) ||
         !(pet.cfgId > 0)
-      ) return null;
+      )
+        return null;
       const raw = env.l10n.tableRow(TABLE_BEAST, pet.cfgId)?.quality;
       const quality = raw == null || raw === '' ? NaN : Number(raw);
       if (!Number.isSafeInteger(quality) || quality <= 0) return null;
@@ -142,7 +147,11 @@ export class LeaveEngine {
     lastAttempt = attempt;
     try {
       const bag = await secret.sendSecret(CMD_BAG_GET_SET, { itemIds: [], uuIds });
-      if (!accepted(bag) || !this.#stillCurrent(ctx, true) || secret.isSecretSending(CMD_LEAVE_AREA))
+      if (
+        !accepted(bag) ||
+        !this.#stillCurrent(ctx, true) ||
+        secret.isSecretSending(CMD_LEAVE_AREA)
+      )
         return WATCH_MS;
       const leave = await secret.sendSecret(CMD_LEAVE_AREA, { uid: ctx.uid });
       if (!accepted(leave)) return WATCH_MS;

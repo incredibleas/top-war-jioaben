@@ -50,19 +50,16 @@ function mkRig(over = {}) {
   const rows = over.rows || ROWS_BASE;
   const bag = Object.assign({ 41009: 0, 41010: 10, 41011: 2, 38006601: 0 }, over.bag);
   // 低保 20:1（跨店共享额度回带）：跳过低保闸，直达香肠补货路径（本测试的主对象）
-  const shelf = [
-    { specId: 19, getTime: 0 },
-    { specId: 20, getTime: 1 },
-  ];
+  const shelf = [{ specId: 19, getTime: 0 }, { specId: 20, getTime: 1 }, ...(over.shelf || [])];
   const base = Object.assign(
     { startPoint: { x: 95, y: 163 }, pointType: 161, marchState: 2, fightBeginTime: 1700000000000 },
     over.base || {},
   );
   const snap = () => shelf.map((s) => ({ specId: s.specId, getTime: s.getTime }));
   const cfg = {
-    pickItems: {},
-    shop: { enabled: false },
-    drive: { enabled: true, petLevel: 4 },
+    pickItems: over.pickItems || {},
+    shop: { enabled: !!over.pickItems },
+    drive: { enabled: over.drive !== false, petLevel: 4 },
   };
   // 与 createLog 同口径的 printf 展开（%s/%d），否则断言抓不到日志文案
   const push = (...a) => {
@@ -74,6 +71,7 @@ function mkRig(over = {}) {
     alive: () => true,
     realmActive: () => true,
     cfg: () => cfg,
+    bigBossEnded: () => !!over.bossEnded,
     secret: {
       getRoomBaseInfo: () => base,
       getNMarchState: () => ({ ARRIVED: 2 }),
@@ -149,6 +147,61 @@ async function boot(t, over) {
 const buys = (rig) => rig.sent.filter((s) => s.cmd === C.CMD_SHOP_BUY);
 const infos = (rig) => rig.sent.filter((s) => s.cmd === C.CMD_SHOP_INFO);
 const refreshes = (rig) => rig.sent.filter((s) => s.cmd === C.CMD_SHOP_REFRESH);
+
+test('强饵在当前商店连续刷不中后停止，余额仍足也不再刷', async (t) => {
+  const rig = await boot(t, {
+    drive: false,
+    pickItems: { 'item:41006': { shop: 1, max: 2 } },
+    rows: [
+      ...ROWS_BASE,
+      { id: 16, type: 1, item_id: 41006, item_num: 1, cost: 3000, buy_times: 1 },
+    ],
+    // 关闭驾驶也会自动补香肠，先备足库存以单独验证强饵刷新止损。
+    bag: { 41009: 6000, 41010: 50, 41011: C.tuning.driveSausageTarget },
+  });
+  try {
+    await rig.step(C.tuning.shopGapMs);
+    for (let i = 0; i < C.tuning.driveSausageRefreshMissMax + 2; i++) {
+      await rig.step(C.tuning.shopRefreshGapMs + C.tuning.shopGapMs);
+    }
+    assert.equal(refreshes(rig).length, C.tuning.driveSausageRefreshMissMax);
+    assert.equal(buys(rig).length, 0);
+  } finally {
+    rig.eng.stop();
+  }
+});
+
+for (const [stock, balance, crystal, expected] of [
+  [0, 3000, 1, C.CMD_SHOP_BUY],
+  [1, 3000, 1, C.CMD_SHOP_REFRESH],
+  [1, 2999, 1, null],
+  [1, 3000, 0, null],
+]) {
+  test(`强饵额度已购=${stock}、晶块=${balance}、刷新币=${crystal}，且终局禁购手选香肠`, async (t) => {
+    const rig = await boot(t, {
+      drive: false,
+      bossEnded: true,
+      pickItems: { 'item:41011': { shop: 1, max: 10 }, 'item:41006': { shop: 1, max: 2 } },
+      rows: [
+        ...ROWS_BASE,
+        { id: 16, type: 1, item_id: 41006, item_num: 1, cost: 3000, buy_times: 1 },
+      ],
+      shelf: [{ specId: 16, getTime: stock }],
+      bag: { 41009: balance, 41010: crystal },
+    });
+    try {
+      await rig.step(C.tuning.shopGapMs);
+      const work = rig.sent.filter((s) => s.cmd !== C.CMD_SHOP_INFO);
+      assert.deepEqual(
+        work.map((s) => s.cmd),
+        expected ? [expected] : [],
+      );
+      if (expected === C.CMD_SHOP_BUY) assert.equal(work[0].data.specId, 16);
+    } finally {
+      rig.eng.stop();
+    }
+  });
+}
 
 test('B1 余额不足不写 done：补齐晶块后同一家店下一巡照买香肠', async (t) => {
   const rig = await boot(t, { bag: { 41009: 100 } }); // 100 < 单价 500
