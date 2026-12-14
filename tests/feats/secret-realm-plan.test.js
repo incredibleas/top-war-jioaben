@@ -118,8 +118,15 @@ test('开台读秒(state23)且 team_type>0 → bossWait 让路独占，不派日
   assert.deepStrictEqual(ids(c), ['bossWait']);
 });
 
-test('日常非 relax + 跟人 + beastPolicy=1 → 顺序：follow,beastEarly,cruiseStrict,cruiseLoose,shopTail', () => {
-  const c = mkCtx({ marchPolicy: 2, beastPolicy: 1, relax: false });
+test('日常找不到井或宠物时，无理由或仅缺香肠不派去商店', () => {
+  for (const shopWhy of [null, '', 'sausage']) {
+    assert.equal(ids(mkCtx({ shopWhy })).includes('shopTail'), false);
+  }
+  assert.equal(ids(mkCtx({ shopWhy: 'gap' })).includes('shopTail'), true);
+});
+
+test('日常跟人和宠物优先仍排在有理由的去店勤务之前', () => {
+  const c = mkCtx({ marchPolicy: 2, beastPolicy: 1, shopWhy: 'errand' });
   assert.deepStrictEqual(ids(c), [
     'follow',
     'beastEarly',
@@ -131,7 +138,7 @@ test('日常非 relax + 跟人 + beastPolicy=1 → 顺序：follow,beastEarly,cr
 
 test('日常非 relax + beastPolicy=0 → beast 排在采井后(beastLate)，且严格/宽松两采井俱在', () => {
   const c = mkCtx({ beastPolicy: 0, relax: false });
-  assert.deepStrictEqual(ids(c), ['cruiseStrict', 'beastLate', 'cruiseLoose', 'shopTail']);
+  assert.deepStrictEqual(ids(c), ['cruiseStrict', 'beastLate', 'cruiseLoose']);
 });
 
 test('百兽期 relax + beastPolicy=2 → 跳打野，仅 cruiseRelax', () => {
@@ -146,12 +153,12 @@ test('百兽期 relax + beastPolicy=1 → beastRelax 先于 cruiseRelax', () => 
 
 test('禁走窗(beastLock) 日常 → 跳过 beast 档，采井仍在', () => {
   const c = mkCtx({ relax: false, beastPolicy: 1, beastLock: true });
-  assert.deepStrictEqual(ids(c), ['cruiseStrict', 'cruiseLoose', 'shopTail']);
+  assert.deepStrictEqual(ids(c), ['cruiseStrict', 'cruiseLoose']);
 });
 
 test('总闸关(beastOff) 日常 → 短路 beast 档，采井仍在（等价 beastPolicy=2 不打野）', () => {
   const c = mkCtx({ relax: false, beastPolicy: 1, beastOff: true });
-  assert.deepStrictEqual(ids(c), ['cruiseStrict', 'cruiseLoose', 'shopTail']);
+  assert.deepStrictEqual(ids(c), ['cruiseStrict', 'cruiseLoose']);
 });
 
 test('总闸关(beastOff) 百兽期 relax → 跳 beastRelax，仅 cruiseRelax', () => {

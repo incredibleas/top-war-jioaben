@@ -64,6 +64,7 @@ import { ShopEngine, shopItemIdSet, shopType3ItemIds } from './shop.js';
 import { PilotEngine } from './pilot.js';
 import { ScoutEngine } from './scout.js';
 import { LeaveEngine } from './leave.js';
+import { BaitEngine } from './bait.js';
 import { TeamEngine, sanitizeTeamUids, sanitizeTeamPresets } from './team.js';
 import { sunLocked, sessionStatusText } from './session.js';
 import {
@@ -73,6 +74,9 @@ import {
   TABLE_BEAST,
   TABLE_BEAST_TYPE,
   TABLE_EFFECT_BUFF,
+  TABLE_BOSS,
+  BOSS_REGION_CONQUEROR,
+  ST_BOSS_DEAD_END,
   ITEM_TYPE_PAB,
   DEFAULT_BUFF_EFFECTS,
   BUFF_SLOT_MAX,
@@ -112,6 +116,7 @@ var engines = {
  * @type {{fb:number, phase:string, until:number}|null}
  */
 var matchOver = null;
+let boxBoughtMatch = null;
 /**
  * WORLD_CHANGE 总线退订句柄（run 订阅、pause 退订）：世界态翻转（进图/切图）直接影响
  *   teamActive()=!realmActive()，须立即唤醒组队引擎复检，不等它从长睡里自然醒。
@@ -175,6 +180,7 @@ var modCfg = {
     resourceDwellMs: 8000,
   },
   leave: { enabled: false },
+  autoStrongBait: false,
   scout: { enabled: false },
   team: {
     mode: 'leader',
@@ -499,15 +505,24 @@ function buildEnv() {
       const e = engines.shop;
       if (e && typeof e.kick === 'function') e.kick();
     },
+    canAffordShopItem: function (item) {
+      return engines.shop?.canAffordItem(item) === true;
+    },
     // 商店引擎→方向盘的账本口：8540/8542/8543 应答后回写本店 `time/sausage/piece`。
     //   pilot 的 shopStage 节拍、选店「香肠没买过」优先、exitStage 的百兽箱判据全靠这本账；
     //   shop 引擎本身不开车，账只喂给方向盘做选点排序。
     markShopLedger: function (key, patch) {
-      const e = engines.drive;
-      if (e && typeof e.markShopLedger === 'function') e.markShopLedger(key, patch);
+      const room = secretRealm.getRoomBaseInfo();
+      if (patch.piece > 0 && room?.fightBeginTime && room.teamId) {
+        boxBoughtMatch = `${room.fightBeginTime}:${room.teamId}`;
+      }
+      engines.drive?.markShopLedger(key, patch);
     },
-    // 商店引擎→方向盘的「刷店止损，提前离店」口（四-2）：连续刷不中香肠货位达阈 → 本店停刷，
-    //   若正驻留该店则截短驻留当拍离店（防重派靠 pilot 离站 #consume）。读不到（pilot 未起）静默降级。
+    boxBoughtThisMatch: function () {
+      const room = secretRealm.getRoomBaseInfo();
+      return boxBoughtMatch === `${room?.fightBeginTime}:${room?.teamId}`;
+    },
+    // 刷店止损只停止补货，不截短队友的驻留。
     shopRefreshGiveUp: function (key) {
       const e = engines.drive;
       if (e && typeof e.shopRefreshGiveUp === 'function') e.shopRefreshGiveUp(key);
@@ -527,12 +542,24 @@ function buildEnv() {
       matchOver = mo || null;
     },
     endgameActive: function () {
-      return !!matchOver;
+      return !!matchOver && Number(secretRealm.getRoomBaseInfo()?.fightBeginTime) === matchOver.fb;
+    },
+    bigBossEnded: function () {
+      const fb = Number(secretRealm.getRoomBaseInfo()?.fightBeginTime);
+      if (fb > 0 && fb === matchOver?.fb) return true;
+      return (secretRealm.getBossBaseInfo() || []).some(
+        (boss) =>
+          Number(boss?.state) === ST_BOSS_DEAD_END &&
+          Number(l10n.tableRow(TABLE_BOSS, boss.bossId)?.region) === BOSS_REGION_CONQUEROR,
+      );
     },
     // 打野档的品质闸：读 scout.js 的侦察账；未知品质不当作史诗。
     scoutQuality: function (x, y) {
       const e = engines.scout;
       return e && typeof e.qualityAt === 'function' ? e.qualityAt(x, y) : null;
+    },
+    scoutPurpleFound: function () {
+      engines.drive?.kick();
     },
     // 收场判据的「背包拿满」：史诗宠物只数达到实际携带容量。
     //   两侧读不到（容量回 0 / 清单键缺失）一律回 false——宁可不收场，不可误收场。
@@ -797,6 +824,7 @@ function buildModuleCfg(c) {
     shop: { enabled: shopRestockWanted(pickItems) },
     drive: sanitizeDrive(pickDriveRaw(raw)),
     leave: { enabled: raw.autoPetExitEnabled === true },
+    autoStrongBait: raw.autoStrongBait === true,
     team: {
       mode: raw.teamMode === 'member' ? 'member' : 'leader',
       // 参赛场次：周六=本周期第一场、周日=第二场；旧档无此键时由 defaults 补 sat
@@ -831,7 +859,18 @@ function configure(c) {
  * 停用异常不阻断（下一个引擎照收），且引用一律置 null，免得脏实例被当成还活着。
  */
 function stopEngines() {
-  for (const k of ['pickup', 'capture', 'heal', 'boss', 'shop', 'drive', 'scout', 'leave', 'team']) {
+  for (const k of [
+    'pickup',
+    'capture',
+    'heal',
+    'boss',
+    'shop',
+    'drive',
+    'scout',
+    'leave',
+    'bait',
+    'team',
+  ]) {
     const e = engines[k];
     if (!e) continue;
     engines[k] = null;
@@ -902,6 +941,8 @@ function run(ctx) {
   engines.scout.start(ctx);
   engines.leave = new LeaveEngine(env);
   engines.leave.start();
+  engines.bait = new BaitEngine(env);
+  engines.bait.start();
   // 组队只在非秘境战场执行；TeamEngine 自复检 teamActive()，七地图引擎仍只认 realmActive()。
   engines.team = new TeamEngine(env);
   engines.team.start(ctx);
@@ -973,6 +1014,7 @@ reactor.register({
     buffEffects: DEFAULT_BUFF_EFFECTS.slice(),
     driveEnabled: false,
     autoPetExitEnabled: false,
+    autoStrongBait: false,
     driveWildEngage: 'evade',
     driveBossEngage: 'stand',
     driveShopDwell: 25,
@@ -1021,7 +1063,9 @@ reactor.register({
       out.teamMarchPreset3 = sanitizeTeamPresets([out.teamMarchPreset3])[0];
     }
     const petsOff =
-      from < 2 ? out.driveBeast === false : out.drivePetLevel != null && Number(out.drivePetLevel) === 0;
+      from < 2
+        ? out.driveBeast === false
+        : out.drivePetLevel != null && Number(out.drivePetLevel) === 0;
     out.drivePetPolicy = petsOff ? 'off' : 'auto';
     delete out.drivePetLevel;
     delete out.drivePlan;
@@ -1163,6 +1207,13 @@ reactor.register({
       maxSelect: BUFF_SLOT_MAX,
       options: buildBuffOptions,
       hint: '空=六类全要；三槽不装同类、更强自动替换，每轮最多装一枚。仅队长生效。',
+    },
+    {
+      key: 'autoStrongBait',
+      type: 'checkbox',
+      label: '自动使用强异能诱饵（测试）',
+      section: '物品持有',
+      hint: '默认关。秘境中有库存就逐个使用；等待应答和库存扣减后才用下一个。商店补买的也会消耗。',
     },
     {
       key: 'autoPetExitEnabled',

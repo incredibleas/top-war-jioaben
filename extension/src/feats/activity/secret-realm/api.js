@@ -200,6 +200,26 @@ export const secretRealm = {
     }
   },
   /**
+   * 原生侦察缓存只读口：EnigmaBeastController 实例的 getScoutInfo(x, y) 返回含 beastId 的记录。
+   * 不返回游戏对象；控制器未就绪或点位无已侦察兽时回 null。
+   * @param {number} x 横号
+   * @param {number} y 纵号
+   * @returns {number|null}
+   */
+  getScoutBeastId(x, y) {
+    try {
+      var m = game.get(SYM.modules.enigmaBeastCtrl);
+      var C = m && (m.default || m);
+      var inst = C && typeof C.getInstance === 'function' ? C.getInstance() : null;
+      if (!inst || typeof inst.getScoutInfo !== 'function') return null;
+      var info = inst.getScoutInfo(x, y);
+      var id = Number(info && info.beastId);
+      return Number.isSafeInteger(id) && id > 0 ? id : null;
+    } catch (e) {
+      return null;
+    }
+  },
+  /**
    * NMarchState 枚举对象（运行时取成员值，不硬编码数值）；subpack2 未载/符号缺失返回 null。
    *   注：**PAB_FEED(21) 不能当「在拍」判据**——21521 BASE_INFO 下推很稀（970s 会话才 58 条），
    *   整个拍宠物过程里 marchState 只给 1(MARCHING)/2(ARRIVED)，在拍真相请用 capturingPetPos。
@@ -846,7 +866,8 @@ export const secretRealm = {
         !secretRealm.isPabBattleMap() ||
         secretRealm.getPabController() !== p ||
         p.pabFightQuit !== quit
-      ) return false;
+      )
+        return false;
       return quit.call(p);
     };
   },

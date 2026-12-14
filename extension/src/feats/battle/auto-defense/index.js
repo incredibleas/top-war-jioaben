@@ -156,9 +156,12 @@ function enemyOffZone(snap) {
   var mine = serverId();
   if (!mine) return null; // 本人当前图未知：无从比对，放行
   var cur = snap && snap.enemyMap;
-  if (cur) return cur !== mine ? cur : null;
-  var z = snap && snap.enemy && snap.enemy.serverId;
-  return z && z !== mine ? z : null;
+  if (cur != null) return cur !== mine ? cur : null; // 首选证据：来袭行军起点图（10007 begin.bk）
+  // 10007 是视口绑定推送，视野在 Home / 该行军不在视口时不下发（报文实证：本批来袭 marchId 全程无 10007）。
+  // 此时**不得**退回 630 serverId 判同区：630 回的是敌老家服，跨服/盟决时敌城已迁入你当前战场图，但 630 仍报老家服
+  // （实证：敌 serverId=1892 ≠ 本人 3829），旧退路会把「能打到你的敌」误判成跨区 → 原地反击/绕后攻击全被 skip，只剩开盾能跑。
+  // 能收到 10167 attackState=1 本身就证明敌在你当前图（游戏同区攻击铁律），故 10007 缺位直接放行，交服务器裁决。
+  return null;
 }
 
 /**

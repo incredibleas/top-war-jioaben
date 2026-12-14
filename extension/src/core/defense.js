@@ -73,6 +73,17 @@ const RELOC_KVK_COVERABLE = new Set([18, 26, 73, 74, 75, 76, 77]);
 /** @type {{width:number, height:number, viewLevel:number}} 单发 901 视口窗口（实证覆盖 x±58/y±39，足以罩住 near(8)/away(20) 搜索带） */
 const RELOC_VIEW = { width: 116, height: 76, viewLevel: 1 };
 
+/** @type {number} makeJudge 重产物（901 占用集 + 1001 敌盟禁迁区）短期缓存时长（ms）：同锚点短时复用，避免每次攻击都 flyTo+发包 */
+const JUDGE_CACHE_MS = 30000;
+/** @type {number} settle 循环里 flyTo 的最小间隔（ms）：旧实现每 120ms 重拉动相机导致高频相机动画卡顿，节流到此档兜底补飞 */
+const FLY_THROTTLE_MS = 600;
+/** @type {{key:string, ts:number, occ:object, enemyBounds:Array}|null} 最近一次 makeJudge 重产物缓存（按锚点+服号） */
+var judgeCache = null;
+/** 清空 makeJudge 缓存（场景/服号切换或测试隔离时调用，不改变落点判定正确性，只强制下次重建） */
+export function resetJudgeCache() {
+  judgeCache = null;
+}
+
 /**
  * 从背包可用护盾中挑选「时长最短的那一档」（定案：200004→200005→200006 首个 item.amount>0 者）。
  * @returns {number|null} 护盾 itemId；三档皆无返回 null（→ 开盾策略判不可行）
@@ -115,24 +126,11 @@ function terrViol(b, gx, gy) {
 }
 
 /**
- * 构造逐候选合法性判定器 (x,y)=>boolean：对齐服务端 911 的「逐 footprint 格」口径（真机 + 游戏源码双重实证，任一闸不过即不可落）。
- *   ① 地形/王座/已加载实体：游戏权威 gameData.canMoveCity===true（false 必拦、null 无从判定）；内部 checkIsPlainTileBySize 已逐格判障碍+他人城皮，但 ignoreSelf 会放行「压自己城」。
- *   ② 实体占用：主动一发 901 取 pointList，除自己主城外任何实体按 footprint 扩格入占用集（标准图含野怪/资源/难民/宝藏，仅 KVK 豁免可覆盖类），候选 footprint 命中即拦。
- *   ③ self-overlap 硬闸：候选 footprint 命中我方现主城 footprint 扩格集 → 拦（补① ignoreSelf 漏，防「压现城」落点，实证 (337,476) 服务器拒）。
- *   ④ 敌盟堡垒禁迁区：仅 `!isKVK() && ServerState!=Fight` 时启用（对齐游戏 moveCity）——主动一发 1001 取锚点视口 infos 推敌盟实心菱形区间（不读游戏模型，防远程切视口陈旧数据；排除己方 aid），逐候选 footprint 格判越界 ≤ RELOC_TERR_MARGIN；KVK 图或作战态（ServerState==Fight）整图不拦别盟领地（跳过 1001）。
- * 流程：flyTo 锚点 + 订阅 net.901 计回包 → 主动一发 901（兼触发 push）→ settle 就绪门（canMoveCity 为 boolean & mapLoadedNear±7>0；901 push 静默降为可选增强）→ 主动一发 1001 取领地 → 建判定器。
- * 无从建立（未就绪 / canMoveCity 恒 null / 1001 无应答且无 net 时模型未就绪）返回 null 交上层顺延；net 缺失时占用闸降级空集（退回 canMoveCity + self-overlap + 领地三闸）。
- * @param {{x:number, y:number}} anchor 搜索锚点
- * @param {{serverId?:number, net?:{send:Function}, maxWait?:number}} [opts] 服号（flyTo 换算/901 请求体 k）、已安装 net、就绪轮询上限
- * @returns {Promise<((x:number, y:number)=>boolean)|null>} 判定器；无从建立返回 null
+ * makeJudge 的重活：flyTo 锚点 → 901 取占用 → settle 就绪 → 1001 取敌盟禁迁区，产出可缓存的 {occ, enemyBounds}。
+ * selfSet / 我方 footprint 边长 a 不在此（每次 makeJudge 现算，迁城后 myWorldPos、换皮后 usingCastleFace 即时生效）。
+ * 无从建立返回 null（交上层顺延）。flyTo 在 settle 循环里按 FLY_THROTTLE_MS 节流，避免每 120ms 重拉动相机造成卡顿。
  */
-async function makeJudge(anchor, opts) {
-  opts = opts || {};
-  var ax = anchor.x | 0,
-    ay = anchor.y | 0;
-  var maxWait = opts.maxWait || 6000,
-    step = 120;
-  var net = opts.net;
+async function buildJudgeData(ax, ay, opts, net, maxWait, step) {
   // sleep 已上收 core/util.js（钳位版，单一真相），本模块经文件头 import { sleep }
   var fly = function () {
     try {
@@ -191,10 +189,16 @@ async function makeJudge(anchor, opts) {
     }
     // 3) settle 就绪门：轮询至「canMoveCity 为 boolean 且 邻域 placeFlags 有命中」（区域真正加载）；
     //    注：bus.on('net.901') 只收服务端主动推送（多数图不推 901），不卡此信号作硬闸；若确有推送则加静默期等待刷完。
+    //    flyTo 节流：相机已朝锚点飞后不必每 120ms 重拉动（旧实现每轮 fly 导致高频相机动画卡顿），仅每 FLY_THROTTLE_MS 补一次兜底。
     var t0 = Date.now(),
-      ready = false;
+      ready = false,
+      lastFly = 0;
     while (Date.now() - t0 < maxWait) {
-      fly();
+      var now = Date.now();
+      if (now - lastFly >= FLY_THROTTLE_MS) {
+        fly();
+        lastFly = now;
+      }
       if (typeof gameData.canMoveCity(ax, ay) === 'boolean') {
         var near = gameData.mapLoadedNear(ax, ay, 7);
         if (near == null || near > 0) {
@@ -287,31 +291,71 @@ async function makeJudge(anchor, opts) {
       var t = terrInfos[ti];
       if (t && t.owner > 0 && t.owner !== myAid) enemyBounds.push(terrBounds(t.x, t.y, t.w, t.bw));
     }
-    var a = gameData.citySkinSize(gameData.usingCastleFace()) || 2; // 我方迁城 footprint 边长
-    // 6) self-overlap 格集（我方现主城 footprint 扩 a×a），补 canMoveCity ignoreSelf 漏
-    var selfSet = {},
-      mp = gameData.myWorldPos();
-    if (mp) {
-      var sc = footprintCells(mp.x, mp.y, a);
-      for (var q = 0; q < sc.length; q++) selfSet[sc[q].x + ',' + sc[q].y] = 1;
-    }
-    // 7) 四闸判定器：canMoveCity===true && footprint 无 901 占用 && footprint 无 self-overlap && (KVK/作战态 || footprint 不入敌禁迁区)
-    return function (x, y) {
-      if (gameData.canMoveCity(x | 0, y | 0) !== true) return false;
-      var fp = footprintCells(x | 0, y | 0, a);
-      for (var m = 0; m < fp.length; m++) {
-        var k = fp[m].x + ',' + fp[m].y;
-        if (occ[k]) return false;
-        if (selfSet[k]) return false;
-        for (var b = 0; b < enemyBounds.length; b++) {
-          if (terrViol(enemyBounds[b], fp[m].x, fp[m].y) <= RELOC_TERR_MARGIN) return false;
-        }
-      }
-      return true;
-    };
+    return { occ: occ, enemyBounds: enemyBounds };
   } finally {
     if (off901) off901();
   }
+}
+
+/**
+ * 构造逐候选合法性判定器 (x,y)=>boolean：对齐服务端 911 的「逐 footprint 格」口径（真机 + 游戏源码双重实证，任一闸不过即不可落）。
+ *   ① 地形/王座/已加载实体：游戏权威 gameData.canMoveCity===true（false 必拦、null 无从判定）；内部 checkIsPlainTileBySize 已逐格判障碍+他人城皮，但 ignoreSelf 会放行「压自己城」。
+ *   ② 实体占用：主动一发 901 取 pointList，除自己主城外任何实体按 footprint 扩格入占用集（标准图含野怪/资源/难民/宝藏，仅 KVK 豁免可覆盖类），候选 footprint 命中即拦。
+ *   ③ self-overlap 硬闸：候选 footprint 命中我方现主城 footprint 扩格集 → 拦（补① ignoreSelf 漏，防「压现城」落点，实证 (337,476) 服务器拒）。
+ *   ④ 敌盟堡垒禁迁区：仅 `!isKVK() && ServerState!=Fight` 时启用（对齐游戏 moveCity）——主动一发 1001 取锚点视口 infos 推敌盟实心菱形区间（不读游戏模型，防远程切视口陈旧数据；排除己方 aid），逐候选 footprint 格判越界 ≤ RELOC_TERR_MARGIN；KVK 图或作战态（ServerState==Fight）整图不拦别盟领地（跳过 1001）。
+ * 重产物（占用集 ②、敌盟禁迁区 ④）按锚点+服号短期缓存 JUDGE_CACHE_MS：同锚点复用跳过 flyTo+901+1001，
+ *   避免快捷攻击高频使用时反复拉相机/发包卡顿（报文实证：14 次出征曾触发 327 次 901 / 113 次 1001）。
+ *   selfSet(③)/a 每次现算，迁城与换皮即时生效；缓存只存与锚点视口绑定的占用/禁迁区，不缓存我方状态。
+ * 无从建立（未就绪 / canMoveCity 恒 null / 1001 无应答且无 net 时模型未就绪）返回 null 交上层顺延；net 缺失时占用闸降级空集（退回 canMoveCity + self-overlap + 领地三闸）。
+ * @param {{x:number, y:number}} anchor 搜索锚点
+ * @param {{serverId?:number, net?:{send:Function}, maxWait?:number}} [opts] 服号（flyTo 换算/901 请求体 k）、已安装 net、就绪轮询上限
+ * @returns {Promise<((x:number, y:number)=>boolean)|null>} 判定器；无从建立返回 null
+ */
+async function makeJudge(anchor, opts) {
+  opts = opts || {};
+  var ax = anchor.x | 0,
+    ay = anchor.y | 0;
+  var maxWait = opts.maxWait || 6000,
+    step = 120;
+  var net = opts.net;
+  var cacheKey = ax + ',' + ay + ',' + (opts.serverId | 0 || 0);
+  var cached =
+    judgeCache && judgeCache.key === cacheKey && Date.now() - judgeCache.ts < JUDGE_CACHE_MS
+      ? judgeCache
+      : null;
+  var data = cached;
+  // 缓存的是服务端 901/1001 数据（与视口无关，权威）；但逐格判据 canMoveCity 依赖区域加载，
+  // 若锚点区域已卸载（相机飞远/切图），canMoveCity 会退 null → judge 全 false 找不到落点。此时丢弃缓存重建。
+  if (data && typeof gameData.canMoveCity(ax, ay) !== 'boolean') data = null;
+  if (!data) {
+    data = await buildJudgeData(ax, ay, opts, net, maxWait, step);
+    if (!data) return null;
+    judgeCache = { key: cacheKey, ts: Date.now(), occ: data.occ, enemyBounds: data.enemyBounds };
+  }
+  var occ = data.occ,
+    enemyBounds = data.enemyBounds;
+  var a = gameData.citySkinSize(gameData.usingCastleFace()) || 2; // 我方迁城 footprint 边长
+  // self-overlap 格集（我方现主城 footprint 扩 a×a）：每次现算，迁城后 myWorldPos 变化即时生效
+  var selfSet = {},
+    mp = gameData.myWorldPos();
+  if (mp) {
+    var sc = footprintCells(mp.x, mp.y, a);
+    for (var q = 0; q < sc.length; q++) selfSet[sc[q].x + ',' + sc[q].y] = 1;
+  }
+  // 四闸判定器：canMoveCity===true && footprint 无 901 占用 && footprint 无 self-overlap && (KVK/作战态 || footprint 不入敌禁迁区)
+  return function (x, y) {
+    if (gameData.canMoveCity(x | 0, y | 0) !== true) return false;
+    var fp = footprintCells(x | 0, y | 0, a);
+    for (var m = 0; m < fp.length; m++) {
+      var k = fp[m].x + ',' + fp[m].y;
+      if (occ[k]) return false;
+      if (selfSet[k]) return false;
+      for (var b = 0; b < enemyBounds.length; b++) {
+        if (terrViol(enemyBounds[b], fp[m].x, fp[m].y) <= RELOC_TERR_MARGIN) return false;
+      }
+    }
+    return true;
+  };
 }
 
 /**

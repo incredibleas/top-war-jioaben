@@ -285,6 +285,33 @@ test('E6 换场闩失效：latch.fb 与本场 fightBeginTime 不同 → 不恢�
   }
 });
 
+test('全程大 BOSS 死后未满继续采集，同场重开后满容才收尾', async (t) => {
+  const rig = await boot(t, { drive: { goal: 'full' }, tiles: [tile(50, 50, C.PAB_BOSS, 30)] });
+  let full = false;
+  let eng;
+  rig.env.petPackFull = () => full;
+  rig.env.boxBoughtThisMatch = () => true;
+  try {
+    await rig.wake();
+    assert.equal(rig.getLatch().phase, 'collect');
+    rig.eng.stop();
+    eng = new PilotEngine(rig.env);
+    eng.start({ on: { push: () => {}, req: () => {} } });
+    eng.onArriveWake();
+    await flush();
+    assert.equal(eng.debugState().phase.endgame, 'collect');
+    assert.equal(eng.isGoalComplete(), false);
+    full = true;
+    eng.onArriveWake();
+    await flush();
+    assert.equal(eng.isGoalComplete(), true);
+    assert.equal(rig.getLatch().phase, 'hold');
+  } finally {
+    rig.eng.stop();
+    eng?.stop();
+  }
+});
+
 const { LeaveEngine } = await import('../../extension/src/feats/activity/secret-realm/leave.js');
 const OK = { code: 0, data: { ok: 1 } };
 
@@ -334,7 +361,12 @@ test('自动退场：默认关；队长停店才提交；稳定取高品质并�
   await flush();
   assert.deepEqual(rig.sent, []);
   const high = { toString: () => '9007199254740993' };
-  rig.pets.push({ id: '9', cfgId: 1 }, { id: '8', cfgId: 2 }, { id: high, cfgId: 4 }, { id: '7', cfgId: 4 });
+  rig.pets.push(
+    { id: '9', cfgId: 1 },
+    { id: '8', cfgId: 2 },
+    { id: high, cfgId: 4 },
+    { id: '7', cfgId: 4 },
+  );
   Object.assign(rig.base, { pointType: C.PAB_SHOP, marchState: 2 });
   eng.kick();
   await flush();
@@ -383,7 +415,11 @@ test('自动退场：到时队长不必停店；选包在途暂停后不继续�
   rig.cfg.leave.enabled = true;
   rig.env.floorBought = () => false;
   let resolveBag;
-  rig.responses.push(new Promise((resolve) => { resolveBag = resolve; }));
+  rig.responses.push(
+    new Promise((resolve) => {
+      resolveBag = resolve;
+    }),
+  );
   const eng = new LeaveEngine(rig.env);
   t.after(() => eng.stop());
   eng.start();
@@ -392,4 +428,44 @@ test('自动退场：到时队长不必停店；选包在途暂停后不继续�
   resolveBag(OK);
   await flush();
   assert.equal(rig.sent.length, 1);
+});
+
+test('强饵：只传 info，库存确认后才继续，拒绝后重开不重发', async (t) => {
+  const { BaitEngine } = await import('../../extension/src/feats/activity/secret-realm/bait.js');
+  const rig = leaveRig(t, '3');
+  rig.base.fightEndTime = Date.now() + 60000;
+  let count = 2;
+  rig.env.secret.getItemNumById = (id) => {
+    assert.equal(id, 41006);
+    return count;
+  };
+  rig.responses.push(OK, { code: 1 });
+  let eng = new BaitEngine(rig.env);
+  t.after(() => eng.stop());
+  const tick = async () => {
+    t.mock.timers.tick(1000);
+    await flush();
+  };
+  eng.start();
+  await flush();
+  assert.equal(rig.sent.length, 0);
+  rig.cfg.autoStrongBait = true;
+  await tick();
+  assert.deepEqual(rig.sent[0], [C.CMD_BAG_USE, { info: { itemId: 41006, itemCount: 1 } }]);
+  eng.stop();
+  eng = new BaitEngine(rig.env);
+  eng.start();
+  await flush();
+  await tick();
+  assert.equal(rig.sent.length, 1);
+  count--;
+  await tick();
+  await tick();
+  assert.equal(rig.sent.length, 2);
+  eng.stop();
+  eng = new BaitEngine(rig.env);
+  eng.start();
+  await flush();
+  await tick();
+  assert.equal(rig.sent.length, 2);
 });
