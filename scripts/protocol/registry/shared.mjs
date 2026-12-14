@@ -408,6 +408,11 @@ export default [
         file: 'feats/activity/mask-dance/constants.js',
       },
       {
+        name: 'PUSH_TILEINFO',
+        feat: 'quick-attack',
+        file: 'feats/battle/quick-attack/index.js',
+      },
+      {
         name: 'PUSH_TILE_INFO',
         feat: 'secret-realm',
         file: 'feats/activity/secret-realm/constants.js',
