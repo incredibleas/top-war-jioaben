@@ -1,20 +1,23 @@
 /**
  * 城堡防守队列情报
  *
- * 数据来源：跨战区演习的“查看他人防守队列”协议。只有满足游戏参赛条件的玩家才有队列；
- * 成功响应中缺少队列属于正常业务状态，展示“暂无队列信息”，不能当成网络或协议错误。
+ * 数据来源（2026-12-14 起）：第三方只读接口 `POST https://felixzone.com.cn/kd/powers/`，
+ * 由 background service worker 代理（扩展自有源 + host_permissions，绕开游戏页 CORS/connect-src）。
+ * 返回是按 uid 归组的战报快照，`prop` 为 JSON 串，含战力、出征数、军种、英雄与战报 id。
+ * 旧的游戏协议取数（CROSS_ARENA_GET_OTHER_DEFEND）代码保留但已停用，只需把 show() 的取数调用换回
+ * request() 即可恢复，不再作为当前数据源。
  *
- * 展示方式：摘要使用“城市状态”Label 的克隆节点独立展示；“查看”按钮克隆
- * BtnLayout/BtnAttack 后清除攻击事件、体力布局和本地化组件，再由原生 Layout 排版。点击查看
- * 使用 Shadow DOM 打开第一队详情遮罩，弹窗关闭、目标切换或功能停用时统一销毁插件视图。
+ * 展示方式：队列摘要克隆原生等级行，由资料区纵向 Layout 排版；“查看”按钮克隆
+ * BtnLayout/BtnAttack 后清除攻击事件、体力布局和本地化组件，再由原生 Layout 排版。点击某行
+ * “战报”先用 prop.rid 拼战斗邮件条目交原生战报面板（与游戏邮件入口同源）；原生打不开或开出
+ * 空白面板时自动回退到自渲染（rUrl 正文 → 927 报头），保证任何情况下都有可见结果。
  *
  * 并发约束：同 UID 请求在途去重并短时缓存；generation 隔离旧弹窗的迟到响应，避免 A 城数据
- * 写入 B 城。每次打开以 OpenUIEvent 为准，不能只依赖仅在首次实例化时进入的组件 onShow。
+ * 写入 B 城。原生 onShow 返回后直接使用本次显示的组件，避免同名节点指向旧弹窗。
  */
 import { game } from '../../../core/game.js';
-import { gameData, l10n } from '../../../core/game-api.js';
+import { gameData, l10n, ui } from '../../../core/game-api.js';
 import { netApi } from '../../../core/net.js';
-import { eventApi } from '../../../core/event.js';
 import { createLog } from '../../../core/log.js';
 
 const log = createLog('CITY_DEFENSE_INTEL');
@@ -24,7 +27,30 @@ const SELF_BTN_TYPE = 1;
 const DETAIL_BUTTON_NAME = 'pocketcc_city_defense_detail';
 const INTEL_LABEL_NAME = 'pocketcc_city_defense_intel';
 const DETAIL_HOST_ID = 'pocketcc-city-defense-detail-host';
-const INTEL_LABEL_GAP = 8;
+/** 战报浮层独立宿主 id：与队列表格同时存在时不互相顶掉 */
+const REPORT_HOST_ID = 'pocketcc-city-defense-report-host';
+
+/**
+ * 第三方队列接口（非游戏官方，只读查询）。端点与凭据集中在此处，替换真实值只改这一段。
+ * 注意：token/uid 会被打包进 unpacked/ZIP/CRX，可被任何拿到产物的人读取，不要放高权限凭据。
+ */
+export const POWERS_ENDPOINT = 'https://felixzone.com.cn/kd/powers/';
+/** 请求者 uid 占位值：未替换为真实值前，服务端可能不返回目标数据。 */
+export const REQUESTER_UID = 12676036235057;
+/** 接口 token 占位值：未替换为真实值前，服务端可能拒绝或返回空。 */
+export const POWERS_TOKEN =
+  'ECTjxBF9yJ65+PYFFvA+OdHW84t15sawc+KFblqix0pD/4MgEC8jDZABNcRT+24rWISj3w4iHC63LZlmRDzs1RVGa1t4kzuk5kJUd3zbTzywXvqxDokBE6IMV0a3zt0V0TbNKG4qxfAJb7yOYYSYJNqXRZlOSAFjE/82Wr5F4vAgZOkGtar4uVng3XsS8Z/wiIfrGVHW8sICk9qePExjF+owuQ05zApyihkxSAIlwkwQMG7Q0l7RtaAIoXMqEXpGUcEDb5go/s6y6G1qk90D+4D3YAsk4niSDP6YMtxm1P5iNQT30rOwYR70Su0s+sP2BVN7IQ2IdnZj4VgbNuPB+XTOT8Vsr7dga2D4epJXPnO4iJKlajqLLMjMrETO6DqOiQiM8p1gjzLe5M5WohZIyKSFG8NrsvJ4c7KfBVFJck0jQDsMgRIOm4GzOy7jYaBU';
+/** @type {number} RequestId.MAIL_GETREPORT：按 reportId 拉战报（与 truck-intercept 同源） */
+export const CMD_MAIL_GETREPORT = 927;
+/** @type {number} 第三方接口单次超时（ms）：超时即降级为“暂时无法读取”，不让摘要行一直转圈 */
+const POWERS_TIMEOUT_MS = 8000;
+/** @type {string} 战报资源基址（933 回包 rUrl 同源，匿名可读） */
+const FIGHT_REPORT_BASE = 'https://fight-report.oss-accelerate.aliyuncs.com/prod/';
+/** @type {number} 原生战报面板渲染探测间隔：两拍后仍无数字文本即判定空白并回退自渲染 */
+const NATIVE_PROBE_MS = 1200;
+/** @type {number} 渲染探测次数（含首拍，共等 1.2s/2.4s 两拍） */
+const NATIVE_PROBE_TIMES = 2;
+
 const DETAIL_CSS = `
   *{box-sizing:border-box;}
   .pcd-mask{position:fixed;inset:0;z-index:2147483646;display:grid;place-items:center;padding:24px;
@@ -41,6 +67,17 @@ const DETAIL_CSS = `
     font-size:14px;line-height:1.5;}
   .pcd-label{flex:0 0 120px;color:#999;}
   .pcd-value{min-width:0;color:#333;word-break:break-all;}
+  .pcd-scroll{width:100%;overflow-x:auto;}
+  .pcd-table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap;}
+  .pcd-table th,.pcd-table td{padding:6px 8px;text-align:right;border-bottom:1px solid #eceff3;}
+  .pcd-table th{position:sticky;top:0;color:#333;font-weight:700;border-bottom:2px solid #d8dde4;background:#f7f8fa;}
+  .pcd-table th:first-child,.pcd-table td:first-child{text-align:left;}
+  .pcd-table th:last-child,.pcd-table td:last-child{text-align:center;}
+  .pcd-table td.pcd-hero{max-width:190px;overflow:hidden;text-overflow:ellipsis;text-align:left;}
+  .pcd-fort{padding:3px 8px;color:#2d6cdf;border:1px solid #9db8e8;border-radius:3px;background:#fff;cursor:pointer;}
+  .pcd-fort:hover{background:#eaf1fd;}
+  .pcd-fort[disabled]{color:#b9bec7;border-color:#dfe3e8;cursor:default;background:#fafbfc;}
+  .pcd-empty{padding:28px 4px;color:#999;text-align:center;}
   @media(max-width:560px){
     .pcd-mask{padding:14px;}.pcd-panel{width:calc(100vw - 28px);min-height:0;max-height:calc(100vh - 28px);}
     .pcd-head{height:52px;padding:0 16px;}.pcd-body{max-height:calc(100vh - 80px);padding:8px 16px 18px;}
@@ -218,8 +255,335 @@ export function describeDefense(list, tableRow) {
   };
 }
 
+/**
+ * 解析第三方接口响应：数组 → 按 uid 命中 → 取该 uid 的第一条记录。
+ * `prop` 是 JSON 字符串，需二次 parse；任何形状不符都返回 null（交上层显示“暂无战报记录”）。
+ * @param {*} payload background 回传的 `data`（应为数组）
+ * @param {string|number} uid 目标玩家 uid
+ * @returns {Array<object>} 队列记录数组
+ */
+export function parsePowersRows(payload, uid) {
+  if (!Array.isArray(payload)) return [];
+  var target = String(uid);
+  var rows = [];
+  for (var i = 0; i < payload.length; i++) {
+    var item = payload[i];
+    if (!item || String(item.uid) !== target) continue;
+    var prop = item.prop;
+    if (typeof prop === 'string') {
+      try {
+        prop = JSON.parse(prop);
+      } catch (e) {
+        continue;
+      }
+    }
+    if (!prop || typeof prop !== 'object') continue;
+    rows.push({
+      uid: target,
+      type: item.type,
+      power: item.power != null ? item.power : prop.power,
+      armyNum: prop.a_num,
+      armyType: prop.a_typ,
+      heroes: Array.isArray(prop.heros) ? prop.heros : [],
+      rid: prop.rid,
+      time: prop.time,
+      buff: prop.buff || null,
+    });
+  }
+  return rows;
+}
+
+/**
+ * 取战力最高的一条队列（摘要行展示用）。
+ * @param {Array<object>} rows parsePowersRows 结果
+ * @returns {object|null}
+ */
+export function pickBestRow(rows) {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  return rows.reduce(function (best, row) {
+    return Math.abs(Number(row.power) || 0) > Math.abs(Number(best.power) || 0) ? row : best;
+  }, rows[0]);
+}
+
+/**
+ * 单条记录（取战力最高的一条），供原生资料区摘要行使用。
+ * @param {*} payload 接口响应
+ * @param {string|number} uid 目标 uid
+ * @returns {object|null}
+ */
+export function parsePowersResponse(payload, uid) {
+  return pickBestRow(parsePowersRows(payload, uid));
+}
+
+/**
+ * 战报 JSON 的公开地址：报文实证 `prod/{reportId 前 4 位}/{reportId}.json`
+ * （dashcam 20261214T181825 的 rUrl 字段，匿名 GET 返回 200），故只要 reportId 就能拼出别人战报的地址。
+ * @param {string|number} reportId 战报 id
+ * @returns {string} 完整 URL；格式不符时返回空串
+ */
+export function reportUrlOf(reportId) {
+  var id = reportId == null ? '' : String(reportId);
+  if (!/^\d{6,}$/.test(id)) return '';
+  return FIGHT_REPORT_BASE + id.slice(0, 4) + '/' + id + '.json';
+}
+
+/**
+ * 用战报 id 拼一条「战斗邮件」交给原生战报面板。
+ * 字段取自真机挂钩实录（mm.getUIPanelInfoByData 入参，2026-12-14）：
+ * `isCross`/`sid` 是跨服战报定位战场的必备项，缺了就只会开出空白面板；`extendReward` 缺失会导致奖励区异常。
+ * mailType 运行时从 MailType 取，不写死数值。
+ * @param {object} row queueTableRowsOf 结果中的一行
+ * @param {string} [toUser] 本人 uid
+ * @param {object} [mailData] MailData 替身（测试注入）
+ * @param {number} [sid] 战场服务器 id（缺省 0）
+ * @returns {object|null}
+ */
+export function battleMailOfRow(row, toUser, mailData, sid) {
+  if (!row || row.rid == null) return null;
+  var url = reportUrlOf(row.rid);
+  if (!url) return null;
+  var data = mailData || game.get('MailData') || {};
+  var types = data.MailType || {};
+  var mailType = types.type_war != null ? types.type_war : types.type_new_battle_report;
+  if (mailType == null) return null;
+  var groups = data.MailShowGroupType || {};
+  return {
+    reportId: String(row.rid),
+    rUrl: url,
+    rrid: 1,
+    isCross: 1,
+    sid: Number(sid) || 0,
+    mailId: String(row.rid),
+    mailType: mailType,
+    showGroupType: groups.t_battle != null ? groups.t_battle : 4,
+    context: 'mail_content10001',
+    title: '战报',
+    content: { result: 0 },
+    extendReward: { getReward: {}, lossReward: {} },
+    fromUser: '0',
+    fromUserInfo: '{}',
+    toUser: String(toUser || ''),
+    toUserInfo: '{}',
+    rewardStatus: 1,
+    rewardId: 0,
+    reward_limit: 0,
+    isFavorites: 0,
+    status: 1,
+    sendTime: Math.floor(Date.now() / 1000),
+    xmlId: 0,
+  };
+}
+
+/**
+ * 原生战报面板的完整调用参数（真机 `onShow(t)` 源码实证）：
+ * t[0]=邮件条目、t[1]=邮件列表、t[2]=收藏列表、t[3]=侦查列表。
+ * 面板 onShow 会读 `mailDatas.length`，缺 t[1] 会抛 TypeError 中断在取战报正文之前 → 空白面板；
+ * 基类用 `mailDatas.indexOf(mailData)` 定位 curIndex，故列表里必须是同一个对象引用。
+ * @param {object} mail 战斗邮件条目
+ * @returns {Array} 四参数
+ */
+export function battleMailArgs(mail) {
+  return [mail, [mail], [], []];
+}
+
+/**
+ * 用真实邮件条目（本地有这封邮件时）或按上述形状构造的条目调起原生战报面板。
+ * @param {object} row queueTableRowsOf 结果中的一行
+ * @param {string} [toUser] 本人 uid
+ * @param {object} [mailData] MailData 替身（测试注入）
+ * @param {number} [sid] 战场服务器 id
+ * @returns {{ok:boolean, native:boolean, reason?:string}}
+ */
+export function openBattleReportOfRow(row, toUser, mailData, sid) {
+  var mail = battleMailOfRow(row, toUser, mailData, sid);
+  if (!mail) return { ok: false, native: false, reason: 'no-mail' };
+  var opened = ui.openBattleReportMail.apply(ui, battleMailArgs(mail));
+  if (opened && opened.ok) return { ok: true, native: true };
+  log.warn('native battle report unavailable. err=%s', opened && opened.err);
+  return { ok: false, native: false, reason: 'native-failed' };
+}
+
+/**
+ * 战力格式化：单位固定 M。≥1e6 视为原始值需除以 1e6（与游戏 df.list[0].power 口径一致），
+ * 小于 1e6 视为接口已按 M 返回（如 85.8 → 85.8M），避免把已是 M 的数值再缩一次。
+ * @param {*} value 原始战力
+ * @returns {string} 形如 85.8M / 40.2M
+ */
+export function formatPowerM(value) {
+  if (value == null || value === '') return '未知';
+  var number = Number(value);
+  if (!isFinite(number)) return '未知';
+  var scaled = Math.abs(number) >= 1e6 ? number / 1e6 : number;
+  return (Math.round(scaled * 10) / 10).toFixed(1) + 'm';
+}
+
+/**
+ * 英雄 id 列表 → 名称串（只取名称，不拼等级；查不到回退 id）。
+ * @param {Array} heroes `prop.heros`（[{id,lv}] 或裸 id）
+ * @param {Function} [tableRow] 表读取器（测试注入）
+ * @returns {string}
+ */
+export function heroNamesOfPowers(heroes, tableRow) {
+  var read = tableRow || l10n.tableRow.bind(l10n);
+  return (Array.isArray(heroes) ? heroes : [])
+    .map(function (hero) {
+      var id = typeof hero === 'object' ? firstValue(hero, ['id', 'heroId']) : hero;
+      var row = read('HERO', id);
+      return row && row.name != null ? l10n.text(String(row.name)) : String(id);
+    })
+    .join('、');
+}
+
+/**
+ * 队列摘要（原生资料区一行）：战力、出征数、军种与英雄；英雄前显式换行以复用现有渲染逻辑。
+ * @param {object|null} info parsePowersResponse 结果
+ * @param {Function} [tableRow] 表读取器
+ * @returns {string} 无数据时返回“暂无战报记录”
+ */
+export function describePowersOf(info, tableRow) {
+  if (!info) return '暂无战报记录';
+  var names = heroNamesOfPowers(info.heroes, tableRow) || '无';
+  return (
+    '队列：' +
+    categoryName(info.armyType) +
+    '：' +
+    formatPowerM(info.power) +
+    '，出征：' +
+    formatCompactNumber(info.armyNum) +
+    '\n英雄：' +
+    names
+  );
+}
+
+/**
+ * 战报浮层的队列详情行（点“查看”时展示）。时间按本地时区格式化，便于判断快照新旧。
+ * @param {object|null} info parsePowersResponse 结果
+ * @param {Function} [tableRow] 表读取器
+ * @returns {Array<{label:string, value:string}>}
+ */
+export function reportRowsOf(info, tableRow) {
+  if (!info) return [{ label: '队列', value: '暂无战报记录' }];
+  var rows = [
+    { label: '战力', value: formatPowerM(info.power) },
+    { label: '出征', value: formatCompactNumber(info.armyNum) },
+    { label: '军种', value: categoryName(info.armyType) },
+    { label: '英雄', value: heroNamesOfPowers(info.heroes, tableRow) || '无' },
+  ];
+  if (info.time != null) {
+    var at = new Date(Number(info.time) * 1000);
+    rows.push({
+      label: '记录时间',
+      value: isNaN(at.getTime()) ? String(info.time) : at.toLocaleString(),
+    });
+  }
+  if (info.rid != null) rows.push({ label: '战报编号', value: String(info.rid) });
+  return rows;
+}
+
 function textValue(value, fallback) {
   return value == null || value === '' ? fallback : String(value);
+}
+
+/**
+ * 拉取战报正文 JSON（rUrl 为公开对象，匿名可读）。
+ * @param {string|number} rid 战报 id
+ * @returns {Promise<object>} 战报正文
+ */
+export function fetchReportJson(rid) {
+  var url = reportUrlOf(rid);
+  if (!url) return Promise.reject(new Error('bad report id'));
+  return fetch(url, { method: 'GET' }).then(function (response) {
+    if (!response.ok) throw new Error('http ' + response.status);
+    return response.json();
+  });
+}
+
+/** @type {Object<number,string>} battle.result → 文案（1=攻方胜、2=守方胜） */
+const REPORT_RESULT_TEXT = { 1: '进攻方胜利', 2: '防守方胜利' };
+
+/**
+ * 从战报正文取一方展示信息：名字取 players[0].playerInfo，兵力取 allStandings。
+ * @param {object} side battle.attacker / battle.defender
+ * @returns {{name:string, total:*, survival:*, dead:*, wounded:*}}
+ */
+function reportSideOf(side) {
+  var player = side && Array.isArray(side.players) ? side.players[0] : null;
+  var info = player && player.playerInfo;
+  if (typeof info === 'string') {
+    try {
+      info = JSON.parse(info);
+    } catch (e) {
+      info = null;
+    }
+  }
+  var stand = (player && player.allStandings) || (side && side.allStandings) || {};
+  return {
+    name: textValue(firstValue(info, ['name', 'nickname', 'username']), '未知'),
+    total: stand.total,
+    survival: stand.survival,
+    dead: stand.dead,
+    wounded: stand.wounded,
+  };
+}
+
+/**
+ * 战报正文 → 浮层行（结果/时间/坐标 + 攻守双方兵力与战力）。
+ * 结构缺失时逐项降级为 —，不抛错；整份无法解析时返回空数组交调用方走 927 回退。
+ * @param {object} json 战报正文
+ * @param {string|number} rid 战报 id
+ * @returns {Array<{label:string, value:string}>}
+ */
+export function reportDetailRows(json, rid) {
+  var battle = json && json.battle;
+  if (!battle) return [];
+  var march = Array.isArray(battle.fightMarches) ? battle.fightMarches[0] || {} : {};
+  var att = reportSideOf(battle.attacker);
+  var def = reportSideOf(battle.defender);
+  var rows = [
+    { label: '结果', value: REPORT_RESULT_TEXT[battle.result] || '未知' },
+    { label: '进攻方', value: att.name },
+    {
+      label: '进攻兵力',
+      value: armyLineOf(att),
+    },
+    { label: '进攻战力', value: textValue(march.attBattlePower, '—') },
+    { label: '防守方', value: def.name },
+    {
+      label: '防守兵力',
+      value: armyLineOf(def),
+    },
+    { label: '防守战力', value: textValue(march.defBattlePower, '—') },
+  ];
+  var point = json.pointStr;
+  if (point && (point.x != null || point.y != null)) {
+    rows.push({
+      label: '坐标',
+      value: '(' + textValue(point.x, '?') + ',' + textValue(point.y, '?') + ')',
+    });
+  }
+  if (json.logtime != null) {
+    var at = new Date(Number(json.logtime) * 1000);
+    rows.push({
+      label: '时间',
+      value: isNaN(at.getTime()) ? String(json.logtime) : at.toLocaleString(),
+    });
+  }
+  rows.push({ label: '战报编号', value: String(rid) });
+  return rows;
+}
+
+/**
+ * 一方兵力 → 「总 267 · 存活 267 · 阵亡 0 · 伤兵 0」。
+ * @param {{total:*, survival:*, dead:*, wounded:*}} side reportSideOf 结果
+ * @returns {string}
+ */
+function armyLineOf(side) {
+  var parts = [];
+  if (side.total != null) parts.push('总 ' + formatCompactNumber(side.total));
+  if (side.survival != null) parts.push('存活 ' + formatCompactNumber(side.survival));
+  if (side.dead != null) parts.push('阵亡 ' + formatCompactNumber(side.dead));
+  if (side.wounded != null) parts.push('伤兵 ' + formatCompactNumber(side.wounded));
+  return parts.length ? parts.join(' · ') : '—';
 }
 
 function playerNameOf(comp) {
@@ -269,12 +633,20 @@ export function detailRowsOf(comp, list, tableRow) {
   return rows;
 }
 
-function createDetailModal(rows, doc, onClose) {
+/** 移除浮层宿主并回调（两套浮层共用，避免关闭逻辑各写一份） */
+function closeHost(host, onClose) {
+  if (host.remove) host.remove();
+  else if (host.parentNode) host.parentNode.removeChild(host);
+  if (onClose) onClose();
+}
+
+function createDetailModal(rows, doc, onClose, hostId) {
   doc = doc || document;
-  var old = doc.getElementById && doc.getElementById(DETAIL_HOST_ID);
+  hostId = hostId || DETAIL_HOST_ID;
+  var old = doc.getElementById && doc.getElementById(hostId);
   if (old && old.remove) old.remove();
   var host = doc.createElement('div');
-  host.id = DETAIL_HOST_ID;
+  host.id = hostId;
   host.style.cssText = 'all:initial;';
   var root = host.attachShadow({ mode: 'open' });
   var style = doc.createElement('style');
@@ -302,9 +674,7 @@ function createDetailModal(rows, doc, onClose) {
     body.appendChild(line);
   });
   function close() {
-    if (host.remove) host.remove();
-    else if (host.parentNode) host.parentNode.removeChild(host);
-    if (onClose) onClose();
+    closeHost(host, onClose);
   }
   mask.addEventListener('click', close);
   mask.querySelector('.pcd-panel').addEventListener('click', function (event) {
@@ -313,6 +683,188 @@ function createDetailModal(rows, doc, onClose) {
   mask.querySelector('.pcd-close').addEventListener('click', close);
   doc.body.appendChild(host);
   mask.querySelector('.pcd-close').focus();
+  return { host: host, close: close };
+}
+
+/**
+ * buff 数组 → 百分比文本（默认取首值；sum 为真时累加全部，如 df=[74.5,165.3] → 239.8%；取不到给 —）。
+ * @param {object|null} buff `prop.buff`
+ * @param {string} key hp/ap/da/dd/df
+ * @param {boolean} [sum] 是否累加数组全部数值
+ * @returns {string}
+ */
+export function percentOf(buff, key, sum) {
+  var raw = buff && buff[key];
+  var value = Array.isArray(raw) ? (sum ? sumNumbers(raw) : raw[0]) : raw;
+  if (value == null) return '—';
+  var number = Number(value);
+  return isFinite(number) ? (Math.round(number * 10) / 10).toFixed(1) + '%' : '—';
+}
+
+/**
+ * 数组数值求和（跳过非数字项，全空回 null 以便上层显示 —）。
+ * @param {Array} list 原始数值数组
+ * @returns {number|null}
+ */
+function sumNumbers(list) {
+  var total = null;
+  for (var i = 0; i < list.length; i++) {
+    var number = Number(list[i]);
+    if (!isFinite(number)) continue;
+    total = (total || 0) + number;
+  }
+  return total;
+}
+
+/**
+ * 英雄 id+等级 → 名称紧跟等级（对齐参考界面“艾拉5,萨拉5”），查不到名称回退 id。
+ * @param {Array} heroes `prop.heros`
+ * @param {Function} [tableRow] 表读取器
+ * @returns {string}
+ */
+export function heroNamesWithLevel(heroes, tableRow) {
+  var read = tableRow || l10n.tableRow.bind(l10n);
+  return (Array.isArray(heroes) ? heroes : [])
+    .map(function (hero) {
+      var id = typeof hero === 'object' ? firstValue(hero, ['id', 'heroId']) : hero;
+      var level = typeof hero === 'object' ? firstValue(hero, ['lv', 'level']) : null;
+      var row = read('HERO', id);
+      var name = row && row.name != null ? l10n.text(String(row.name)) : String(id);
+      return level == null ? name : name + level;
+    })
+    .join(',');
+}
+
+/**
+ * 秒级时间戳 → YYYY-MM-DD（参考界面“更新时间”列格式）；无效值原样回显。
+ * @param {*} value 秒级时间戳
+ * @returns {string}
+ */
+export function dateOfSeconds(value) {
+  if (value == null || value === '') return '—';
+  var at = new Date(Number(value) * 1000);
+  if (isNaN(at.getTime())) return String(value);
+  var month = at.getMonth() + 1;
+  var day = at.getDate();
+  return at.getFullYear() + '-' + month + '-' + day;
+}
+
+/**
+ * 队列记录 → 表格行模型（军种/战力/出征/生命/攻击/增伤/减伤/防御/英雄/更新时间/战报 id）。
+ * @param {Array<object>} rows parsePowersRows 结果
+ * @param {Function} [tableRow] 表读取器
+ * @returns {Array<object>}
+ */
+export function queueTableRowsOf(rows, tableRow) {
+  return (Array.isArray(rows) ? rows : []).map(function (row) {
+    return {
+      army: categoryName(row.armyType),
+      power: formatPowerM(row.power),
+      num: formatCompactNumber(row.armyNum),
+      hp: percentOf(row.buff, 'hp'),
+      ap: percentOf(row.buff, 'ap'),
+      da: percentOf(row.buff, 'da'),
+      dd: percentOf(row.buff, 'dd'),
+      df: percentOf(row.buff, 'df', true),
+      heroes: heroNamesWithLevel(row.heroes, tableRow) || '无',
+      time: dateOfSeconds(row.time),
+      rid: row.rid,
+    };
+  });
+}
+
+/** 表格列头（顺序与参考界面一致） */
+const TABLE_COLUMNS = [
+  '军种',
+  '战力',
+  '出征',
+  '生命',
+  '攻击',
+  '增伤',
+  '减伤',
+  '防御',
+  '英雄',
+  '更新时间',
+  '战报',
+];
+
+/**
+ * 队列表格浮层（Shadow DOM，与游戏原生 UI 隔离）。
+ * @param {Array<object>} rows queueTableRowsOf 结果
+ * @param {Document} [doc] 文档替身（测试注入）
+ * @param {Function} [onFort] 点击某行“战堡”回调，入参为该行模型
+ * @param {Function} [onClose] 关闭回调
+ * @returns {{host:object, close:Function}}
+ */
+export function createQueueTableModal(rows, doc, onFort, onClose) {
+  doc = doc || document;
+  var old = doc.getElementById && doc.getElementById(DETAIL_HOST_ID);
+  if (old && old.remove) old.remove();
+  var host = doc.createElement('div');
+  host.id = DETAIL_HOST_ID;
+  host.style.cssText = 'all:initial;';
+  var root = host.attachShadow({ mode: 'open' });
+  var style = doc.createElement('style');
+  style.textContent = DETAIL_CSS;
+  root.appendChild(style);
+  var mask = doc.createElement('div');
+  mask.className = 'pcd-mask';
+  mask.innerHTML =
+    '<section class="pcd-panel" role="dialog" aria-modal="true">' +
+    '<header class="pcd-head"><h1 class="pcd-title">队列战报</h1>' +
+    '<button class="pcd-close" type="button">关闭</button></header>' +
+    '<div class="pcd-body"><div class="pcd-scroll"><table class="pcd-table"><thead><tr>' +
+    TABLE_COLUMNS.map(function (name) {
+      return '<th>' + name + '</th>';
+    }).join('') +
+    '</tr></thead><tbody></tbody></table></div></div></section>';
+  root.appendChild(mask);
+  var body = mask.querySelector('.pcd-body');
+  var tbody = mask.querySelector('tbody');
+  if (!rows || !rows.length) {
+    body.innerHTML = '<div class="pcd-empty">暂无战报记录</div>';
+  } else {
+    rows.forEach(function (row) {
+      var tr = doc.createElement('tr');
+      [row.army, row.power, row.num, row.hp, row.ap, row.da, row.dd, row.df].forEach(
+        function (value) {
+          var td = doc.createElement('td');
+          td.textContent = value;
+          tr.appendChild(td);
+        },
+      );
+      var heroCell = doc.createElement('td');
+      heroCell.className = 'pcd-hero';
+      heroCell.textContent = row.heroes;
+      heroCell.title = row.heroes;
+      tr.appendChild(heroCell);
+      var timeCell = doc.createElement('td');
+      timeCell.textContent = row.time;
+      tr.appendChild(timeCell);
+      var fortCell = doc.createElement('td');
+      var fort = doc.createElement('button');
+      fort.type = 'button';
+      fort.className = 'pcd-fort';
+      fort.textContent = '战报';
+      fort.disabled = row.rid == null;
+      fort.addEventListener('click', function (event) {
+        event.stopPropagation();
+        if (onFort && row.rid != null) onFort(row);
+      });
+      fortCell.appendChild(fort);
+      tr.appendChild(fortCell);
+      tbody.appendChild(tr);
+    });
+  }
+  function close() {
+    closeHost(host, onClose);
+  }
+  mask.addEventListener('click', close);
+  mask.querySelector('.pcd-panel').addEventListener('click', function (event) {
+    event.stopPropagation();
+  });
+  mask.querySelector('.pcd-close').addEventListener('click', close);
+  doc.body.appendChild(host);
   return { host: host, close: close };
 }
 
@@ -420,6 +972,96 @@ export function setCityTrackingControls(controls) {
 }
 
 /**
+ * 直接请求第三方队列接口（在游戏页面世界内发 fetch）。
+ * 不走 background：feat 运行在页面世界（MAIN），那里没有 chrome.runtime（shell.js 判据），
+ * 经 SW 代理会在 sendMessage 前就抛 runtime unavailable；而该接口本身允许游戏页 Origin
+ * （样例请求 Origin=https://warh5.rivergame.net 可成功），故页面内直连即可。
+ * @param {string|number} uid 目标玩家 uid
+ * @returns {Promise<Array>} 接口返回的队列数组
+ */
+export function defaultRequestPowers(uid) {
+  var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  var timer = ctrl
+    ? setTimeout(function () {
+        ctrl.abort();
+      }, POWERS_TIMEOUT_MS)
+    : 0;
+  return fetch(POWERS_ENDPOINT, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      act: 'get',
+      uid: REQUESTER_UID,
+      token: POWERS_TOKEN,
+      uids: [String(uid)],
+    }),
+    signal: ctrl ? ctrl.signal : undefined,
+  })
+    .then(function (response) {
+      if (!response.ok) throw new Error('http ' + response.status);
+      return response.json();
+    })
+    .then(function (json) {
+      if (!Array.isArray(json)) throw new Error('response is not an array');
+      return json;
+    })
+    .finally(function () {
+      if (timer) clearTimeout(timer);
+    });
+}
+
+/**
+ * 927 回包 → 战报报头行（只排标题/时间这类稳定字段，不逐条 dump 原始键）。
+ * @param {object|null} data 927 回包 data（可能含 reportStr 字符串）
+ * @returns {Array<{label:string, value:string}>}
+ */
+export function reportHeaderRows(data) {
+  if (!data || typeof data !== 'object') return [];
+  var report = data.reportStr;
+  if (typeof report === 'string') {
+    try {
+      report = JSON.parse(report);
+    } catch (e) {
+      report = null;
+    }
+  }
+  if (!report || typeof report !== 'object') report = data;
+  var rows = [];
+  var title = firstValue(report, ['title', 'reportName', 'name', 'subject']);
+  if (title) rows.push({ label: '战报', value: String(title) });
+  var time = firstValue(report, ['time', 'reportTime', 'battleTime']);
+  if (time != null) {
+    var at = new Date(Number(time) * 1000);
+    rows.push({
+      label: '战报时间',
+      value: isNaN(at.getTime()) ? String(time) : at.toLocaleString(),
+    });
+  }
+  return rows;
+}
+
+/**
+ * 原生战报面板的战场服号：取城市信息里的服号字段（面板“战场 Sxxx”用），取不到给 0。
+ * @param {object} comp 原生城防弹窗组件
+ * @returns {number}
+ */
+function sidOf(comp) {
+  var number = Number(firstValue(comp && comp.cityInfo, ['sid', 'serverId']));
+  return isFinite(number) && number > 0 ? number : 0;
+}
+
+/**
+ * 延时（原生面板渲染探测用；测试注入同步版避免真等）。
+ * @param {number} ms 毫秒
+ * @returns {Promise<void>}
+ */
+function defaultWait(ms) {
+  return new Promise(function (resolve) {
+    setTimeout(resolve, ms);
+  });
+}
+
+/**
  * 管理单个活动城市弹窗的请求、缓存、节点挂载与还原。
  * deps 可注入游戏 API、Cocos 和时钟，既隔离运行时漂移，也便于测试完整生命周期。
  */
@@ -431,17 +1073,15 @@ export function createIntelController(deps) {
   var now = deps.now || Date.now;
   var tableRow = deps.tableRow || l10n.tableRow.bind(l10n);
   var openDetailModal = deps.createDetailModal || createDetailModal;
+  var openTableModal = deps.createQueueTableModal || createQueueTableModal;
+  var askPowers = deps.requestPowers || defaultRequestPowers;
   var cache = new Map();
   var inFlight = new Map();
   var generation = 0;
   var active = null;
   var view = null;
   var detailModal = null;
-
-  function renderIntel(text) {
-    if (!view || !view.intelLabel) return;
-    view.intelLabel.string = text;
-  }
+  var reportModal = null;
 
   function hide(comp) {
     if (comp && active && active.comp !== comp) return;
@@ -449,16 +1089,16 @@ export function createIntelController(deps) {
     active = null;
     if (detailModal) detailModal.close();
     detailModal = null;
+    if (reportModal) reportModal.close();
+    reportModal = null;
     var previous = view;
     view = null;
     if (!previous) return;
     try {
-      if (previous.intelNode && previous.intelNode.parent) {
-        previous.intelNode.removeFromParent
-          ? previous.intelNode.removeFromParent()
-          : previous.intelNode.parent.removeChild(previous.intelNode);
+      for (var row of previous.intelRows) {
+        row.node.removeFromParent();
+        row.node.destroy();
       }
-      if (previous.intelNode && previous.intelNode.destroy) previous.intelNode.destroy();
     } finally {
       for (var button of [previous.button, previous.trackingButton]) {
         if (!button) continue;
@@ -467,20 +1107,180 @@ export function createIntelController(deps) {
         }
         if (button.destroy) button.destroy();
       }
+      resizeSummary(previous, 0);
     }
   }
 
   function showDetail() {
-    if (!view || !view.list || detailModal) return;
-    detailModal = openDetailModal(
-      detailRowsOf(view.comp, view.list, tableRow),
+    if (!view || detailModal) return;
+    var rows = view.rows || [];
+    if (!rows.length) return;
+    openTable(rows);
+    var button = buttonComponent(view.button, ccApi);
+    if (button) button._pressed = false;
+  }
+
+  /**
+   * 点“查看”：弹出多队列表格（军种/战力/出征/各项加成/英雄/更新时间/战报）。
+   * @param {Array<object>} rows parsePowersRows 结果
+   */
+  function openTable(rows) {
+    var sid = sidOf(view && view.comp);
+    detailModal = openTableModal(
+      queueTableRowsOf(rows, tableRow),
       deps.document,
+      function (row) {
+        openReport(row, sid);
+      },
       function () {
         detailModal = null;
       },
     );
-    var button = buttonComponent(view.button, ccApi);
-    if (button) button._pressed = false;
+  }
+
+  /**
+   * 点某行“战报”：先用战报 id + rUrl 拼战斗邮件条目调原生战报面板（与游戏邮件入口同源），
+   * 原生打不开、或开出后两拍仍无任何数据文本（空白面板）时回退到自渲染，绝不静默失败。
+   * @param {object} row queueTableRowsOf 结果中的一行
+   * @param {number} sid 战场服号（原生面板“战场 Sxxx”用，取不到为 0）
+   */
+  function openReport(row, sid) {
+    var rid = row && row.rid;
+    var rows = [
+      { label: '军种', value: row.army },
+      { label: '战力', value: row.power },
+      { label: '出征', value: row.num },
+      { label: '更新时间', value: row.time },
+      { label: '战报编号', value: String(rid) },
+    ];
+    var finish = function (extra) {
+      if (reportModal) return;
+      reportModal = openDetailModal(
+        extra && extra.length ? extra : rows,
+        deps.document,
+        function () {
+          reportModal = null;
+        },
+        REPORT_HOST_ID,
+      );
+    };
+    if (rid == null) {
+      finish(null);
+      return;
+    }
+    if (tryNativeReport(row, sid)) {
+      settleNative(row, rows, finish);
+      return;
+    }
+    renderReport(rid, rows, finish);
+  }
+
+  /**
+   * 原生战报面板入口（测试可注入，避免单测触 UIManager）。
+   * @param {object} row 表格行
+   * @param {number} sid 战场服号
+   * @returns {boolean} OpenUI 是否受理
+   */
+  function tryNativeReport(row, sid) {
+    var open = deps.openNativeReport || openBattleReportOfRow;
+    try {
+      var result = open(row, mine(), undefined, sid);
+      return !!(result && result.ok);
+    } catch (e) {
+      log.warn('native report open threw. err=%s', e && e.message);
+      return false;
+    }
+  }
+
+  /**
+   * 原生面板空白兜底：条目是按战报 id 拼的，取不到正文时原生会开出全空面板，
+   * 故在 1.2s / 2.4s 两拍确认面板里仍没有任何数字文本，就关掉它改自渲染。
+   * @param {object} row 表格行
+   * @param {Array} rows 队列自身信息行
+   * @param {Function} finish 展示回调
+   */
+  function settleNative(row, rows, finish) {
+    var rendered =
+      deps.nativeReportRendered ||
+      function () {
+        return ui.battleReportRendered();
+      };
+    var wait = deps.wait || defaultWait;
+    var attempt = 0;
+    var check = function () {
+      if (rendered()) return;
+      attempt++;
+      if (attempt < NATIVE_PROBE_TIMES) {
+        wait(NATIVE_PROBE_MS).then(check);
+        return;
+      }
+      log.warn('native report blank, fallback to rUrl. rid=%s', row && row.rid);
+      try {
+        ui.closeTop();
+      } catch (e) {
+        log.debug('close blank report failed: %s', e && e.message);
+      }
+      renderReport(row && row.rid, rows, finish);
+    };
+    wait(NATIVE_PROBE_MS).then(check);
+  }
+
+  /**
+   * 自渲染兜底：拉 rUrl 战报正文，正文取不到（无 rid / 网络失败 / 畸形）再退回 927 报头。
+   * @param {string|number} rid 战报 id
+   * @param {Array} rows 队列自身信息行
+   * @param {Function} finish 展示回调
+   */
+  function renderReport(rid, rows, finish) {
+    if (rid == null) {
+      finish(null);
+      return;
+    }
+    fetchReportJson(rid)
+      .then(function (json) {
+        var detail = reportDetailRows(json, rid);
+        finish(detail.length ? detail : null);
+      })
+      .catch(function (error) {
+        log.warn(
+          'report fetch failed, fallback to 927. rid=%s err=%s',
+          rid,
+          error && error.message,
+        );
+        fallbackReport(rid, rows, finish);
+      });
+  }
+
+  /**
+   * rUrl 取不到时的兜底：发 927 MAIL_GETREPORT 读报头，仅补标题与时间。
+   * @param {string|number} rid 战报 id
+   * @param {Array<{label:string,value:string}>} rows 队列自身信息行
+   * @param {Function} finish 展示回调
+   */
+  function fallbackReport(rid, rows, finish) {
+    if (!api || typeof api.sendGuarded !== 'function') {
+      finish(null);
+      return;
+    }
+    Promise.resolve()
+      .then(function () {
+        return api.sendGuarded(CMD_MAIL_GETREPORT, { reportId: String(rid) });
+      })
+      .then(function (ret) {
+        var data = ret && ret.data;
+        if (typeof data === 'string') {
+          try {
+            data = JSON.parse(data);
+          } catch (e) {
+            data = null;
+          }
+        }
+        finish(reportHeaderRows(data));
+      })
+      .catch(function (error) {
+        log.warn('report query failed. rid=%s', rid, error);
+        finish(null);
+      });
   }
 
   function trackingFor(panel) {
@@ -510,40 +1310,51 @@ export function createIntelController(deps) {
     if (!activeMatch || !root || !layout || !ccApi || !ccApi.Node) return false;
     var button = cloneNode(ccApi, buttonTemplate, DETAIL_BUTTON_NAME);
     if (!button) return false;
-    var statusLabel = findLabelContaining(root, ccApi, '城市状态');
-    var statusNode = statusLabel && statusLabel.node;
-    var intelNode = cloneNode(ccApi, statusNode, INTEL_LABEL_NAME);
-    var intelLabel = labelOf(intelNode, ccApi);
-    if (!statusNode || !statusNode.parent || !intelNode || !intelLabel) {
-      if (button.destroy) button.destroy();
-      if (intelNode && intelNode.destroy) intelNode.destroy();
-      return false;
+    var levelRow = comp.levelLabel?.node?.parent;
+    var infoGroup = levelRow?.parent;
+    var Layout = ccApi.Layout;
+    var infoLayout = Layout && infoGroup?.getComponent(Layout);
+    var statusLabel = null;
+    var intelRows = [];
+    if (
+      infoLayout?.enabled &&
+      infoLayout.type === Layout.Type.VERTICAL &&
+      infoLayout.verticalDirection === Layout.VerticalDirection.TOP_TO_BOTTOM &&
+      infoLayout.resizeMode === Layout.ResizeMode.CONTAINER
+    ) {
+      // 仅在已验证的布局中追加：城市状态必须是资料区最后一个可见行。
+      var statusRow = infoGroup.children.filter((row) => row.active).at(-1);
+      statusLabel = findLabelContaining(statusRow, ccApi, '城市状态');
+      if (statusRow && statusRow !== levelRow && statusLabel) {
+        var rowIndex = infoGroup.children.indexOf(statusRow) + 1;
+        var node = cloneNode(ccApi, levelRow, INTEL_LABEL_NAME);
+        if (node) {
+          var title = child(node, 'levelLabel');
+          var value = child(node, 'levelNumLabel');
+          var label = title?.getComponent(ccApi.Label);
+          if (!label || !value) {
+            node.destroy();
+          } else {
+            title.removeComponent('LocalComponent');
+            value.removeFromParent();
+            value.destroy();
+            label.overflow = ccApi.Label.Overflow.SHRINK;
+            label.enableWrapText = false;
+            title.width = node.width;
+            node.active = true;
+            infoGroup.addChild(node);
+            node.setSiblingIndex(rowIndex);
+            intelRows.push({
+              node,
+              label,
+              height: node.height,
+              textHeight: title.height,
+              textY: title.y,
+            });
+          }
+        }
+      }
     }
-    if (typeof intelNode.removeComponent === 'function')
-      intelNode.removeComponent('LocalComponent');
-    var lineHeight = Number(
-      statusLabel.lineHeight || statusLabel.fontSize || statusNode.height || 20,
-    );
-    if (!Number.isFinite(lineHeight) || lineHeight <= 0) lineHeight = 20;
-    var originalWidth = Number(statusNode.width || 0);
-    var availableWidth = Math.max(originalWidth, Number(layout.width || root.width || 0));
-    var intelX = Number(statusNode.x || 0);
-    var intelY = Number(statusNode.y || 0) - lineHeight - INTEL_LABEL_GAP;
-    intelX += Number(statusNode.anchorX || 0) * (availableWidth - originalWidth);
-    if (ccApi.v2 && statusNode.parent.convertToWorldSpaceAR && root.convertToNodeSpaceAR) {
-      var worldPosition = statusNode.parent.convertToWorldSpaceAR(ccApi.v2(intelX, intelY));
-      var localPosition = root.convertToNodeSpaceAR(worldPosition);
-      intelX = localPosition.x;
-      intelY = localPosition.y;
-    }
-    intelNode.width = availableWidth;
-    if (ccApi.Label && ccApi.Label.Overflow) intelLabel.overflow = ccApi.Label.Overflow.SHRINK;
-    if (intelNode.setPosition) intelNode.setPosition(intelX, intelY);
-    else {
-      intelNode.x = intelX;
-      intelNode.y = intelY;
-    }
-    root.addChild(intelNode);
     prepareButton(button, ccApi);
     var detailButton = buttonComponent(button, ccApi);
     if (detailButton && ccApi.Color) {
@@ -565,10 +1376,11 @@ export function createIntelController(deps) {
       button: button,
       trackingButton: trackingButton,
       statusLabel: statusLabel,
-      intelNode: intelNode,
-      intelLabel: intelLabel,
+      intelRows: intelRows,
+      infoLayout: infoLayout,
       summaryText: '正在加载城防情报…',
       list: null,
+      rows: [],
     };
     view = panel;
     if (trackingButton) {
@@ -581,8 +1393,76 @@ export function createIntelController(deps) {
       });
       refreshTracking();
     }
-    renderIntel(view.summaryText);
+    renderSummary();
     return true;
+  }
+
+  // desnode 参与纵向排版，皮肤底板 bg2 只有顶部约束，不能靠外框拉伸。
+  function resizeSummary(panel, extra) {
+    if (!extra && !panel.sizing) return;
+    if (!panel.sizing) {
+      var frame = child(panel.root, '2nd_bg_3');
+      var desc = child(frame, 'desnode');
+      var outer = frame?.getComponent(ccApi.Layout);
+      if (!desc || !outer?.enabled || outer.type !== ccApi.Layout.Type.VERTICAL) return;
+      if (outer.resizeMode !== ccApi.Layout.ResizeMode.CONTAINER) return;
+      var skin = findNamed(frame, 'bgnode（节点内资源需根据皮肤显示替换）');
+      var content = child(skin, 'Content');
+      var plate = child(content, 'bg2');
+      var arrow = child(panel.root, 'arrow');
+      panel.sizing = {
+        desc,
+        outer,
+        plate,
+        arrow,
+        height: desc.height,
+        plateHeight: plate?.height,
+        rootHeight: panel.root.height,
+        arrowY: arrow?.y,
+        widgets: [content, child(content, 'bg1'), plate, child(panel.root, 'New Node')]
+          .map((node) => node?.getComponent(ccApi.Widget))
+          .filter(Boolean),
+        // 中心锚点增高后，保持无 Widget 的原生资料相对顶边不动。
+        items: desc.children
+          .filter((node) => !node.getComponent(ccApi.Widget)?.enabled)
+          .map((node) => ({ node, y: node.y })),
+      };
+    }
+    var size = panel.sizing;
+    // 下次 show 才清理旧视图时，原生节点可能已被销毁或正在等待帧末销毁。
+    if (!ccApi.isValid(panel.root, true) || !ccApi.isValid(size.desc, true)) return;
+    size.desc.height = size.height + extra;
+    for (var item of size.items) {
+      if (!ccApi.isValid(item.node, true) || item.node.parent !== size.desc) continue;
+      item.node.y = item.y + extra * (1 - size.desc.anchorY);
+    }
+    if (ccApi.isValid(size.plate, true)) size.plate.height = size.plateHeight + extra;
+    panel.root.height = size.rootHeight + extra;
+    if (ccApi.isValid(size.arrow, true)) {
+      size.arrow.y = size.arrowY + extra * (size.arrowY < 0 ? -1 : 1) * 0.5;
+    }
+    if (ccApi.isValid(size.outer, true)) size.outer.updateLayout();
+    for (var widget of size.widgets) {
+      if (ccApi.isValid(widget, true)) widget.updateAlignment();
+    }
+  }
+
+  function renderSummary() {
+    var { intelRows, infoLayout, layout } = view;
+    if (!intelRows.length) return;
+    // 原生资料区始终只增加一个子节点，英雄信息通过显式换行显示。
+    var row = intelRows[0];
+    var hasHeroes = view.summaryText.includes('\n');
+    var extra = hasHeroes ? row.height + infoLayout.spacingY : 0;
+    // 城皮预览会盖住出征数量。只在可撑高的弹窗内给双行摘要留上边距。
+    var gap = hasHeroes && child(view.root, '2nd_bg_3') ? 16 : 0;
+    row.node.height = row.height + extra + gap;
+    row.label.node.height = row.textHeight + extra;
+    row.label.node.y = row.textY - gap / 2;
+    row.label.string = view.summaryText;
+    infoLayout.updateLayout();
+    layout.getComponent(ccApi.Layout)?.updateLayout();
+    resizeSummary(view, extra + gap);
   }
 
   function update(status, list) {
@@ -598,9 +1478,56 @@ export function createIntelController(deps) {
       view.summaryText = '暂时无法读取城防情报';
       view.list = null;
     }
-    renderIntel(view.summaryText);
+    renderSummary();
   }
 
+  /** 新数据源的展示入口：rows 为 parsePowersRows 结果；摘要取战力最高的一条。 */
+  function updatePowers(status, rows) {
+    if (!view) return;
+    if (status === 'success' && rows && rows.length) {
+      view.summaryText = describePowersOf(pickBestRow(rows), tableRow);
+      view.rows = rows;
+    } else {
+      view.summaryText = status === 'empty' ? '暂无战报记录' : '暂时无法读取';
+      view.rows = [];
+    }
+    renderSummary();
+  }
+
+  /**
+   * 第三方接口取数（当前数据源）：按 UID 30s 缓存 + 在途去重，返回该 UID 的全部队列。
+   * @param {string} uid 目标玩家 uid
+   * @returns {Promise<Array<object>>} parsePowersRows 结果
+   */
+  function requestPowers(uid) {
+    var hit = cache.get(uid);
+    if (hit && now() - hit.time < CACHE_MS) return Promise.resolve(hit.rows);
+    if (inFlight.has(uid)) return inFlight.get(uid);
+    var promise = Promise.resolve()
+      .then(function () {
+        return askPowers(uid);
+      })
+      .then(function (payload) {
+        var rows = parsePowersRows(payload, uid);
+        if (!rows.length) {
+          var empty = new Error('no queue record');
+          empty.code = 'EMPTY';
+          throw empty;
+        }
+        cache.set(uid, { time: now(), rows: rows });
+        return rows;
+      })
+      .finally(function () {
+        inFlight.delete(uid);
+      });
+    inFlight.set(uid, promise);
+    return promise;
+  }
+
+  /**
+   * 旧数据源：跨战区演习防守队列（CROSS_ARENA_GET_OTHER_DEFEND）。
+   * 2026-12-14 起停用，仅保留代码用于回退：把 show() 里的 requestPowers 换回本函数即可恢复。
+   */
   function request(uid, comp) {
     var hit = cache.get(uid);
     if (hit && now() - hit.time < CACHE_MS) return Promise.resolve(hit.list);
@@ -629,27 +1556,31 @@ export function createIntelController(deps) {
   }
 
   function show(comp) {
-    hide();
     var uid = uidOf(comp);
-    if (!uid || Number(comp._btnType) === SELF_BTN_TYPE || uid === String(mine() || '')) {
+    if (!uid || !comp.node || comp.node.activeInHierarchy === false) return null;
+    if (Number(comp._btnType) === SELF_BTN_TYPE || uid === String(mine() || '')) {
+      hide();
       return Promise.resolve(null);
     }
+    hide();
     var gen = generation;
     active = { comp: comp, uid: uid };
-    mount(comp, uid, gen);
-    return request(uid, comp)
-      .then(function (list) {
+    if (!mount(comp, uid, gen)) {
+      active = null;
+      return null;
+    }
+    // 当前数据源为第三方接口；回退旧协议时把 requestPowers 换成 request(uid, comp)。
+    return requestPowers(uid)
+      .then(function (info) {
         if (active && active.comp === comp && active.uid === uid && generation === gen) {
-          update('success', list);
+          updatePowers('success', info);
         }
-        return list;
+        return info;
       })
       .catch(function (error) {
         if (active && active.comp === comp && active.uid === uid && generation === gen) {
-          update(error && error.code === 'REQUEST_ID_MISSING' ? 'missing' : 'failure');
-          if (!error || error.code !== 'REQUEST_ID_MISSING') {
-            log.warn('defense request failed. uid=%s', uid, error);
-          }
+          updatePowers(error && error.code === 'EMPTY' ? 'empty' : 'failure');
+          log.warn('powers request failed. uid=%s;err=%s', uid, error && error.message);
         }
         return null;
       });
@@ -660,6 +1591,9 @@ export function createIntelController(deps) {
     disable: hide,
     refreshTracking: refreshTracking,
     request: request,
+    requestPowers: requestPowers,
+    // 旧协议展示入口（回退用）：与 request 配套，改回 show() 的取数调用即可恢复
+    update: update,
     cache: cache,
     inFlight: inFlight,
     state: function () {
@@ -690,60 +1624,41 @@ function restore(proto, name, hadOwn, original, wrapper) {
   };
 }
 
-// 同一游戏类原型只安装一次；打开信号走游戏全局事件，关闭清理由组件生命周期兜底。
+// 同一游戏类原型只安装一次，显示后挂载，关闭前清理。
 var installationByPrototype = new WeakMap();
 export function installCityDefenseIntel(deps) {
   var mod = deps.game.get('NWorldCityPopup');
   var Klass = mod && (mod.default || mod);
-  var events = deps.eventApi || eventApi;
-  if (!Klass || !Klass.prototype || !events || typeof events.on !== 'function') return null;
+  if (typeof Klass?.prototype?.onShow !== 'function') return null;
   var existing = installationByPrototype.get(Klass.prototype);
   if (existing) return existing;
   var controller = createIntelController(deps);
-  var ccRuntime = deps.cc || globalThis.cc;
-  var schedule = deps.setTimeout || globalThis.setTimeout;
-  var openToken = 0;
+  var proto = Klass.prototype;
+  var hadShow = Object.prototype.hasOwnProperty.call(proto, 'onShow');
+  var originalShow = proto.onShow;
   var alive = true;
-
-  function currentPopup() {
-    if (typeof deps.findPopup === 'function') return deps.findPopup();
-    if (!ccRuntime || typeof ccRuntime.find !== 'function') return null;
-    var node = ccRuntime.find('UICanvas/PopLayer/UIFrameNone/CONTENT/NWorldCityPopup');
-    if (!node || typeof node.getComponent !== 'function') return null;
-    return node.getComponent(Klass) || node.getComponent('NWorldCityPopup');
-  }
-
-  function onOpen(name) {
-    if (name !== 'NWorldCityPopup') return;
-    var token = ++openToken;
-    var attempts = 0;
-    function mountWhenReady() {
-      if (!alive || token !== openToken) return;
-      var comp = currentPopup();
-      if (comp) {
-        controller.show(comp);
-        return;
+  function onShow() {
+    var result = originalShow.apply(this, arguments);
+    if (alive) {
+      try {
+        controller.show(this);
+      } catch (error) {
+        log.warn('NWorldCityPopup onShow wrapper threw.', error);
       }
-      attempts++;
-      if (attempts < 20) schedule(mountWhenReady, 50);
-      else log.warn('NWorldCityPopup node was not ready after OpenUIEvent.');
     }
-    schedule(mountWhenReady, 50);
+    return result;
   }
-
-  var offOpen = events.on('OpenUIEvent', onOpen);
+  proto.onShow = onShow;
   var restores = [
-    wrapBefore(Klass.prototype, 'onDisable', function (comp) {
-      openToken++;
-      controller.disable(comp);
+    restore(proto, 'onShow', hadShow, originalShow, onShow),
+    wrapBefore(proto, 'onDisable', function (comp) {
+      if (alive) controller.disable(comp);
     }),
   ];
   var installation = {
     controller: controller,
     uninstall: function () {
       alive = false;
-      openToken++;
-      if (typeof offOpen === 'function') offOpen();
       controller.disable();
       restores.forEach(function (restoreFn) {
         restoreFn();

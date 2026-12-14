@@ -290,6 +290,25 @@ export default [
     ],
   },
   {
+    cmd: 927,
+    dir: 'C2S',
+    note: '按 reportId 拉战报（旧 send 链路，reportStr 解析后含 battle.defender）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_MAIL_GETREPORT',
+        feat: 'city-defense-intel',
+        file: 'feats/battle/city-defense-intel/index.js',
+      },
+      {
+        name: 'CMD_REPORT',
+        feat: 'truck-intercept',
+        file: 'feats/player/truck-intercept/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1026,
     dir: null,
     note: '',

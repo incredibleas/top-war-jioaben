@@ -254,20 +254,6 @@ export default [
     ],
   },
   {
-    cmd: 927,
-    dir: 'C2S',
-    note: '按 reportId 拉战报（旧 send 链路，reportStr 解析后含 battle.defender）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_REPORT',
-        feat: 'truck-intercept',
-        file: 'feats/player/truck-intercept/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 936,
     dir: 'C2S',
     note: 'Mail_nReadedAllMails：整组「全部已读」{group:1..7[, subGroups]}；应答 {rewardResult, mailIds} 顺带领奖励。feat 只调原生 NMailModel.markReadedAllShowType，不直发',

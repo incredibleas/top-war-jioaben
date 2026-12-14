@@ -30,14 +30,13 @@
  *   - 两者都不标的阶段命中只表示「先试这一档」，选不到目标由引擎顺延到 matchStages 返回的下一档
  *     ——对应现状日常 acts 循环 `if(!cand) continue` (L2107) 与开台读秒找平台 (L2367-2383)。
  */
-import { PAB_BOSS_PLANE } from './constants.js';
 
 /**
  * ctx：引擎每拍组装后喂给 `when(ctx)` 判据与目标参数的只读上下文。**字段全部由引擎预解析**，
  * 本层不做取数（保持纯、可离线测）。字段来源对照 pilot.js 现状；下方 `CTX_KEYS` 是本 typedef 的运行时投影。
  * @typedef {{
  *   snap: object,                       // {points, marches, cur, curKey, curPt}：901 原样信封 + 当前点
- *   shopWhy: string|null,               // #shopWant 结果：'exit'|'stage'|'errand'|'sausage'|'gap'|null（后三者仅喂链尾排序，不拦路）
+ *   shopWhy: string|null,               // #shopWant 结果：'exit'|'stage'|'errand'|'gap' 或无理由（勤务和缺口只参与日常链尾）
  *   teamType: number,                   // tuning.driveTeamType（0=只拿百兽箱，不碰 BOSS）
  *   bossMode: 'open'|'lead'|null,       // #bossWindow：21 开打 / 22 开台读秒 / 无
  *   onBossPlane: boolean,               // 当前正停在 BOSS 平台（curPt===PAB_BOSS_PLANE）
@@ -143,7 +142,7 @@ export const PLANS = {
           key: 'no-plane',
           msg: 'pilot: no usable platform found within BOSS open-countdown window (viewport lacks 176/174 or all occupied), give up boarding this tick. reason=no_plane',
         },
-        when: (c) => c.bossMode === 'lead' && c.teamType > 0 && c.snap.curPt !== PAB_BOSS_PLANE, // L2367
+        when: (c) => c.bossMode === 'lead' && c.teamType > 0 && !c.bossSameArea,
       },
 
       // ── 收场/高光去店档（#stageChain L2043-2051，命中即独占、不回落采井打野）──
@@ -225,9 +224,9 @@ export const PLANS = {
         id: 'shopTail',
         obj: 'shop',
         chain: true,
-        tailShopLog: true, // 命中且有去店理由时落 chain-tail go-shop info（不抢采井/打野）
-        params: { preferByWhy: true }, // 链尾兜底：有 errand/sausage/gap 理由时按「香肠没买过」优先 L2105-2108
-        when: (c) => !c.relax, // L2080
+        tailShopLog: true,
+        params: { preferByWhy: true },
+        when: (c) => !c.relax && (c.shopWhy === 'errand' || c.shopWhy === 'gap'),
       },
 
       // ── 探索档（#tick L2391，日常链全空后）── ctx.shouldExplore 是纯读；「未起表先起表」

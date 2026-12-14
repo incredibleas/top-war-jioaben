@@ -10,7 +10,7 @@
  *   只收单跳车程内的野生点——扫描半径与打野派车同一把尺子，用户拍板：不为打四星改变最长车程限制）。
  *
  * 侦察链路（只取侦察、不接派兵择点）：
- *   • 链路 = 先 8536 BEAST_INFO **免费预检**（req `{x,y}`），应答带 `beastId` 即「已侦察」→ 直接囤结果、**不花道具**
+ *   • 链路 = 先读原生侦察缓存，未命中才 8536 BEAST_INFO **免费预检**（req `{x,y}`）；拿到 `beastId` 即「已侦察」→ 直接囤结果、**不花道具**
  *     （8536 在侦察前回 `{beastType,pveId}` 无 beastId、侦察后回 `{…,beastId:39}`）；
  *     应答无 `beastId` 才 8537 BEAST_SCOUT（req `{x,y}`，扣 1 个 41001，回 `{beastType,pveId,beastId}`）；
  *   • 品质 = `enigma_beast[beastId].quality`（与 pickup.js 同一张表同一读法，读不到行则 quality 存 null、仍囤 beastId）；
@@ -40,6 +40,7 @@ import {
   PUSH_TILE_INFO,
   PAB_MONSTER,
   TABLE_BEAST,
+  QUALITY_HIGH,
   ITEM_SCOUT_TOOL,
   CODE_NOT_SENT,
   REJ_POINT_NOT_EXIST,
@@ -122,7 +123,7 @@ export class ScoutEngine {
   /** @type {number} 本会话发起的 8537 花道具侦察次数（stop 收场小结用） */
   #paidScouts = 0;
 
-  /** @param {object} env 注入底座 {alive, realmActive, cfg, secret, gameData, l10n, log} */
+  /** @param {object} env 注入底座 {alive, realmActive, cfg, secret, gameData, l10n, log, scoutPurpleFound?} */
   constructor(env) {
     this.#env = env;
     this.#gates = new GateStateLog(env.log, 'scout');
@@ -174,7 +175,7 @@ export class ScoutEngine {
   }
 
   /**
-   * 一拍：总闸开 + 秘境在场 → 就近取一个野生候选，先 8536 免费预检、无 beastId 且道具/冷却允许才 8537 花道具侦察。
+   * 一拍：总闸开 + 秘境在场 → 先收原生情报，余下候选就近选一个免费预检，或在道具/冷却允许时补付费侦察。
    * 永不 reject；任一护栏不满足即按对应冷却或 scoutScanMs 长睡（保守：读不到现场 / 道具不足 / 冷却未到都不花道具）。
    * @returns {number} 下拍睡眠（毫秒）
    */
@@ -189,7 +190,10 @@ export class ScoutEngine {
     if (
       g.edge(
         'cfg-off',
-        !dv.enabled || dv.goal === 'low' || !(Number(dv.petLevel) > 0) || env.pilotGoalComplete?.() === true,
+        !dv.enabled ||
+          dv.goal === 'low' ||
+          !(Number(dv.petLevel) > 0) ||
+          env.pilotGoalComplete?.() === true,
         'drive off, pet scouting disabled, or match goal complete',
       )
     )
@@ -231,15 +235,22 @@ export class ScoutEngine {
       if (now - t.at > tuning.scoutTileFreshMs) continue;
       if (t.teams > 0) continue;
       if (t.callTId && t.callTId !== teamId) continue;
-      const rec = this.#scout.get(tileKey(t.x, t.y));
+      const k = tileKey(t.x, t.y);
+      const rec = this.#scout.get(k);
+      if (rec && rec.scouted) continue; // 已拿到 beastId = 终态，不再重探
+      // 每次发送前都给原生缓存机会，包括 8536 应答后才同步到本机的情报。
+      const nativeId = env.secret.getScoutBeastId?.(t.x, t.y);
+      if (nativeId > 0) {
+        this.#record(k, nativeId, true);
+        continue;
+      }
       if (rec) {
-        if (rec.scouted) continue; // 已拿到 beastId = 终态，不再重探
         if (rec.paidPending) {
           if (!canSpend) continue; // 待花道具补探：速率/库存未许则本拍让位
         } else if (now - rec.at < tuning.scoutReQueryMs) continue; // 查过无兽，重查冷却中
       }
       cands.push({
-        k: tileKey(t.x, t.y),
+        k,
         x: t.x,
         y: t.y,
         d: dist(t.x, t.y, base.startPoint.x, base.startPoint.y),
@@ -262,7 +273,7 @@ export class ScoutEngine {
     }
     const target = cands[0];
     const rec = this.#scout.get(target.k);
-    // 真「先 8536 后 8537」链：新点恒先免费预检；预检无 beastId 才记 paidPending，
+    // 原生缓存未命中的新点先免费预检；预检无 beastId 才记 paidPending，
     //   速率闸开时下一拍 8537 补探（免费雷达：已侦察点四星占比实测 ≈56%，能白嫖的绝不烧道具）。
     if (rec && rec.paidPending) {
       this.#lastScoutAt = now;
@@ -361,13 +372,18 @@ export class ScoutEngine {
   #doInfo(target) {
     const env = this.#env;
     const self = this;
+    const cycle = this.#cycle;
     this.#infoInFlight = true;
     env.secret
       .sendSecret(CMD_BEAST_INFO, { x: target.x, y: target.y })
       .then(function (r) {
-        if (!env.alive() || !env.realmActive()) return;
+        if (self.#cycle !== cycle || !env.alive() || !env.realmActive()) return;
         const code = r && r.code;
         if (code === CODE_NOT_SENT || code == null) return; // 未上线（频控/超时）→ 不记账，冷却到点自然重评
+        if (Number(code) !== 0) {
+          self.#record(target.k, 0, false); // 明确被拒不能确认品质或授权付费，先走重查冷却
+          return;
+        }
         const d = (r && r.data) || {};
         const beastId = Number(d.beastId) || 0;
         if (beastId > 0) {
@@ -390,7 +406,7 @@ export class ScoutEngine {
         env.log.warn('scout: 8536 pre-check threw.', e);
       })
       .then(function () {
-        self.#infoInFlight = false;
+        if (self.#cycle === cycle) self.#infoInFlight = false;
       });
   }
 
@@ -402,11 +418,12 @@ export class ScoutEngine {
   #doScout(target) {
     const env = this.#env;
     const self = this;
+    const cycle = this.#cycle;
     this.#scoutInFlight = true;
     env.secret
       .sendSecret(CMD_BEAST_SCOUT, { x: target.x, y: target.y })
       .then(function (r) {
-        if (!env.alive() || !env.realmActive()) return;
+        if (self.#cycle !== cycle || !env.alive() || !env.realmActive()) return;
         const code = r && r.code;
         if (code === CODE_NOT_SENT || code == null) {
           env.log.debug(
@@ -455,7 +472,7 @@ export class ScoutEngine {
         env.log.warn('scout: 8537 scout threw.', e);
       })
       .then(function () {
-        self.#scoutInFlight = false;
+        if (self.#cycle === cycle) self.#scoutInFlight = false;
       });
   }
 
@@ -473,7 +490,7 @@ export class ScoutEngine {
 
   /**
    * 对外只读口：某个 172 点位的**已侦察宠物品质**（供 pilot 的打野档按品质择目标，
-   *   口径即 `EnigmaBeastController.getScoutInfo(x,y).beastId → enigma_beast.quality`）。
+   *   原生缓存或免费/付费应答给出 beastId 后，统一按 `enigma_beast.quality` 读取）。
    *   没囤过情报/未侦察成功 → 回 null（调用方按「未知 = 不去」处置）。
    * @param {number} x 横号
    * @param {number} y 纵号
@@ -497,17 +514,23 @@ export class ScoutEngine {
    * @param {boolean} [paidPending] 免费预检确认有兽但未侦察，待 8537 花道具补探
    */
   #record(k, beastId, scouted, paidPending) {
-    if (this.#scout.size >= tuning.tileExtMax && !this.#scout.has(k)) {
+    const prev = this.#scout.get(k);
+    if (this.#scout.size >= tuning.tileExtMax && !prev) {
       const first = this.#scout.keys().next();
       if (!first.done) this.#scout.delete(first.value);
     }
+    const quality = this.#quality(beastId);
     this.#scout.set(k, {
       beastId: beastId,
-      quality: this.#quality(beastId),
+      quality: quality,
       scouted: scouted,
       paidPending: !!paidPending,
       at: Date.now(),
     });
+    // 先落地再唤醒路线重评，确保 pilot 同步读品质时已能看到新结果。
+    if (scouted && quality >= QUALITY_HIGH && !(prev?.scouted && prev.quality >= QUALITY_HIGH)) {
+      this.#env.scoutPurpleFound?.();
+    }
   }
 
   /**

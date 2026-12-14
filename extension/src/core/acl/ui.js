@@ -200,6 +200,70 @@ export const ui = {
     return this.open('bag');
   },
   /**
+   * 用一条「战斗邮件」形状的数据打开游戏原生战报面板（UIDataInfo.NBattleReportMail）。
+   * 依据：MailData.mailManager.getUIPanelInfoByData 对 type_war / type_new_battle_report 等战斗类邮件
+   *   统一返回 NBattleReportMail，且面板数据就是邮件条目本身（真机源码实证）。
+   * **必须传满 4 个参数**（真机 `mailBase.onShow(t)` 源码实证）：
+   *   t[0]=邮件条目、t[1]=邮件列表、t[2]=收藏列表、t[3]=侦查列表。
+   *   战报面板 onShow 会读 `this.mailDatas.length`，缺 t[1] 直接抛 TypeError，
+   *   onShow 中断在 `loadMailDetailData()` 之前——这正是「面板开出来全空白」的成因。
+   *   基类用 `mailDatas.indexOf(mailData)` 定位 curIndex，所以 t[1] 必须包含同一个对象引用。
+   * 本方法只负责把调用方拼好的条目交给原生面板，不构造也不校验条目字段。
+   * @param {object} mail 战斗邮件形状的条目（至少含 reportId/rUrl）
+   * @param {Array} [mailDatas] 邮件列表（缺省 `[mail]`，保证 indexOf 命中）
+   * @param {Array} [collectDatas] 收藏列表
+   * @param {Array} [scoutDatas] 侦查列表
+   * @returns {{ok:boolean, err?:string}}
+   */
+  openBattleReportMail(mail, mailDatas, collectDatas, scoutDatas) {
+    if (!mail) return { ok: false, err: 'no-mail' };
+    var reg = uiRegistry();
+    var info = reg && reg.NBattleReportMail;
+    if (!info) return { ok: false, err: 'unavailable' };
+    var C = uiMgrClass();
+    var mgr = C && typeof C.Instance === 'function' ? C.Instance() : null;
+    if (!mgr || typeof mgr.OpenUI !== 'function') return { ok: false, err: 'unavailable' };
+    var list = Array.isArray(mailDatas) && mailDatas.length ? mailDatas : [mail];
+    try {
+      mgr.OpenUI(info, mail, list, collectDatas || [], scoutDatas || []);
+      return { ok: true };
+    } catch (e) {
+      log.warn('ui.openBattleReportMail failed: %s', e && e.message);
+      return { ok: false, err: 'failed' };
+    }
+  },
+  /**
+   * 原生战报面板渲染探针：面板在场且子树里出现带数字的文本即视为已渲染。
+   * 用途：战报条目按 id 拼出来时，本地/服务端数据缺失会让原生面板“开出来但全空”；
+   *   调用方据此在空白时回退自渲染。纯只读，不关闭、不改写面板。
+   * 判据用「任意 Label 文本含数字」：正常战报必有战报 ID、战力或兵力数字，空白面板则没有。
+   * @returns {boolean} 已渲染返回 true；面板不在场/无文本返回 false
+   */
+  battleReportRendered() {
+    var reg = uiRegistry();
+    var info = reg && reg.NBattleReportMail;
+    if (!info || !info.name) return false;
+    var C = uiMgrClass();
+    var mgr = C && typeof C.Instance === 'function' ? C.Instance() : null;
+    var node = mgr && mgr.DataPool && mgr.DataPool[info.name];
+    if (!node || node.active === false) return false;
+    var queue = [node];
+    var head = 0;
+    while (head < queue.length && head < 800) {
+      var current = queue[head++];
+      var comps = current._components || current.components;
+      if (comps) {
+        for (var i = 0; i < comps.length; i++) {
+          var comp = comps[i];
+          if (comp && typeof comp.string === 'string' && /\d/.test(comp.string)) return true;
+        }
+      }
+      var children = current.children;
+      if (children) for (var j = 0; j < children.length; j++) queue.push(children[j]);
+    }
+    return false;
+  },
+  /**
    * 按语义面板名关闭指定面板（与面板自身关闭链路同源：BaseUI.close → UIManager.Instance().CloseUI(描述符)）。
    * **先验在场再调 CloseUI**：实证 UIManagerImpl.CloseUI 对不在场面板仍会 `EVENT.emit(CLOSEUI)` 并走 LastCloseUI
    *   （无条件 `delete LoadingPanel[name]`、改写 CurrentUIDataInfo）——空手调用有副作用，所以在场外直接返回。

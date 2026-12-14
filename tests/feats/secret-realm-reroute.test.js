@@ -188,6 +188,31 @@ test('R1 TO 改道出口：到站≠在途目标 → 宽限一拍后撤单重评
   }
 });
 
+test('BOSS 倒计时把平台车程计入提前量，只选同区可达平台', async (t) => {
+  const rig = await boot(t, {
+    drive: { planeLeadSec: 10, hopMaxSec: 5 },
+    tiles: [
+      tile(50, 50, C.PAB_TENT, []),
+      tile(58, 50, C.PAB_BOSS_PLANE, [], 22),
+      tile(68, 50, C.PAB_BOSS_PLANE, [], 22),
+      tile(70, 50, C.PAB_BOSS, [], 22),
+    ],
+    bossList: [{ pos: { x: 70, y: 50 }, state: 22, stateEndTime: FB + 133000, bossId: 9001 }],
+  });
+  try {
+    await rig.wake();
+    assert.deepEqual(marches(rig.sent), [], '13 秒尚未进入 10 秒 + 约 2.86 秒车程窗口');
+    await rig.step(400);
+    await rig.wake();
+    assert.deepEqual(
+      marches(rig.sent).map((s) => s.data),
+      [{ x: 58, y: 50 }],
+    );
+  } finally {
+    rig.eng.stop();
+  }
+});
+
 test('R2 ②回攻商店分支：被打出停在商店且 BOSS open → 先回 BOSS 平台落脚，不打本体', async (t) => {
   const rig = await boot(t, {
     // 分域迎敌后 BOSS 缺省硬刚不撤：本例验「避战档撤出→回攻」链路，显式选 BOSS 主动避战
@@ -196,6 +221,7 @@ test('R2 ②回攻商店分支：被打出停在商店且 BOSS open → 先回 B
     tiles: [
       tile(50, 50, C.PAB_BOSS_PLANE, [{ uid: '222' }], 22), // 脚下平台有敌方 UID → 警告验真
       tile(52, 52, C.PAB_BOSS_PLANE, [], 22), // 空闲平台（state22 硬筛优先）
+      tile(55, 55, C.PAB_BOSS, [], 21), // 同区域证据
       tile(54, 50, C.PAB_TENT, []), // 逃袭落点
     ],
   });
