@@ -156,7 +156,8 @@ test('强饵在当前商店连续刷不中后停止，余额仍足也不再刷',
       ...ROWS_BASE,
       { id: 16, type: 1, item_id: 41006, item_num: 1, cost: 3000, buy_times: 1 },
     ],
-    bag: { 41009: 6000, 41010: 50 },
+    // 关闭驾驶也会自动补香肠，先备足库存以单独验证强饵刷新止损。
+    bag: { 41009: 6000, 41010: 50, 41011: C.tuning.driveSausageTarget },
   });
   try {
     await rig.step(C.tuning.shopGapMs);
