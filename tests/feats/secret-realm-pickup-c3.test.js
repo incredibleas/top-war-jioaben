@@ -28,6 +28,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 function makeHarness(over = {}) {
   const sent = [];
+  const done = [];
   const state = {
     items: over.items || {},
     bossList: over.bossList || [],
@@ -46,6 +47,7 @@ function makeHarness(over = {}) {
   const env = {
     alive: () => true,
     realmActive: () => true,
+    markTileDone: (key, at) => done.push({ key, at }),
     cfg: () => ({ pickItems: over.pickItems || {}, buffEffects: [], drive: { enabled: true } }),
     gameData: { myUidStr: () => '999' },
     gameConf: { dataConfig: (k) => ({ 3021: 50, 3061: 3, 3013: '10|3' })[k] },
@@ -82,8 +84,29 @@ function makeHarness(over = {}) {
   };
   const engine = new PickupEngine(env);
   engine.start(ctx);
-  return { engine, sent, subs, state };
+  return { engine, sent, subs, state, done };
 }
+
+test('163：仅完整零候选回灌；缺列表、领取失败及其拉黑复评均不回灌', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1700000000000 });
+  const { engine, sent, subs, done } = makeHarness({ pickItems: { 'item:41011': { on: 0 } } });
+  t.after(() => engine.stop());
+  const drop = (itemId) => [{ dropId: 'd' + itemId, uid: null, info: { itemId } }];
+  const push = async (data) => {
+    const at = Date.now();
+    subs.get(PUSH_DROP_CHANGE)({ data: { x: 10, y: 20, bagGetNum: 0, beastGetNum: 0, ...data } });
+    t.mock.timers.tick(tuning.pickupDebounceMs);
+    await new Promise((resolve) => setImmediate(resolve));
+    return at;
+  };
+  await push({ dropInfo: drop(41011) });
+  await push({ dropInfo: drop(41009), dropBeastInfo: [] });
+  await push({ dropInfo: drop(41009), dropBeastInfo: [] });
+  assert.equal(sent.filter(({ cmd }) => cmd === CMD_DROP_GET).length, 1);
+  assert.deepEqual(done, []);
+  const at = await push({ dropInfo: drop(41011), dropBeastInfo: [] });
+  assert.deepEqual(done, [{ key: '10,20', at }]);
+});
 
 test('§9.2（订正）竞品约束1已移除：晶块背包 13000 超旧保底 12000 仍默认采，香肠照拾（未登记行=默认采）', async () => {
   const { subs, sent } = makeHarness({ items: { 41009: 13000, 41010: 0, 41011: 0 } });

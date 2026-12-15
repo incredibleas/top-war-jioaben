@@ -12,11 +12,6 @@ export default [
     usages: [
       {
         name: 'CMD_GET_ACTIVITY_REWARD',
-        feat: 'bonfire-party',
-        file: 'feats/activity/bonfire-party/constants.js',
-      },
-      {
-        name: 'CMD_GET_ACTIVITY_REWARD',
         feat: 'super-value-gift',
         file: 'feats/activity/super-value-gift/constants.js',
       },
@@ -76,21 +71,6 @@ export default [
         name: 'CMD_GET_GUN_FIGHT_USER_REWARD',
         feat: 'launch-silo',
         file: 'feats/activity/launch-silo/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 1714,
-    dir: 'C2S',
-    note: '篝火派对捐雪松（ACTIVITY_CAMPFIRE_BURN，V1 send，{aid,buildId}）',
-    src: '公开 H5 客户端 game-script.js ChirstmasFirePanel.onDonateItem（NET.send 1714）',
-    fields:
-      'req {aid:活动id, buildId:Number(活动para3)=捐的雪松道具id} → resp d 为 JSON（源码 JSON_PARSE(t.d)，含 combo 等）；燃烧值增量由 10904 推送带回 extra.fssc',
-    usages: [
-      {
-        name: 'CMD_BURN',
-        feat: 'bonfire-party',
-        file: 'feats/activity/bonfire-party/constants.js',
       },
     ],
   },
@@ -250,6 +230,35 @@ export default [
         name: 'CMD_PIN_BALL_GET_ALL_LOOP_REWARD',
         feat: 'super-value-gift',
         file: 'feats/activity/super-value-gift/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 7989,
+    dir: null,
+    note: '夺宝飞船信息（GET_SNATCH_TREASURE_SHIP_INFO，V1，req 恒空对象）',
+    src: '公开 H5 客户端 CSHuntController / WorldCrossServerShipPanel',
+    fields:
+      'req {} → resp 无 rtype 包裹、直接信息体 {x,y,canMarch,myScore,myServerScore,dropNum,receiveList[],overReceive,…}；dashcam 20261214T041603 逐帧实证',
+    usages: [
+      {
+        name: 'CMD_SHIP_INFO',
+        feat: 'cs-hunt',
+        file: 'feats/activity/cs-hunt/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 7991,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_SHIP_REWARD',
+        feat: 'cs-hunt',
+        file: 'feats/activity/cs-hunt/constants.js',
       },
     ],
   },
@@ -983,6 +992,20 @@ export default [
     usages: [
       {
         name: 'PUSH_REWARD_MULTIPLE',
+        feat: 'cs-hunt',
+        file: 'feats/activity/cs-hunt/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 21454,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'PUSH_SHIP_RED',
         feat: 'cs-hunt',
         file: 'feats/activity/cs-hunt/constants.js',
       },

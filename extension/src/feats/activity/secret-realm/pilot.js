@@ -33,7 +33,7 @@
  *
  * 每店账本（点位键 → `{time 秒, sausage, piece}`，按场计、换场清账）：`stage` 档的 gap 从到店那一刻重算，选店先选没买过香肠的；
  *   访问记忆 = 窄筛 pickShop 三连前置（暖机 63s / 全店共享 3s 到店冷却 / 已在 161 不重派）+ `max(3000, driveShopStayMs)` 路由锁 + 「每家店都已试过却仍缺料」的白跑惩罚。
- *   到点驻留：172 → `driveStayMonsterMs` 等拍宠/交战结算；173/163 → 拿空当拍即走（无驻留地板，拿不空受 `driveWorkMaxMs` 天花板兜底）；
+ *   到点驻留：172 等拍宠/交战结算；173 有最短驻留和领取宽限；163 全员领空或队员窗口结束即走，最多 45 秒；
  *   161 → `driveShopStayMs` 让 shop.js 逐行买货。
  *
  * 其它：TO 相位短轮询（不睡满 90s）；到达双路确认（`roomBaseInfo.startPoint` 复核 + 超时兜底）；
@@ -405,11 +405,8 @@ export class PilotEngine {
    */
   #roundTierCache = new Map();
   /**
-   * @type {TtlLedger} 拾取引擎判「本队对此停靠点已无可采/无需采」的点（单人开车：井里还剩别人要的/超单项上限的货，
-   *   服务器看仍非空、rTime 不在未来，但我不会再来拿）。仅作 WORK「即时离站」用（喂 #isTileEmpty），
-   *   **不**参与选点——防重派由离站时既有的 #consume 记账负责。
-   *   值形态 `{at:ms}`（标记时刻，对象载荷避开 sweep 的数值过期语义）：#enterWork 到点只清**本次发车前**的
-   *   旧标记，行军途中 pickup 写的新标记保留（否则空井白等到天花板，问题2/17）；换场/停机整体清空。
+   * @type {TtlLedger} 拾取引擎确认本队长在该点没有可领候选，用于选点避重，不作全员判空证据。
+   *   值形态 `{at:ms}`（对象载荷避开 sweep 的数值过期语义）；到点清旧标记，换场/停机整体清空。
    */
   #exhausted = new TtlLedger();
   /**
@@ -531,6 +528,8 @@ export class PilotEngine {
   #pvpSeen = new Map();
   /** @type {number} 最近一次 21529 到达推送的落地时刻（毫秒；21534 同拍降噪基准） */
   #lastArriveAt = 0;
+  /** @type {number} 本次在途目标已实际停靠的最早观测（进入掉落箱驻留前） */
+  #dropArrivedAt = 0;
   /** @type {number} 最近一次本端 8521 发出时刻（毫秒；含 boss.js 攻打，21534 同拍降噪基准） */
   #lastSelfMarchAt = 0;
   /** @type {{reason:string,num:number,key:string,at:number}|null} 最近一次警告判定（纯诊断，不参与决策） */
@@ -543,8 +542,12 @@ export class PilotEngine {
   #workUntil = 0;
   /** @type {number} 拿空兜底强制离点截止时刻 */
   #workDeadline = 0;
-  /** @type {number} 本次资源井驻留可采用的最早证据时刻 */
+  /** @type {number} 本次资源井或掉落箱驻留可采用的最早证据时刻 */
   #workEvidenceSince = 0;
+  /** @type {boolean} 本次掉落箱驻留是否已开启队员拾取窗口 */
+  #captainDone = false;
+  /** @type {number} 掉落箱队员拾取窗口截止时刻 */
+  #mateUntil = 0;
   /** @type {number} 进入 WORK 驻留时的点型（`#enterWork` 记录，供 `#workTick` 稳定判 BOSS/商店相位，不依赖实时 pointType） */
   #workPt = 0;
   /** @type {number} HOLD 驻留点型（④ 闸每拍锁存/清零）：硬刚档 BOSS 域不进 WORK，败后回攻补记靠它认出「败前在 BOSS 相关点」 */
@@ -885,6 +888,17 @@ export class PilotEngine {
   onArriveWake() {
     this.#lastArriveAt = Date.now(); // 21534 到点同拍降噪锚（1101 连续 9 条 arrDt=0ms）
     if (!this.#env.alive()) return;
+    if (this.#toAt && this.#dropArrivedAt < this.#toAt) {
+      const { secret } = this.#env;
+      const base = secret.getRoomBaseInfo();
+      if (
+        Number(base?.pointType) === PAB_DROP &&
+        secret.teamIsMooring() &&
+        tileKey(base?.startPoint?.x, base?.startPoint?.y) === this.#toXY
+      ) {
+        this.#dropArrivedAt = this.#lastArriveAt;
+      }
+    }
     this.#kick();
   }
 
@@ -1028,24 +1042,47 @@ export class PilotEngine {
   }
 
   /**
-   * 拾取引擎→方向盘的「此点对我已采完/无需采」口（零引用红线：pickup 不 import pilot，经 env 惰性回调）。
-   *   单人开车时一个资源井常会剩下自己勾除外/达单项上限的货——服务器看仍非空（bagFree>0 且 rTime 不在未来），
-   *   双路拿空判据（CHANGE 空位数 + 10018 现状态）都抓不到，只能由 pickup 侧主动回灌。
-   * 只标记「即时离站」（#isTileEmpty 认它）+ kick 重评；防重派仍靠离站时既有的 #consume（driveConsumedTtlMs 10min）。
+   * 拾取引擎→方向盘的「队长已领完」口（零引用红线：pickup 不 import pilot，经 env 惰性回调）。
+   *   语义只有「本轮没有我可领的候选」（批次 0 任务），**不含**领取失败（限频/超时仍算没领完）；
+   *   余货是队员的，服务器看仍非空 → 判空失效，故由 pickup 主动回灌。
+   * 仅当前实际停靠的掉落箱会启动队员窗口；资源井只记个人拾取去重。
    * @param {string} key 点位键
+   * @param {number} at 推送入队或详情请求的时刻，不能用延后执行的回调时间判断新旧
    */
-  markTileExhausted(key) {
-    if (!key) return;
-    if (!this.#exhausted.has(key)) {
-      // 对象载荷 {at}：#enterWork 按发车时刻区分新旧标记（在途期间写的新标记保留）；存数值会被 sweep 当过期时刻误清
-      this.#exhausted.set(key, { at: Date.now() });
-      this.#env.log.debug(
-        'pilot: point %s marked exhausted (nothing left for me), leave ASAP.',
-        key,
-      );
+  markTileDone(key, at) {
+    const { secret, cfg } = this.#env;
+    if (!key || !this.#active || !cfg().drive?.enabled || !secret.isTeamLeader()) return;
+    const base = secret.getRoomBaseInfo();
+    if (!secret.teamIsMooring() || tileKey(base?.startPoint?.x, base?.startPoint?.y) !== key)
+      return;
+    const pt = Number(base.pointType);
+    if (pt === PAB_RESOURCE) {
+      this.#exhausted.set(key, { at });
+      return;
     }
-    // 当前正停靠在该点且处于「拿空即走」相位 → 踢一拍让它立刻走 empty 分支，不等 45s 兑底天花板。
-    if (this.#workMode === 'empty' && key === this.#toXY) this.#kick();
+    if (pt !== PAB_DROP || key !== this.#toXY) return;
+    const working = this.#workMode === 'empty' && this.#workPt === pt;
+    const since = working ? this.#workEvidenceSince : this.#toAt;
+    if (!since || !(at >= since)) return;
+    let ex = this.#exhausted.get(key);
+    if (!(ex?.at >= since) || ex.doneAt == null) {
+      ex = { at, doneAt: Date.now() };
+      this.#exhausted.set(key, ex);
+      this.#env.log.debug('pilot: point %s has no claimable left for captain (done).', key);
+    }
+    if (!working && this.#dropArrivedAt < since) this.#dropArrivedAt = ex.doneAt;
+    if (working && !this.#captainDone) {
+      this.#captainDone = true;
+      const d = cfg().drive || {};
+      const ms = Number.isFinite(d.mateDwellMs) ? d.mateDwellMs : 5000;
+      this.#mateUntil = ex.doneAt + ms;
+      this.#env.log.info(
+        'pilot: captain done at %s, start teammate pickup window %ds.',
+        key,
+        Math.round(ms / 1000),
+      );
+      this.#kick();
+    }
   }
 
   /**
@@ -1220,6 +1257,8 @@ export class PilotEngine {
     this.#returnPending = false;
     this.#escapeFrom = null;
     this.#workMode = '';
+    this.#captainDone = false;
+    this.#mateUntil = 0;
     this.#pvpFleePending = false;
     this.#fightLockKey = '';
     this.#env.log.info(
@@ -1250,6 +1289,7 @@ export class PilotEngine {
       if (!TRACKED_PT[pt] && pt !== 0) continue;
       this.#putTile(p, pt, now, 'p');
     }
+    if (this.#workPt === PAB_DROP && this.#isTileEmpty(this.#toXY, now)) this.#kick();
   }
 
   /**
@@ -1372,8 +1412,8 @@ export class PilotEngine {
       kind: 'drop',
       bagFree: 0,
       buffFree: 0,
-      dropFree: freeCount(e.dropInfo),
-      beastFree: freeCount(e.dropBeastInfo),
+      dropFree: Array.isArray(e.dropInfo) ? freeCount(e.dropInfo) : null,
+      beastFree: Array.isArray(e.dropBeastInfo) ? freeCount(e.dropBeastInfo) : null,
       at: Date.now(),
     });
     if (this.#workMode === 'empty' && k === this.#toXY) this.#kick();
@@ -2946,11 +2986,10 @@ export class PilotEngine {
     this.#toXY = key;
     this.#toBoss = ''; // 已到达：在途单结束，撤单闸不得再对驻留相位生效
     this.#toAt = 0;
-    // 到点重评：只清**本次发车前**的「对我已采完」旧标记（若因面板/上限变了这次可能又要采）；
-    //   行军途中 pickup 经 markTileExhausted 写的新标记（at≥发车时刻）说明「路上已确认没得采」，必须保留——
-    //   旧实现无条件删会在到点那一刻把它抹掉，empty 相位白等到 45s 天花板（问题2/17）。
+    // 实际到点后的拾取回调可能先于到达相位处理；仅保留本次行军开始以后的标记。
     const ex = this.#exhausted.get(key);
-    if (!ex || typeof ex !== 'object' || !(ex.at >= marchStart)) this.#exhausted.delete(key);
+    const knownDone = marchStart > 0 && ex?.at >= marchStart;
+    if (!knownDone) this.#exhausted.delete(key);
     const env = this.#env;
     const base = env.secret.getRoomBaseInfo();
     const pt = Number((base && base.pointType) || 0);
@@ -2958,8 +2997,13 @@ export class PilotEngine {
     this.#workPt = pt; // 驻留相位锁存点型，#workTick 据此判 BOSS/商店相位（不依赖实时 pointType）
     this.#workEvidenceSince = marchStart || now;
     // 点型策略纯决策（三-4，work-mode.js）：状态补丁逐位应用，副作用（账本/冷却/kickShop）随后执行
+    const arrivedAt =
+      pt === PAB_DROP && marchStart > 0 && this.#dropArrivedAt >= marchStart
+        ? this.#dropArrivedAt
+        : now;
+    this.#dropArrivedAt = 0;
     const patch = workEnter(pt, {
-      now: now,
+      now: arrivedAt,
       key: key,
       d: env.cfg().drive || {},
       t: tuning,
@@ -2969,6 +3013,9 @@ export class PilotEngine {
     this.#workMode = patch.workMode;
     this.#workUntil = patch.workUntil;
     this.#workDeadline = patch.workDeadline;
+    this.#captainDone = false;
+    this.#mateUntil = 0;
+    if (pt === PAB_DROP && knownDone && ex.doneAt != null) this.markTileDone(key, ex.at);
     this.#shopGiveUp = false; // 新一次驻留不带上一站的止损信号
     if (patch.shopErrandDone) this.#shopErrandDone = true;
     if (patch.shopLastAt) this.#shopLastAt = patch.shopLastAt;
@@ -3006,16 +3053,15 @@ export class PilotEngine {
   #workTick(now) {
     const env = this.#env;
     const pt = this.#workPt;
-    const resource = pt === PAB_RESOURCE ? this.#resourceWorkEvidence(this.#toXY, now) : null;
     const monster = pt === PAB_MONSTER ? this.#tiles.get(this.#toXY) : null;
     const f = {
       now: now,
       key: this.#toXY,
       d: env.cfg().drive || {},
       t: tuning,
-      isEmpty: resource
-        ? resource.isEmpty
-        : this.#workMode === 'empty' && this.#isTileEmpty(this.#toXY),
+      isEmpty: this.#workMode === 'empty' && this.#isTileEmpty(this.#toXY, now),
+      captainDone: this.#captainDone,
+      mateUntil: this.#mateUntil,
       pveBusy:
         (monster?.state === ST_PVE || monster?.state === ST_PVE_RESULT) &&
         now <
@@ -3328,35 +3374,31 @@ export class PilotEngine {
     return this.#threatReEvade < max && now - this.#threatEvadeAt >= reMs;
   }
 
-  /** 井驻留只用本次行军/驻留内还新鲜的同点证据；缺一个 21522 列表不能推成零。 */
-  #resourceWorkEvidence(key, now) {
+  /** 全员判空只采用本次行军/驻留内的新鲜同点证据；rTime 和个人拾取去重都不证明领空。 */
+  #isTileEmpty(key, now) {
+    if (!key) return false;
     const fresh = (e) =>
       e && e.at >= this.#workEvidenceSince && now - e.at <= viewFreshWinMs(tuning);
     const c = this.#change.get(key);
-    const change = c?.kind === 'res' && fresh(c) ? c : null;
-    const unclaimed =
-      change && change.bagFree != null && change.buffFree != null
-        ? change.bagFree + change.buffFree
-        : null;
     const tile = this.#tiles.get(key);
-    // rTime 只证明物料刷新中；还需同次驻留的增益证据才能对队伍判空。
-    const refreshing =
-      tile?.pt === PAB_RESOURCE &&
-      fresh(tile) &&
-      tile.rTime > now &&
-      change?.buffFree === 0 &&
-      !(change.bagFree > 0 && change.at >= tile.at);
-    return { isEmpty: unclaimed === 0 || refreshing };
-  }
-
-  /** 掉落箱判空沿用拾取引擎、21532 变更或快照 iNum。 */
-  #isTileEmpty(key) {
-    if (!key) return false;
-    if (this.#exhausted.has(key)) return true;
-    const c = this.#change.get(key);
-    if (c?.kind === 'drop' && c.dropFree <= 0 && c.beastFree <= 0) return true;
-    const t = this.#tiles.get(key);
-    return t?.pt === PAB_DROP && t.iNum != null && t.iNum <= 0;
+    if (this.#workPt === PAB_RESOURCE) {
+      if (c?.kind !== 'res' || !fresh(c) || c.buffFree !== 0 || c.bagFree == null) return false;
+      return (
+        c.bagFree === 0 ||
+        (tile?.pt === PAB_RESOURCE &&
+          fresh(tile) &&
+          tile.rTime > now &&
+          !(c.bagFree > 0 && c.at >= tile.at))
+      );
+    }
+    if (this.#workPt !== PAB_DROP) return false;
+    const count = tile?.pt === PAB_DROP && tile.iNum != null && fresh(tile) ? tile : null;
+    const drop = c?.kind === 'drop' && fresh(c) ? c : null;
+    if (drop && (!count || drop.at >= count.at)) {
+      if (drop.dropFree > 0 || drop.beastFree > 0) return false;
+      if (drop.dropFree === 0 && drop.beastFree === 0) return true;
+    }
+    return count != null && count.iNum <= 0;
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -3914,6 +3956,8 @@ export class PilotEngine {
       this.#workMode = '';
       this.#workDeadline = 0;
       this.#workUntil = 0;
+      this.#captainDone = false;
+      this.#mateUntil = 0;
       this.#workPt = 0;
       this.#holdPt = 0;
       this.#shopGiveUp = false;
@@ -4266,6 +4310,8 @@ export class PilotEngine {
         this.#workMode = '';
         this.#workUntil = 0;
         this.#workDeadline = 0;
+        this.#captainDone = false;
+        this.#mateUntil = 0;
         this.#workPt = 0;
         this.#shopGiveUp = false;
         this.#heartbeat(now);
@@ -4290,16 +4336,23 @@ export class PilotEngine {
     }
 
     // ── 驻留相位：让到点引擎（拾取/商店/攻打/拍宠）干活 ──────────────────
+    if (
+      this.#workMode === 'empty' &&
+      this.#workPt === PAB_DROP &&
+      (!moored || curKey !== this.#toXY || curPt !== PAB_DROP || !env.secret.isTeamLeader())
+    ) {
+      this.#exhausted.delete(this.#toXY);
+      this.#toXY = '';
+      this.#workMode = '';
+      this.#workPt = 0;
+      this.#workDeadline = 0;
+      this.#captainDone = false;
+      this.#mateUntil = 0;
+    }
     if (this.#workMode) {
       this.#lastBranch = 'work';
       this.#stage = 'work';
-      // B4 离站后发呆：empty（资源/掉落井）相位未判空时，先以本点为中心拉一刃新鲜视口（复用 #awaitView
-      //   →  #ingestView，自带 driveViewMs 新鲜闸与 viewOff 降级）——否则只靠外部 push 刷新，一口真空的
-      //   井因快照陈旧会白等到 driveWorkMaxMs=45s ceiling。拉到新鲜数据后 #isTileEmpty 当拍即可 settle 离点。
-      if (this.#workMode === 'empty' && !this.#isTileEmpty(this.#toXY)) {
-        const ep = String(this.#toXY || '').split(',');
-        await this.#awaitView(Number(ep[0]), Number(ep[1]));
-      }
+      // 采集驻留只消费推送和已落地的证据；不在期限判定前等待视口网络应答。
       const w = this.#workTick(now);
       if (!w.leave) {
         this.#heartbeat(now);
@@ -4325,6 +4378,8 @@ export class PilotEngine {
       this.#workMode = '';
       this.#workDeadline = 0;
       this.#workUntil = 0;
+      this.#captainDone = false;
+      this.#mateUntil = 0;
       this.#shopGiveUp = false;
       // BOSS 相关点（176/177/178）驻留满**不记消费**：攻打未完时走人等于把平台弃在战斗中，
       //   且它们不靠消费账防重派（下一拍由 #bossWindow 决定去留，窗口散了自然落下去巡航）。
@@ -4717,6 +4772,7 @@ export class PilotEngine {
     // 警告判据账：21523 事实、到达/出发同拍锚、最近判定，均按场清零
     this.#pvpSeen.clear();
     this.#lastArriveAt = 0;
+    this.#dropArrivedAt = 0;
     this.#lastSelfMarchAt = 0;
     this.#warnLast = null;
     this.#lastReviveAt = 0;
@@ -4732,6 +4788,8 @@ export class PilotEngine {
     this.#workMode = '';
     this.#workUntil = 0;
     this.#workDeadline = 0;
+    this.#captainDone = false;
+    this.#mateUntil = 0;
     this.#shopGiveUp = false;
     this.#told = {};
   }
@@ -4743,6 +4801,7 @@ export class PilotEngine {
     this.#toXY = '';
     this.#toBoss = '';
     this.#toAt = 0;
+    this.#dropArrivedAt = 0;
   }
 
   /**
@@ -4979,7 +5038,8 @@ export class PilotEngine {
     const now = Date.now();
     if (this.#endgame) {
       if (this.#endgame.phase === 'done') return '大BOSS 已死：本场已收场，商店待命（不再采购）';
-      if (this.#endgame.phase === 'hold') return '大BOSS 已死：奖励结算中，随后回商店待命（不再采购）';
+      if (this.#endgame.phase === 'hold')
+        return '大BOSS 已死：奖励结算中，随后回商店待命（不再采购）';
       return '大BOSS 已死：前往商店待命（不再采购）';
     }
     if (!this.#active) return '未启动';
@@ -4990,9 +5050,7 @@ export class PilotEngine {
     if (this.#workMode && this.#workPt === PAB_SHOP) {
       if (this.#shopGiveUp) return '在商店：无货可补，准备离店';
       const left = this.#workUntil ? Math.max(0, this.#workUntil - now) : 0;
-      return left > 0
-        ? '在商店补货，驻留剩 ' + fmtWait(left / 1000)
-        : '在商店：驻留已满，准备离店';
+      return left > 0 ? '在商店补货，驻留剩 ' + fmtWait(left / 1000) : '在商店：驻留已满，准备离店';
     }
     if (this.#shopLockNow(now)) return 'BOSS 开台让路中，暂不去商店';
     const elapsed = this.#elapsedSec(now);
