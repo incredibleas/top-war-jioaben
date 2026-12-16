@@ -24,6 +24,143 @@ globalThis.chrome = globalThis.chrome || {
 const { enter, tick } =
   await import('../../extension/src/feats/activity/secret-realm/work-mode.js');
 const C = await import('../../extension/src/feats/activity/secret-realm/constants.js');
+const { PilotEngine } = await import('../../extension/src/feats/activity/secret-realm/pilot.js');
+const { PickupEngine } = await import('../../extension/src/feats/activity/secret-realm/pickup.js');
+
+test('163 实际回调链：先到点拾取、后进 WORK；同坐标旧详情及非队长回调不启动窗口', async (t) => {
+  const fb = 1700000000000;
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: fb + 120000 });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const base = {
+    teamId: '1',
+    startPoint: { x: 50, y: 50 },
+    pointType: C.PAB_TENT,
+    marchState: 2,
+    fightBeginTime: fb,
+    group: 1,
+    members: [],
+  };
+  const drive = { enabled: false, petLevel: 0, mateDwellMs: 5000 };
+  const points = [
+    { x: 55, y: 50, pointType: C.PAB_RESOURCE, m: { teams: [], state: 0, esrId: 14, iNum: 8 } },
+  ];
+  const calls = [];
+  const windows = [];
+  let leader = true;
+  const env = {
+    alive: () => true,
+    realmActive: () => true,
+    cfg: () => ({ drive, pickItems: { 'item:41011': { on: 0 } } }),
+    gameConf: { dataConfig: () => null },
+    gameData: { myUidStr: () => '111', serverTime: () => Math.floor(Date.now() / 1000) },
+    log: {
+      debug() {},
+      warn() {},
+      error() {},
+      info: (msg) => {
+        if (msg.includes('start teammate pickup window')) windows.push(msg);
+      },
+    },
+    secret: {
+      getRoomBaseInfo: () => base,
+      getNMarchState: () => ({ ARRIVED: 2, GATHERING: 5 }),
+      teamIsMooring: () => base.marchState === 2,
+      isTeamLeader: () => leader,
+      getPabController: () => ({ roomBaseInfo: base, myTeam: { group: 1 } }),
+      getItemNumById: () => 0,
+      getProtectingPetIds: () => [],
+      isSecretSending: () => false,
+      getBossBaseInfo: () => [],
+      getBossGuardRewardInfo: () => [],
+      sendMarch: async () => ({ ok: true, code: 0 }),
+      queryWorldView: async () => ({ points, marches: [] }),
+    },
+    l10n: {
+      tableRows: () => [],
+      tableRow: (table) => (table === C.TABLE_REALM ? { roundid: 1 } : { start: 0 }),
+      text: (key) => key,
+    },
+    marchIntentMatch: () => true,
+    markTileDone: (key, at) => {
+      calls.push({ key, at, work: pilot.debugState().phase.workMode });
+      pilot.markTileDone(key, at);
+    },
+  };
+  const pilot = new PilotEngine(env);
+  const pickup = new PickupEngine(env);
+  const subs = new Map();
+  const dropInfo = [{ dropId: 'disabled', uid: null, info: { itemId: 41011 } }];
+  pickup.start({
+    on: {
+      push: (cmd, fn) => subs.set(cmd, fn),
+      req: (cmd, fn) => subs.set('req.' + cmd, fn),
+      resp: (cmd, fn) => subs.set('resp.' + cmd, fn),
+    },
+  });
+  t.after(() => {
+    pickup.stop();
+    pilot.stop();
+  });
+  const oldAt = Date.now();
+  subs.get('req.' + C.CMD_DROP_INFO)({ data: { x: 55, y: 50 } });
+  t.mock.timers.tick(1);
+  drive.enabled = true;
+  const pilotPush = new Map();
+  pilot.start({ on: { push: (cmd, fn) => pilotPush.set(cmd, fn), req() {} } });
+  await flush();
+  assert.equal(pilot.steerState()?.xy, '55,50', JSON.stringify(pilot.debugState()));
+  base.startPoint = { x: 55, y: 50 };
+  base.pointType = C.PAB_DROP;
+  const drain = async () => {
+    t.mock.timers.tick(C.tuning.pickupDebounceMs);
+    await flush();
+  };
+  subs.get('resp.' + C.CMD_DROP_INFO)({
+    reqTime: oldAt,
+    status: 0,
+    data: { info: dropInfo, dropBeastInfo: [] },
+  });
+  await drain();
+  assert.deepEqual(
+    calls.map(({ at }) => at),
+    [oldAt],
+    '详情来源时间是旧请求而不是晚到应答',
+  );
+  leader = false;
+  const push = (lists = { dropInfo, dropBeastInfo: [] }) => {
+    const ev = { data: { x: 55, y: 50, ...lists } };
+    subs.get(C.PUSH_DROP_CHANGE)(ev);
+    pilotPush.get(C.PUSH_DROP_CHANGE)(ev);
+  };
+  push();
+  await drain();
+  leader = true;
+  assert.equal(windows.length, 0);
+  push();
+  await drain();
+  const confirmedAt = Date.now();
+  assert.equal(calls.length, 3);
+  assert.deepEqual(
+    calls.map(({ work }) => work),
+    ['', '', ''],
+  );
+  assert.equal(pilot.steerState()?.xy, '55,50', '拾取已回灌，驾驶尚未消费到达');
+  assert.equal(windows.length, 0);
+  t.mock.timers.tick(50);
+  pilotPush.get(C.PUSH_TEAM_ARRIVE)();
+  await flush();
+  assert.equal(windows.length, 1, '本次回灌在进入 WORK 时补开窗口');
+  assert.equal(pilot.debugState().phase.workDeadlineLeftMs, confirmedAt + 45000 - Date.now());
+  push();
+  await drain();
+  assert.equal(windows.length, 1, '同一停靠的后续回灌不会重开窗口');
+  push({ dropInfo: [] });
+  await flush();
+  assert.equal(pilot.debugState().phase.workMode, 'empty', '缺列表不是箱已领空');
+  push({ dropInfo: [], dropBeastInfo: [] });
+  await flush();
+  assert.notEqual(pilot.debugState().phase.workMode, 'empty', '完整 21532 真空无需等队员窗口结束');
+});
 
 /** 事实包基线：tuning 全给定，纯函数不读真实 tuning/时钟。 */
 function facts(over = {}) {
@@ -44,6 +181,8 @@ function facts(over = {}) {
     },
     sausageHave: 0,
     shopLedgerEntry: null,
+    captainDone: false,
+    mateUntil: 0,
     ...over,
   };
 }
@@ -135,7 +274,7 @@ test('tick 173 井：在途领取不阻止 BOSS 开窗中断', () => {
   assert.match(r.log.tpl, /reason=boss_window/);
 });
 
-test('enter 163 掉落箱：empty 档无动态地板（workUntil=0），同样带天花板', () => {
+test('enter 163 掉落箱：无驻留地板，绝对上限 45 秒', () => {
   const f = facts();
   const p = enter(C.PAB_DROP, f);
   assert.equal(p.workMode, 'empty');
@@ -193,6 +332,62 @@ test('tick empty：井在最短驻留结束后判空即走；掉落箱判空不�
   const interrupted = tick(C.PAB_RESOURCE, well, { ...f, bossWin: { mode: 'open' } });
   assert.equal(interrupted.leave, true, 'BOSS 开窗可以打断最短驻留');
   assert.match(interrupted.log.tpl, /reason=boss_window/);
+});
+
+test('tick 173 井：队长零候选不缩短驻留，也不开箱的队员窗口', () => {
+  const f = facts({ captainDone: true, mateUntil: 0 });
+  const s = enter(C.PAB_RESOURCE, f);
+  assert.deepEqual(tick(C.PAB_RESOURCE, s, { ...f, now: s.workDeadline - 1 }), {
+    leave: false,
+    sleep: 1,
+  });
+  assert.match(
+    tick(C.PAB_RESOURCE, s, { ...f, now: s.workDeadline }).log.tpl,
+    /reason=empty_ceiling/,
+  );
+});
+
+test('tick 163 掉落箱：全员领空立即离点，未领完则轮询至绝对上限', () => {
+  const f = facts();
+  const s = enter(C.PAB_DROP, f);
+  assert.deepEqual(
+    tick(C.PAB_DROP, s, { ...f, captainDone: true, mateUntil: 160000, isEmpty: true }),
+    {
+      leave: true,
+      sleep: 0,
+    },
+  );
+  assert.deepEqual(tick(C.PAB_DROP, s, f), { leave: false, sleep: 1000 });
+  const capped = tick(C.PAB_DROP, s, { ...f, now: s.workDeadline });
+  assert.equal(capped.leave, true);
+  assert.match(capped.log.tpl, /reason=empty_ceiling/);
+});
+
+test('tick 163 掉落箱：队长领完后窗口分段轮询，到期或配置 0 秒立即离点', () => {
+  const f = facts({ isEmpty: false, captainDone: true, mateUntil: 105000 });
+  const s = enter(C.PAB_DROP, f);
+  assert.deepEqual(tick(C.PAB_DROP, s, f), { leave: false, sleep: 1000 });
+  assert.deepEqual(tick(C.PAB_DROP, s, { ...f, now: 104999 }), { leave: false, sleep: 1 });
+  for (const atExpiry of [
+    { ...f, now: 105000 },
+    { ...f, mateUntil: f.now },
+  ]) {
+    const r = tick(C.PAB_DROP, s, atExpiry);
+    assert.equal(r.leave, true);
+    assert.match(r.log.tpl, /reason=mate_window_done/);
+  }
+});
+
+test('tick 163 掉落箱：队员窗口跨过从到点起的 45s 上限，仍按上限离点', () => {
+  const f = facts({ isEmpty: false, captainDone: true, mateUntil: 160000 });
+  const s = enter(C.PAB_DROP, f);
+  assert.deepEqual(tick(C.PAB_DROP, s, { ...f, now: s.workDeadline - 1 }), {
+    leave: false,
+    sleep: 1,
+  });
+  const r = tick(C.PAB_DROP, s, { ...f, now: s.workDeadline });
+  assert.equal(r.leave, true);
+  assert.match(r.log.tpl, /reason=empty_ceiling/);
 });
 
 test('tick BOSS：拍宠让路不赶车；bossLeaveWhy/no-window 两条提前离点', () => {

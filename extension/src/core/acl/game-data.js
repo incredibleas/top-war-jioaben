@@ -1662,6 +1662,24 @@ export const gameData = {
     var n = Number(v);
     return isFinite(n) && n >= 0 ? n : 0;
   },
+  // 自动使用不能把读数异常当作库存为零；仅面额缓存，数量每次从当前账号重读。
+  diamondInventory() {
+    const faces = diamondItemFaces();
+    const u = userData();
+    if (!faces?.size || typeof u?.getItemAmount !== 'function') return null;
+    const items = [];
+    try {
+      for (const [id, face] of faces) {
+        if (![id, face].every((n) => Number.isSafeInteger(n) && n > 0)) return null;
+        const count = Number(u.getItemAmount(id));
+        if (!Number.isSafeInteger(count) || count < 0) return null;
+        if (count) items.push({ id, face, count });
+      }
+    } catch {
+      return null;
+    }
+    return items.sort((a, b) => a.face - b.face);
+  },
   /**
    * 钻石总量（纯本地只读，零网络请求）：当前余额（ResourceType.Gold=10）
    *   + 背包「钻石N」道具 Σ 单件货值×持有量（getItemAmount）。

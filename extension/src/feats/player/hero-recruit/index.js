@@ -37,7 +37,7 @@
  *
  * 已知边界：技能研究每日上限取 DATACONFIG["20009"]；若该配置缺读（cap=0）则技能池判「不可判定」不自动领
  *   （宁可不领，绝不误发），其余两池不受影响。免费仅覆盖普通/高级/技能研究，PK 池/优先池不领。
- *   免费余量以 861 为准；自动用券成功数按账号、游戏日和池保存，与免费、手动招募分开。
+ *   高级用券只按 861 的 hero2Today 判断，含手动用券；其余池保留按账号和游戏日的本地记录。
  */
 import { CODE_NOT_SENT, rejectText, safeParse, todayStr } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
@@ -80,6 +80,9 @@ const NORMAL_FREE_DAILY = 5;
 /** @type {number} 单睡上界（毫秒）：长冷却/长日界切成多拍，每拍只做一次 861 权威复核（读接口、零写操作），防超长定时器漂移 */
 const WAIT_CAP_MS = IDLE_TICK_MS * 8;
 
+/** @type {number} 用券未决标记的存活上限（毫秒）：超过即视为应答丢失，按券库存复核，避免一次失败锁死一整天 */
+const PENDING_TTL_MS = 1000 * 60 * 5;
+
 /** @type {object|null} 网络底座（promise 封装 pocketcc.net） */
 var net = null;
 
@@ -103,6 +106,13 @@ var claimed = { day: '', n: 0 };
 
 /** @type {object|null} 最近一次 861 应答解析结果（供面板只读行现算，零额外发包） */
 var lastInfo = null;
+
+/** @type {number} 轮次序号：判断 lastInfo 是否本拍现读，跨拍旧快照不作为扣券依据 */
+var cycleSeq = 0;
+
+/** @type {number} lastInfo 所属轮次；与 cycleSeq 不一致即视为过期 */
+var infoSeq = -1;
+let infoDay = null;
 
 /**
  * 功能是否仍在运行（cycle 与在飞流程的存活判定）
@@ -162,7 +172,8 @@ function normalize(raw) {
         ? advancedWeek.map(([key, , count]) => ticketCount(c[key] ?? count))
         : null;
     if (week) targets.advancedTickets = 0;
-    if (Object.values(targets).some(Boolean) || week?.some(Boolean)) cfg.tickets = { targets, week };
+    if (Object.values(targets).some(Boolean) || week?.some(Boolean))
+      cfg.tickets = { targets, week };
   }
   return cfg;
 }
@@ -434,6 +445,7 @@ function freeEnabled() {
 }
 
 async function cycleRun() {
+  cycleSeq++;
   const freeDelay = freeEnabled() ? await freeRound() : WAIT_CAP_MS;
   if (!aliveFn() || cycle.pending) return 0;
   const ticketDelay = mcfg.tickets ? await ticketRound() : WAIT_CAP_MS;
@@ -461,6 +473,8 @@ async function freeRound() {
     return rejectStreak >= 3 ? IDLE_TICK_MS * 2 : IDLE_TICK_MS;
   }
   lastInfo = d;
+  infoDay = gameData.serverDayStartMs(now * 1000);
+  infoSeq = cycleSeq;
   pokePanel(); // 每轮现读后即把权威免费态（含各池冷却 epoch）刷进面板，避免「无领可排」的轮次里状态停在旧快照
 
   var pools = planPools(mcfg, d, now, cap);
@@ -499,7 +513,10 @@ async function freeRound() {
   if (claimedAny) {
     var fresh = await fetchFreeInfo();
     if (!aliveFn() || !freeEnabled()) return WAIT_CAP_MS;
-    if (fresh && !fresh.__busy) lastInfo = fresh;
+    if (fresh && !fresh.__busy) {
+      lastInfo = fresh;
+      infoSeq = cycleSeq;
+    }
     pokePanel();
     return CLAIM_GAP_MS;
   }
@@ -578,16 +595,50 @@ const advancedWeek = [
 ];
 const weekSection = '高级招募 · 按星期设置';
 
+/**
+ * 服务器权威「今日已用券次数」字段（861 应答）。
+ * 实证：rec/12677818257201 → dashcam-rec-20261215T152614-招募1次.ndjson，手动用 1 张高级券抽 1 次后
+ *   hero2Today 0→1、hero2Num 92→93；而当天已领的免费高级并未使 hero2Today 变化，故它只统计付费招募。
+ * 三军池 5/6/7 无对应字段 → 返回 null，只能回落到本地计次。该计数跨设备、跨刷新，是防重复扣券的权威口径。
+ * @type {Object<number,string>}
+ */
+const SERVER_TODAY_FIELD = {
+  [EXTRACT_NORMAL]: 'hero1Today',
+  [EXTRACT_ADVANCED]: 'hero2Today',
+  [EXTRACT_SKILL]: 'heroSkillLotteryTodayNum',
+};
+
+/**
+ * 读服务器口径的今日已用券次数。
+ * @param {number} extractId 池号
+ * @param {object|null} info 本轮现读的 861 应答
+ * @returns {number|null} null 表示该池没有服务器字段可依据
+ */
+function serverDone(extractId, info) {
+  const field = SERVER_TODAY_FIELD[extractId];
+  if (!field || !info) return null;
+  if (extractId === EXTRACT_ADVANCED) {
+    const raw = info[field];
+    const count = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+    return Number.isSafeInteger(count) && count >= 0 ? count : null;
+  }
+  const value = num(info[field]);
+  return value >= 0 ? Math.floor(value) : null;
+}
+
 function ticketCount(value) {
   return clampInt(value, 0, Number.MAX_SAFE_INTEGER);
+}
+
+function weekIndex(now) {
+  return 7 - Math.ceil((gameData.nextWeeklyResetTs(now) - now) / 86400);
 }
 
 function ticketTarget(key, now) {
   const cfg = mcfg.tickets;
   if (!cfg) return 0;
   if (key === 'advancedTickets' && cfg.week) {
-    const weekday = 7 - Math.ceil((gameData.nextWeeklyResetTs(now) - now) / 86400);
-    return cfg.week[weekday];
+    return cfg.week[weekIndex(now)];
   }
   return cfg.targets[key];
 }
@@ -602,16 +653,53 @@ async function ticketRound() {
 
   return locks.request(accountKey, { ifAvailable: true }, async (lock) => {
     if (!lock) return BUSY_RETRY_MS;
+    // 服务器计数只认本轮现读的 861：上一拍的旧快照可能还没包含别的设备刚抽的次数。
+    // 免费轮已在本拍读过就直接复用，避免多打一次只读请求。
+    let info = infoSeq === cycleSeq && infoDay === day ? lastInfo : null;
+    if (!info) {
+      const fresh = await fetchFreeInfo();
+      if (fresh && !fresh.__busy) {
+        lastInfo = fresh;
+        infoSeq = cycleSeq;
+        info = fresh;
+        infoDay = day;
+        pokePanel();
+      }
+    }
     const usedItems = new Set();
     let delay = IDLE_TICK_MS;
     for (const [key, label, extractId, itemId] of ticketPools) {
       if (!aliveFn() || cycle.pending || !mcfg.tickets) break;
       if (!ticketTarget(key, now) || usedItems.has(itemId)) continue;
       const recordKey = accountKey + '.' + extractId;
-      const saved = await storage.getRaw(recordKey);
-      if (saved?.day > day || (saved?.day === day && saved.pending)) continue;
-      const done = saved?.day === day ? saved.done : 0;
+      // 高招只认本轮服务器次数，不读取旧设备记录，也不以库存变化推算次数。
+      const serverOnly = extractId === EXTRACT_ADVANCED;
+      const srv = serverDone(extractId, info);
+      const saved = serverOnly ? null : await storage.getRaw(recordKey);
+      if (saved?.day > day) continue;
+      let done = serverOnly ? srv : saved?.day === day ? saved.done : 0;
       if (!Number.isSafeInteger(done) || done < 0) continue;
+      const srvDecided = !serverOnly && srv != null && srv > done;
+      if (srvDecided) {
+        done = srv;
+        await storage.setRaw(recordKey, { day, done, pending: false });
+      }
+      if (!srvDecided && saved?.day === day && saved.pending) {
+        // 未决标记只拦截「可能仍在飞」的请求。超过 TTL 说明应答已丢失：按券库存判断上次是否真扣券，
+        // 扣了就补记一次，没扣就解除标记重排，绝不让一次失败把该池锁到明天。
+        const ageSec = gameData.serverTime() - num(saved.pendingAt);
+        if (ageSec <= PENDING_TTL_MS / 1000) continue;
+        const before = num(saved.pendingNum);
+        const left = num(gameData.itemAmount(itemId));
+        if (before > 0 && left < before) {
+          done += 1;
+          await storage.setRaw(recordKey, { day, done, pending: false });
+          log.warn('hero-recruit %s 上次用券应答丢失但券已扣减，按已抽 1 次补记。', label);
+        } else {
+          await storage.setRaw(recordKey, { day, done, pending: false });
+          log.warn('hero-recruit %s 上次用券未扣券，解除未决标记重新排队。', label);
+        }
+      }
 
       const canSend = () => {
         const time = gameData.serverTime();
@@ -627,14 +715,20 @@ async function ticketRound() {
       };
       if (!canSend()) continue;
 
-      // 发包前先持久化未决标记；断线、刷新或应答不明时，当天不重发该池，避免重复扣券。
-      const pending = { day, done, pending: true };
-      await storage.setRaw(recordKey, pending);
-      const written = await storage.getRaw(recordKey);
-      if (written?.day !== day || written.done !== done || written.pending !== true) break;
-      if (!canSend()) {
-        await storage.setRaw(recordKey, { day, done, pending: false });
-        continue;
+      if (!serverOnly) {
+        await storage.setRaw(recordKey, {
+          day,
+          done,
+          pending: true,
+          pendingAt: gameData.serverTime(),
+          pendingNum: num(gameData.itemAmount(itemId)),
+        });
+        const written = await storage.getRaw(recordKey);
+        if (written?.day !== day || written.done !== done || written.pending !== true) break;
+        if (!canSend()) {
+          await storage.setRaw(recordKey, { day, done, pending: false });
+          continue;
+        }
       }
 
       usedItems.add(itemId);
@@ -642,15 +736,24 @@ async function ticketRound() {
       try {
         ret = await net.send(CMD_HERO_RECRUIT, recruitBody(extractId, false));
       } catch (e) {
-        log.warn('hero-recruit %s 用券应答未收到，当日停止该池。', label);
+        log.warn('hero-recruit %s 用券应答未收到，稍后复核。', label);
         continue;
       }
       const data = typeof ret?.data === 'string' ? safeParse(ret.data) : ret?.data;
       if (!ret?.ok || ret.code !== 0 || !Array.isArray(data?.rewards) || !data.rewards.length) {
-        log.warn('hero-recruit %s 用券未确认成功，当日停止该池。code=%s', label, ret?.code);
+        if (serverOnly) {
+          log.warn('hero-recruit %s 用券未确认成功，下轮重新读取服务器次数。', label);
+        } else if (typeof ret?.code === 'number') {
+          // 服务器已明确应答但未成功：本次没扣券，解除未决标记，下轮重排而不是当天停摆。
+          await storage.setRaw(recordKey, { day, done, pending: false });
+          log.warn('hero-recruit %s 用券未确认成功，下轮重试。code=%s', label, ret.code);
+        } else {
+          // 无可用应答（超时/底层失败）：券是否已扣不可知，保留未决标记等 TTL 对账，绝不立即重发。
+          log.warn('hero-recruit %s 用券应答缺失，稍后按券库存复核。', label);
+        }
         continue;
       }
-      await storage.setRaw(recordKey, { day, done: done + 1, pending: false });
+      if (!serverOnly) await storage.setRaw(recordKey, { day, done: done + 1, pending: false });
       log.info('hero-recruit %s 自动用券成功，今日累计 %d。', label, done + 1);
       delay = CLAIM_GAP_MS;
     }
@@ -687,7 +790,16 @@ reactor.register({
           cfg.enabled && cfg.claimFree !== false
             ? claimQuota(lastInfo, readSkillCap(), nextDayStartSec(), mcfg)
             : '—';
-        return quota === '—' ? '今日免费已领 —' : '今日免费' + quota;
+        const status = quota === '—' ? '今日免费已领 —' : '今日免费' + quota;
+        if (cfg.advancedWeekEnabled !== true) return status;
+        const now = gameData.serverTime();
+        const [key, , fallback] = advancedWeek[weekIndex(now)];
+        const target = ticketCount(cfg[key] ?? fallback);
+        const used =
+          infoDay === gameData.serverDayStartMs(now * 1000) && lastInfo?.hero2Today != null
+            ? serverDone(EXTRACT_ADVANCED, lastInfo)
+            : null;
+        return `${status} 高招已用${used ?? '—'}/${target}`;
       },
     },
     { key: 'claimFree', type: 'checkbox', label: '领取免费招募' },
@@ -715,7 +827,11 @@ reactor.register({
       secCollapsible: true,
       secCollapsed: true,
     },
-    { type: 'note', section: weekSection, text: '启用后，当天目标替代上方高级招募次数；已用券次数不重置。' },
+    {
+      type: 'note',
+      section: weekSection,
+      text: '启用后，当天目标替代上方高级招募次数；已用券次数不重置。',
+    },
     ...advancedWeek.map(([key, label]) => ({
       key,
       label,

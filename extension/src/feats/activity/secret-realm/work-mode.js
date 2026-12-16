@@ -3,9 +3,8 @@
  *
  * 按点型执行驻留策略：
  *   • 172 野怪 → 固定驻留 driveStayMonsterMs，等拍宠/交战结算；
- *   • 173 井 → 给队友保留面板窗口；本点可靠判空可提前走，在途领取可等到应答超时；
- *   • 163 掉落箱 → 拿空当拍即走，无驻留地板；拿不空受 driveWorkMaxMs 兜底；
-
+ *   • 173 井 → 最短驻留后可靠判空可提前走，在途领取可有界续留；
+ *   • 163 掉落箱 → 全员领空立即走；队长领完开启队员拾取窗口，受从到点起的绝对上限约束；
  *   • 161 商店 → 给队友保留面板窗口，不因补货止损提前结束，也不因静态缺口续留；
  *   • 其余（176/177/178/174…）→ dwell：driveWorkDwellMs；BOSS 相关点加三条提前离点判据
  *     （现场瓦片判死/投喂交接、全图无窗且本点无活、拍宠让路），分段轮询不睡满。
@@ -88,7 +87,8 @@ export function enter(pt, f) {
  * @param {object} s 相位状态 {workMode,workUntil,workDeadline}
  * @param {object} f 事实包：
  *   now 毫秒；key 点位键；d 面板 drive 配置；t tuning；
- *   isEmpty 可靠判空结果（empty 档）；unclaimed 井的新鲜完整未领取数（未知为 null）；
+ *   isEmpty 可靠的全员判空；pickupPending 井有在途领取；
+ *   captainDone 掉落箱本轮无队长可领候选；mateUntil 队员窗口截止时刻；
  *   captureBusy/bossLeaveWhy/bossWin/bossLiveHere（BOSS 档提前离点判据，pilot 预先算好；
  *   empty 档只喂 bossWin：BOSS 窗中断，问题21②）；
  *   sausageHave/sausageTarget（shop 缺口续留）；shopGiveUp（刷店止损信号，四-2：true 时缺口也不续留）
@@ -125,10 +125,23 @@ export function tick(pt, s, f) {
         leave: true,
         sleep: 0,
         log: {
-          tpl: 'pilot: %s scouted empty, hit fallback ceiling, leave point. reason=empty_ceiling',
+          tpl: 'pilot: %s hit pickup ceiling, leave point. reason=empty_ceiling',
           args: [f.key],
         },
       };
+    }
+    if (pt === PAB_DROP && f.captainDone) {
+      if (now >= f.mateUntil) {
+        return {
+          leave: true,
+          sleep: 0,
+          log: {
+            tpl: 'pilot: %s teammate pickup window ended, leave point. reason=mate_window_done',
+            args: [f.key],
+          },
+        };
+      }
+      return { leave: false, sleep: Math.min(t.driveScanMs, deadline - now, f.mateUntil - now) };
     }
     return { leave: false, sleep: Math.min(t.driveScanMs, deadline - now) };
   }

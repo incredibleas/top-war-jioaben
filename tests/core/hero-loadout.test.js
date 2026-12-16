@@ -4,6 +4,7 @@ import {
   CMD_CHANGE_HERO_SKILLS_INDEX,
   PUSH_HERO_INFO,
   createHeroLoadout,
+  readHeroSkillsIndex,
 } from '../../extension/src/core/hero-loadout.js';
 
 function install(loadout) {
@@ -143,4 +144,56 @@ test('hero-loadout：pause 立即放行在途 waiter', async () => {
   assert.equal(result.ok, true);
   assert.equal(result.confirmed, false);
   assert.equal(result.via, 'unconfirmed');
+});
+
+test('hero-loadout：服务器拒绝后同一英雄进入冷却，不再连发（抑制错误框风暴）', async () => {
+  const calls = [];
+  const loadout = createHeroLoadout({
+    send(cmd, body) {
+      calls.push(body);
+      return Promise.resolve({ ok: false, code: 3 });
+    },
+  });
+  install(loadout);
+
+  const first = await loadout.switchSkillsIndex(301, 1);
+  assert.equal(first.ok, false);
+  assert.equal(first.via, 'rejected');
+  // 冷却期内重试直接失败，不发第二次请求。
+  const second = await loadout.switchSkillsIndex(301, 1);
+  assert.equal(second.ok, false);
+  assert.equal(second.via, 'cooldown');
+  assert.equal(calls.length, 1);
+  // 冷却按英雄隔离：另一个英雄仍可正常尝试一次。
+  const other = await loadout.switchSkillsIndex(302, 1);
+  assert.equal(other.via, 'rejected');
+  assert.equal(calls.length, 2);
+});
+
+test('hero-loadout：本地已在目标组时不发原地切组请求（服务器会判参数错误）', async () => {
+  const calls = [];
+  const loadout = createHeroLoadout({
+    readSkillsIndex() {
+      return 1;
+    },
+    send(cmd, body) {
+      calls.push(body);
+      return Promise.resolve({ ok: false, code: 3 });
+    },
+  });
+  install(loadout);
+
+  const same = await loadout.switchSkillsIndex(169, 1);
+  assert.equal(same.ok, true);
+  assert.equal(same.confirmed, true);
+  assert.equal(same.via, 'noop');
+  assert.equal(calls.length, 0);
+});
+
+test('readHeroSkillsIndex：0 与 1 都是合法组号，读不到才返回 null', () => {
+  assert.equal(readHeroSkillsIndex({ _skillsIndex: 0 }), 0);
+  assert.equal(readHeroSkillsIndex({ _skillsIndex: 1 }), 1);
+  assert.equal(readHeroSkillsIndex({ _skillsIndex: 2 }), 2);
+  assert.equal(readHeroSkillsIndex({ _skillsIndex: undefined }), null);
+  assert.equal(readHeroSkillsIndex(null), null);
 });

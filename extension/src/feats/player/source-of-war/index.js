@@ -23,7 +23,7 @@ import { game } from '../../../core/game.js';
 import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
 import { march } from '../../../core/march.js';
-import { createHeroLoadout } from '../../../core/hero-loadout.js';
+import { createHeroLoadout, readHeroSkillsIndex } from '../../../core/hero-loadout.js';
 import { createComponentLoadout } from '../../../core/component-loadout.js';
 import { AttackFlow } from './attack.js';
 import { RewardFlow } from './reward.js';
@@ -60,7 +60,7 @@ var installed = false;
 function heroData(heroId) {
   var u = dataCenter && dataCenter.UserData;
   var all = u && u.Heros;
-  return all && (all[String(heroId)] || all[heroId]) || null;
+  return (all && (all[String(heroId)] || all[heroId])) || null;
 }
 
 const heroLoadout = createHeroLoadout({
@@ -68,8 +68,7 @@ const heroLoadout = createHeroLoadout({
     return net.send(cmd, body);
   },
   readSkillsIndex: function (heroId) {
-    var hero = heroData(heroId);
-    return hero ? hero._skillsIndex | 0 || 1 : null;
+    return readHeroSkillsIndex(heroData(heroId));
   },
 });
 const componentLoadout = createComponentLoadout({
@@ -79,8 +78,7 @@ const componentLoadout = createComponentLoadout({
 });
 const heroLoadoutAdapter = {
   current: function (heroId) {
-    var hero = heroData(heroId);
-    return hero ? hero._skillsIndex | 0 || 1 : null;
+    return readHeroSkillsIndex(heroData(heroId));
   },
   switchTo: function (heroId, index) {
     return heroLoadout.switchSkillsIndex(heroId, index);
@@ -136,8 +134,8 @@ const env = {
   },
   alive: aliveFn,
 };
-const attack = new AttackFlow(env);
 const reward = new RewardFlow(env);
+const attack = new AttackFlow(env, reward);
 
 // ─────────── 生命周期 ───────────
 /**
@@ -189,13 +187,26 @@ function configure(partial) {
     }
   }
   if (partial && Object.prototype.hasOwnProperty.call(partial, 'componentIndex')) {
-    componentIndex = Number.isInteger(partial.componentIndex) && partial.componentIndex >= 0 && partial.componentIndex <= 3 ? partial.componentIndex : null;
+    componentIndex =
+      Number.isInteger(partial.componentIndex) &&
+      partial.componentIndex >= 0 &&
+      partial.componentIndex <= 3
+        ? partial.componentIndex
+        : null;
   }
   if (partial && Number.isInteger(partial.defaultComponentIndex)) {
-    defaultComponentIndex = partial.defaultComponentIndex >= 0 && partial.defaultComponentIndex <= 3 ? partial.defaultComponentIndex : 0;
+    defaultComponentIndex =
+      partial.defaultComponentIndex >= 0 && partial.defaultComponentIndex <= 3
+        ? partial.defaultComponentIndex
+        : 0;
   }
   if (partial) switchToSkillGroup2 = !!partial.switchToSkillGroup2;
-  return { presets: presets, componentIndex: componentIndex, defaultComponentIndex: defaultComponentIndex, switchToSkillGroup2: switchToSkillGroup2 };
+  return {
+    presets: presets,
+    componentIndex: componentIndex,
+    defaultComponentIndex: defaultComponentIndex,
+    switchToSkillGroup2: switchToSkillGroup2,
+  };
 }
 
 /**
@@ -207,7 +218,8 @@ function configure(partial) {
 async function run(ctx) {
   ctxRef = ctx;
   var reconciled = await loadout.reconcile();
-  if (!reconciled.confirmed) log.warn('loadout reconcile unavailable; new attacks remain fail-closed.');
+  if (!reconciled.confirmed)
+    log.warn('loadout reconcile unavailable; new attacks remain fail-closed.');
   reward.start(ctx); // 订阅 21923/21924 + 试领一轮 + 排全天低频轮询
   await attack.start(ctx); // 订阅 10019 + 读回当日额度 + 首个 tick 立即判位/攻打
 }
@@ -262,7 +274,9 @@ reactor.register({
         key: 'defaultComponentLoadout',
         label: '默认强化套组',
         type: 'select',
-        showIf: function (c) { return Number(c.componentLoadout) >= 0; },
+        showIf: function (c) {
+          return Number(c.componentLoadout) >= 0;
+        },
         options: [
           { value: 0, label: '第1套' },
           { value: 1, label: '第2套' },
@@ -297,8 +311,14 @@ reactor.register({
   toModuleCfg: function (c) {
     return {
       presets: [c.armyPreset | 0, c.oceanPreset | 0, c.airPreset | 0],
-      componentIndex: Number(c.componentLoadout) >= 0 && Number(c.componentLoadout) <= 3 ? Number(c.componentLoadout) | 0 : null,
-      defaultComponentIndex: Number(c.defaultComponentLoadout) >= 0 && Number(c.defaultComponentLoadout) <= 3 ? Number(c.defaultComponentLoadout) | 0 : 0,
+      componentIndex:
+        Number(c.componentLoadout) >= 0 && Number(c.componentLoadout) <= 3
+          ? Number(c.componentLoadout) | 0
+          : null,
+      defaultComponentIndex:
+        Number(c.defaultComponentLoadout) >= 0 && Number(c.defaultComponentLoadout) <= 3
+          ? Number(c.defaultComponentLoadout) | 0
+          : 0,
       switchToSkillGroup2: !!c.switchToSkillGroup2,
     };
   },
