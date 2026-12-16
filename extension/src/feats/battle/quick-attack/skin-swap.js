@@ -11,6 +11,9 @@
  * 三连以整批为切皮单位：开始只做一次 A，三条成功行军发送完只做一次 C；所有成功 marchId 都入账，
  * 最后一条返程才做 D。波2/波3 的 minimal 不单独切皮，但必须入账以防第一队返程时提前归位。
  *
+ * **批次以默认城皮（skinId 0，占地 1 格）开场时不切皮、不入账**。如果途中才换成默认城皮，
+ * 后续相位读到 0 时跳过当次切皮，已入账行军仍正常销账。读数缺失（null）不算默认城皮。
+ *
  * 报文实证 dashcam 20261126T011550-城皮切换（uid 14179309129759）：
  *   - 855 USE_CASTLE_FACE req {skinId, special:0} → resp {ret:0}；RT 49/50/56/61/65/71/128ms（7 样本，中位 61）；
  *   - 与 855 应答同毫秒到达两条推送：10905 PUSH_CASTLE_FACE_CHANGE（{useId,useSpecial,list[],effectiveSkinIds}，
@@ -71,6 +74,12 @@ export const IDLE_MODE = { BATTLE: 1, MARCH: 2 };
 
 /** @type {number} 面板「未选择」哨兵：任一皮肤为它时整条切皮链路短路（行为与未启用逐字节一致） */
 export const SKIN_UNSET = -1;
+
+/**
+ * @type {number} 默认城皮 skinId（SKIN 表 0 行，游戏侧 UseCastleFace 缺省值，占地 1 格）。
+ * 当前穿着它时视为玩家刻意藏城，整条切皮链一律不碰——快速战斗不能把 1 格小城换成大城皮暴露位置。
+ */
+export const SKIN_DEFAULT = 0;
 
 /**
  * 编排层回传的 reason 名（唯一比对用常量）：调用方靠它定日志等级、本模块靠它判「切皮链是否在场」，
@@ -173,7 +182,7 @@ export function ownedSkinIds(gameData) {
 /**
  * 切皮决策纯函数（无 IO、无时间、无发包）：给定配置、当前穿戴皮、相位、本波是否满编，
  * 回答「这一拍该不该发 855、发到哪张皮、为什么」。<br>
- * 短路顺序（先判贵的、后判便宜的）：开关 → 满编 → 皮肤有效性 → 目标皮 → 已在目标皮。
+ * 短路顺序（先判贵的、后判便宜的）：开关 → 满编 → 皮肤有效性 → 默认城皮（藏城） → 目标皮 → 已在目标皮。
  * @param {{enabled:boolean, marchSkin:number, battleSkin:number, idleMode:number}} cfg 切皮配置
  * @param {number|null} currentSkin 当前穿戴皮（gameData.usingCastleFace()；null=读不到）
  * @param {string} phase PHASE.* 相位
@@ -196,6 +205,8 @@ export function planSwaps(cfg, currentSkin, phase, full, owned) {
     return skip('unknown-phase');
   if (owned && owned.indexOf(marchSkin) < 0) return skip('march-skin-not-owned');
   if (owned && owned.indexOf(battleSkin) < 0) return skip('battle-skin-not-owned');
+  // A/C/D 各相位读到默认城皮时不切皮；null 表示读数缺失，不视为默认城皮。
+  if (currentSkin != null && Number(currentSkin) === SKIN_DEFAULT) return skip('default-skin');
 
   var target =
     phase === PHASE.pre

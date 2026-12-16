@@ -37,6 +37,9 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.Locale
@@ -58,6 +61,9 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var bridge: PccBridge
     private lateinit var chromeClient: PccWebChromeClient
+
+    /** 游戏静态资源本地缓存：哈希命名的同源静态资源 cache-first（见 PccWebCache）。 */
+    private lateinit var webCache: PccWebCache
 
     /** 四份壳产物在启动时一次读入，渲染进程重建时直接复用，避免二次 I/O。 */
     private lateinit var shellText: String
@@ -115,7 +121,8 @@ class MainActivity : Activity() {
 
         // 长挂机场景：前台可见时阻止系统熄屏；退到后台后由前台服务与 WakeLock 接管。
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        // 刘海/挖孔机型：不让游戏与面板铺进不可用区域，避免图标/按钮被硬件遮挡。
+        // 刘海/挖孔机型：旧系统不让游戏与面板铺进不可用区域；
+        // Android 15+（targetSdk 35）系统强制按 ALWAYS 解释，由 edge-to-edge 规则接管
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
@@ -125,12 +132,14 @@ class MainActivity : Activity() {
 
         root = FrameLayout(this)
         setContentView(root)
+        enableImmersiveMode()
 
         shellText = readAsset("pcc/shell.js")
         antiThrottleText = readAsset("pcc/anti-throttle.js")
         bridgeText = readAsset("pcc/bridge-mobile.js")
         mobileUiText = readAsset("pcc/mobile-ui.js")
         PccPerf.mark("assets:loaded")
+        webCache = PccWebCache(applicationContext)
 
         createWebView()
         requestNotificationPermissionIfNeeded()
@@ -144,6 +153,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::webView.isInitialized) PccPerf.mark("resume:progress=${webView.progress}")
+        enableImmersiveMode()
         // 「仅停挂机」停过服务：回前台继续玩时恢复，否则下次退后台就没有保活（服务只在 onCreate 启动）
         if (keepAliveSuspended) {
             keepAliveSuspended = false
@@ -151,6 +161,24 @@ class MainActivity : Activity() {
         }
         // 页面已就绪时回前台补一次自动检查；首次启动由 onPageFinished 触发，节流在 PccUpdater 内部。
         if (::webView.isInitialized && webView.progress >= 100) PccUpdater.autoCheck(this)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // 弹窗、权限框、下拉通知栏等结束后焦点回来时，系统栏会重新出现，再次隐藏
+        if (hasFocus) enableImmersiveMode()
+    }
+
+    /**
+     * 游戏沉浸全屏：隐藏状态栏与导航栏（覆盖 Android 15 强制 edge-to-edge 后露出的三键/手势导航栏），
+     * 边缘滑动时系统栏临时浮出、停止操作后自动收起；返回键与侧滑返回不受影响。
+     */
+    private fun enableImmersiveMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
     /**
@@ -205,6 +233,12 @@ class MainActivity : Activity() {
 
     /** @return 当前 WebView 的客户端；拆成方法便于渲染进程重建时复用同一套错误/跳转策略 */
     private fun createWebViewClient(): WebViewClient = object : WebViewClient() {
+        // 哈希命名的同源静态资源走本地缓存（PccWebCache），其余请求返回 null 交还 WebView
+        override fun shouldInterceptRequest(
+            view: WebView,
+            request: WebResourceRequest,
+        ): WebResourceResponse? = webCache.intercept(request)
+
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             PccPerf.mark("page:started:$url")
             removeErrorView()
@@ -227,6 +261,10 @@ class MainActivity : Activity() {
                 view.clearHistory()
             }
             PccPerf.mark("page:finished:progress=${view.progress}")
+            // 资源仍在陆续加载：4s 后汇总缓存命中/落盘，覆盖整页（PccWebCache 汇总后自清零）
+            if (url.startsWith(GAME_ORIGIN)) {
+                view.postDelayed({ webCache.logSummary() }, 4_000L)
+            }
             // 错误页期间不注入壳，避免远程体在错误上下文里挂载 UI。
             if (errorView == null && url.startsWith(GAME_ORIGIN)) {
                 view.evaluateJavascript(shellText, null)

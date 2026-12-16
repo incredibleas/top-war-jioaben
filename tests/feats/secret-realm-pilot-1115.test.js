@@ -434,8 +434,9 @@ test('C1 配置契约：本场目标与宠物策略取代旧字段，保留最�
     ['driveMarchPolicy', ['avoid', 'share']],
   ]) {
     assert.deepEqual(field(key).options.map((o) => o.value), values);
-    assert.equal(field(key).showIf({ driveEnabled: false }), false);
-    assert.equal(field(key).showIf({ driveEnabled: true }), true);
+    assert.equal(field(key).showIf({ teamMode: 'leader', driveEnabled: false }), false);
+    assert.equal(field(key).showIf({ teamMode: 'leader', driveEnabled: true }), true);
+    assert.equal(field(key).showIf({ teamMode: 'member', driveEnabled: true }), false);
   }
   assert.equal(field('drivePetLevel'), undefined);
   assert.equal(field('drivePlan'), undefined);

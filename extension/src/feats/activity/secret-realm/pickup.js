@@ -189,8 +189,8 @@ function snapshotRes(inner, x, y) {
  */
 function snapshotReward(inner, x, y) {
   const pick = function (arr) {
+    if (!Array.isArray(arr)) return undefined;
     const out = [];
-    if (!Array.isArray(arr)) return out;
     for (let i = 0; i < arr.length; i++) {
       const b = arr[i];
       if (!b || b.dropId == null) continue;
@@ -396,7 +396,7 @@ export class PickupEngine {
     //   取不到/已过期才留在 selfFetchTtlMs 兑底窗内（窗满可重拉，箱内容变化另有 21532 push 补位）。
     const et = inner.endTime != null ? Number(idKey(inner.endTime)) : NaN;
     if (Number.isFinite(et) && et > Date.now()) this.#selfFetch.set('d@' + c.x + ',' + c.y, et);
-    this.#onEvent('reward', snapshotReward(inner, c.x, c.y));
+    this.#onEvent('reward', { ...snapshotReward(inner, c.x, c.y), requestAt: c.ts });
   }
 
   /**
@@ -608,6 +608,7 @@ export class PickupEngine {
 
     // A. 掉落物品（先整批过闸门凑候选，再流水线发；配额不够就只造那么多）
     const cands = [];
+    let rejectedCandidate = false;
     for (let i = 0; i < dropInfo.length; i++) {
       const it = dropInfo[i];
       if (!it || it.dropId == null) continue;
@@ -622,10 +623,6 @@ export class PickupEngine {
       }
       // 二轮收口（用户拍板 2026-11-17）：竞品「货币配额够就停采」三动态约束已整体移除——
       //   未登记行＝默认采（只受背包上限闸），登记行＝row.max 意图级真相；隐藏节流不再替玩家做主。
-      if (this.#blacked(it.dropId)) {
-        this.#skip(CAT_ITEM, x, y, key, SKIP_BLACKLISTED);
-        continue;
-      }
       if (this.#itemIdGeted(itemId, dropInfo, me)) {
         // 同点位同 itemId 已被我领（推送侧带 uid 才能判出）
         this.#skip(CAT_ITEM, x, y, key, SKIP_ALREADY_MINE);
@@ -634,6 +631,11 @@ export class PickupEngine {
       if (this.#takenByOther(it, me)) {
         // 已被队友领走（d=enigma_realm161）
         this.#skip(CAT_ITEM, x, y, key, SKIP_TAKEN_OTHER);
+        continue;
+      }
+      if (this.#blacked(it.dropId)) {
+        rejectedCandidate = true;
+        this.#skip(CAT_ITEM, x, y, key, SKIP_BLACKLISTED);
         continue;
       }
       if (this.#gotLocal(tileKey, it.dropId, null, itemId)) {
@@ -671,6 +673,7 @@ export class PickupEngine {
     gotCount += await this.#pipe(tasks, ts);
 
     // B. 掉落宠物（仅 on/off；checkPetIdGeted 语义：dropBeastInfo 已含我 uid 的一条即视为满）
+    let petTasks = [];
     const petMine = dropBeastInfo.some(function (o) {
       return o && String(o.uid) === me;
     });
@@ -690,10 +693,6 @@ export class PickupEngine {
         if (this.#takenByOther(pet, me)) {
           // 已被队友领走（d=enigma_realm161）
           this.#skip(CAT_PET, x, y, pkey, SKIP_TAKEN_OTHER);
-          continue;
-        }
-        if (this.#gotLocal(tileKey, pet.dropId, null, 0)) {
-          this.#skip(CAT_PET, x, y, pkey, SKIP_FEAT_ALGOT);
           continue;
         }
         const cfgId = Number(pet.info && pet.info.cfgId);
@@ -720,7 +719,12 @@ export class PickupEngine {
           }
         }
         if (this.#blacked(pet.dropId)) {
+          rejectedCandidate = true;
           this.#skip(CAT_PET, x, y, pkey, SKIP_BLACKLISTED);
+          continue;
+        }
+        if (this.#gotLocal(tileKey, pet.dropId, null, 0)) {
+          this.#skip(CAT_PET, x, y, pkey, SKIP_FEAT_ALGOT);
           continue;
         }
         petCands.push({
@@ -736,8 +740,22 @@ export class PickupEngine {
       }
       // 先按优先级定序再夹配额：反过来会先砍掉尾部、把用户排在后面的项当成「配额不够」丢弃
       const petRoom = itemGetMax > 0 ? Math.max(0, itemGetMax - gotCount) : petCands.length;
-      const petTasks = petCands.sort(this.#byPriority(cfg)).slice(0, petRoom);
+      petTasks = petCands.sort(this.#byPriority(cfg)).slice(0, petRoom);
       await this.#pipe(petTasks, ts);
+    }
+
+    // C. 只有完整快照中的零候选才报领完；请求失败或仍在拉黑期不等于零候选。
+    if (
+      tileKey &&
+      Array.isArray(e.dropInfo) &&
+      Array.isArray(e.dropBeastInfo) &&
+      !rejectedCandidate &&
+      tasks.length === 0 &&
+      petTasks.length === 0 &&
+      this.#tileGate(tileKey, ts)
+    ) {
+      env.markTileDone(tileKey, e.requestAt ?? ts);
+      env.log.debug('pickup: drop (%s) no claimable left for captain → mark done.', tileKey);
     }
   }
 
@@ -910,10 +928,7 @@ export class PickupEngine {
       }
     }
 
-    // E. 回灌「此点对我已采完/无需采」给方向盘：单人开车时井里常剩自己不需要的货（未勾选/达单项上限/同道具只拿一次/配额已够），
-    //   或整批 GET 都没拿成（频控/超时耗尽重试）——服务器看仍非空→pilot 双路拿空判据失效、会硬等 driveWorkMaxMs 兜底。
-    //   本批 bag 成功数为 0（无候选或全失败）且载荷确实有货、buff 也未发出 → 报给 pilot 即时离站（防重派靠离站时的 #consume）。
-    //   只在仍停靠本点时报（#tileGate）。
+    // E. 井保留本轮未采得物资且未发增益的路线去重信号，不用于驻留判空。
     if (
       tileKey &&
       (bagInfo.length > 0 || buffInfo.length > 0) &&
@@ -921,9 +936,9 @@ export class PickupEngine {
       !buffSent &&
       this.#tileGate(tileKey, ts)
     ) {
-      env.markTileExhausted(tileKey);
+      env.markTileDone(tileKey, ts);
       env.log.debug(
-        'pickup: resource (%s) had entries but took nothing → mark exhausted.',
+        'pickup: resource (%s) yielded nothing this round → mark for route dedup.',
         tileKey,
       );
     }
