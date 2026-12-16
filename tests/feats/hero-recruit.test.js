@@ -68,7 +68,12 @@ test('normalize：三池默认开，仅显式 false 才关；enabled 等非范�
 });
 
 test('关闭免费领取不排队；重新打开恢复原有池偏好，周计划独立覆盖高级用券目标', () => {
-  const raw = { normal: false, autoUseTickets: true, advancedWeekEnabled: true, advancedTickets: 10 };
+  const raw = {
+    normal: false,
+    autoUseTickets: true,
+    advancedWeekEnabled: true,
+    advancedTickets: 10,
+  };
   const off = normalize({ ...raw, claimFree: false });
   assert.deepEqual(planPools(off, REC, NOW, 5), []);
   assert.deepEqual(off.tickets.week, [15, 15, 30, 2, 2, 2, 2]);
@@ -147,6 +152,10 @@ test('自动用券：六档券余额、改目标补差、重启/换号/日切、
   const success = { ok: true, code: 0, data: '{"rewards":[{}]}' };
   const sent = [];
   const saved = new Map();
+  const advanced = new Map();
+  const accountDay = () => `${uid}.${gameData.serverDayStartMs()}`;
+  const today = () => advanced.get(accountDay()) ?? 0;
+  let query;
   const counts = new Map([
     [2100001, 1],
     [2100002, 50],
@@ -179,11 +188,15 @@ test('自动用券：六档券余额、改目标补差、重启/换号/日切、
       isSending: () => false,
       async send(cmd, body) {
         sent.push([cmd, body]);
+        if (cmd === 861) return query ?? { ...success, data: { hero2Today: today() } };
+        const result = reply ? await reply(cmd, body) : success;
+        if (!JSON.parse(result.data).rewards.length) return result;
+        if (body.extractId === 2) advanced.set(accountDay(), today() + 1);
         const item = { 1: 2100001, 2: 2100002, 4: 2560001, 5: 2100005, 6: 2100005, 7: 2100005 }[
           body.extractId
         ];
         counts.set(item, counts.get(item) - 1);
-        return reply ? reply() : success;
+        return result;
       },
     },
   };
@@ -201,7 +214,8 @@ test('自动用券：六档券余额、改目标补差、重启/换号/日切、
     spec.configure(spec.toModuleCfg({ ...raw, ...cfg }));
     await flush();
   };
-  const pools = () => sent.map(([, body]) => body.extractId);
+  // 只统计 862：用券轮会额外现读 861（服务器计数字段），不能混进池子序列。
+  const pools = () => sent.filter(([cmd]) => cmd === 862).map(([, body]) => body.extractId);
   const record = (id) => saved.get(`pocketcc.heroRecruit.tickets.${uid}.${id}`);
 
   spec.install(ctx);
@@ -219,8 +233,7 @@ test('自动用券：六档券余额、改目标补差、重启/换号/日切、
   await tick(all);
   await tick(all);
   assert.deepEqual(pools(), [1, 2, 4, 5, 6, 7]);
-  for (const [cmd, body] of sent) {
-    assert.equal(cmd, 862);
+  for (const [, body] of sent.filter(([cmd]) => cmd === 862)) {
     assert.deepEqual(body, {
       extractId: body.extractId,
       num: 1,
@@ -233,9 +246,9 @@ test('自动用券：六档券余额、改目标补差、重启/换号/日切、
   const week = { advancedTickets: 20, advancedWeekEnabled: true, advancedFri: 2, advancedSat: 1 };
   await tick(week);
   await tick(week);
-  assert.equal(record(2).done, 2); // 周五目标覆盖 20，含此前插件已经完成的一次
+  assert.equal(today(), 2); // 周五目标覆盖 20，含此前插件已经完成的一次
   for (let i = 0; i < 9; i++) await tick({ ...week, advancedFri: 10 });
-  assert.equal(record(2).done, 10);
+  assert.equal(today(), 10);
   assert.equal(pools().filter((id) => id === 2).length, 10);
   await tick({ ...week, advancedFri: 3 });
   await tick({ ...week, advancedFri: 0 });
@@ -248,37 +261,113 @@ test('自动用券：六档券余额、改目标补差、重启/换号/日切、
   assert.equal(pools().filter((id) => id === 2).length, 10);
   now += 120; // 北京时间跨到周六，不依赖运行测试设备的时区
   await tick(week);
-  assert.equal(record(2).done, 1);
+  assert.equal(today(), 1);
   uid = '2222222222222222';
   await tick(week);
-  assert.equal(record(2).done, 1);
+  assert.equal(today(), 1);
   assert.equal(pools().filter((id) => id === 2).length, 12);
 
   reply = () => ({ ...success, data: '{"rewards":[]}' });
   await tick({ advancedTickets: 2 });
-  assert.deepEqual(record(2), { day: gameData.serverDayStartMs(), done: 1, pending: true });
+  assert.equal(today(), 1);
+  assert.equal(record(2), undefined);
   reply = null;
   await tick({ autoUseTickets: false });
   spec.pause();
   spec.run(ctx);
   await tick({ advancedTickets: 5 });
-  assert.equal(pools().filter((id) => id === 2).length, 13);
+  // 上轮被拒只解除未决标记、不占用当日次数，因此这里会补发并成功，今日累计 2。
+  assert.equal(pools().filter((id) => id === 2).length, 14);
 
   uid = '3333333333333333';
   let settle;
-  reply = () => new Promise((resolve) => { settle = resolve; });
-  await tick({ advancedTickets: 2 });
-  assert.deepEqual(record(2), { day: gameData.serverDayStartMs(), done: 0, pending: true });
+  reply = (cmd) =>
+    cmd === 862
+      ? new Promise((resolve) => {
+          settle = resolve;
+        })
+      : success;
+  // 普通池仍需本地未决保护及库存对账。
+  counts.set(2100001, 10);
+  await tick({ normalTickets: 2 });
+  const inflight = record(1);
+  assert.equal(inflight.pending, true);
+  assert.equal(inflight.done, 0);
+  assert.equal(typeof inflight.pendingAt, 'number'); // 未决时刻，供 TTL 判定
+  assert.equal(typeof inflight.pendingNum, 'number'); // 发前券数基线，供丢应答后对账
   alive = false;
   spec.pause();
   settle(success);
   await flush();
-  assert.deepEqual(record(2), { day: gameData.serverDayStartMs(), done: 1, pending: false });
+  assert.deepEqual(record(1), { day: gameData.serverDayStartMs(), done: 1, pending: false });
   alive = true;
-  spec.configure(spec.toModuleCfg({ ...raw, advancedTickets: 1 }));
+  spec.configure(spec.toModuleCfg({ ...raw, normalTickets: 1 }));
   spec.run(ctx);
   await flush();
-  assert.equal(pools().filter((id) => id === 2).length, 14);
+  assert.equal(pools().filter((id) => id === 1).length, 2);
+
+  // 未决标记超时后必须对账，不能把该池锁到明天。
+  const daySec = gameData.serverDayStartMs() / 1000;
+  const staleKey = `pocketcc.heroRecruit.tickets.${uid}.1`;
+  // 场景一：券库存低于发前基线 → 上次确实扣了券，只补记次数、绝不重发。
+  saved.set(staleKey, {
+    day: daySec * 1000,
+    done: 2,
+    pending: true,
+    pendingAt: now - 600,
+    pendingNum: counts.get(2100001) + 3,
+  });
+  const beforeOne = pools().filter((id) => id === 1).length;
+  await tick({ normalTickets: 3 });
+  spec.pause();
+  spec.run(ctx);
+  await flush();
+  assert.equal(record(1).done, 3);
+  assert.equal(record(1).pending, false);
+  assert.equal(pools().filter((id) => id === 1).length, beforeOne);
+  // 场景二：券库存未减少 → 上次没扣券，解除标记后正常补抽。
+  reply = null;
+  saved.set(staleKey, {
+    day: daySec * 1000,
+    done: 3,
+    pending: true,
+    pendingAt: now - 600,
+    pendingNum: counts.get(2100001),
+  });
+  await tick({ normalTickets: 4 });
+  spec.pause();
+  spec.run(ctx);
+  await flush();
+  assert.equal(record(1).done, 4);
+  assert.equal(pools().filter((id) => id === 1).length, beforeOne + 1);
+
+  const old = { day: gameData.serverDayStartMs(), done: 15, pending: true, pendingAt: now };
+  saved.set(`pocketcc.heroRecruit.tickets.${uid}.2`, old);
+  advanced.set(accountDay(), 1);
+  const start = pools().length;
+  await tick({ ...week, advancedSat: 3 });
+  await tick({ ...week, advancedSat: 3 });
+  assert.deepEqual(pools().slice(start), [2, 2]);
+  assert.deepEqual(record(2), old);
+  query = { ...success, data: JSON.stringify({ hero2Today: 3 }) };
+  const beforeTwo = pools().filter((id) => id === 2).length;
+  await tick({ advancedTickets: 3 });
+  spec.pause();
+  spec.run(ctx);
+  await flush();
+  const status = spec.fields.find((field) => field.key === 'quota').get;
+  const cfg = { ...raw, enabled: true, advancedWeekEnabled: true, advancedSat: 17 };
+  assert.equal(status(cfg), '今日免费已领 — 高招已用3/17');
+  assert.equal(status({ ...cfg, advancedWeekEnabled: false }), '今日免费已领 —');
+  await tick({ advancedTickets: 2 });
+  for (const hero2Today of [undefined, null, '', false, -1, 1.5, 'bad']) {
+    query = { ...success, data: { hero2Today } };
+    await tick({ advancedTickets: 15 });
+  }
+  query = { ok: false };
+  await tick({ advancedTickets: 15 });
+  assert.equal(today(), 3);
+  assert.equal(pools().filter((id) => id === 2).length, beforeTwo); // 且一个 862 都没发
 });
 
 test('英雄招募独立卡片：单一总开关，六池默认 0，周计划默认关闭且收起', async () => {

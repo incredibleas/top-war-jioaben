@@ -9,6 +9,8 @@ import './core/log-collect.js';
 import './core/event.js';
 import './core/chat.js';
 import './feats/activity/floatcar/index.js';
+import './feats/activity/airdrop-supply/index.js';
+import './feats/activity/wild-treasure/index.js';
 import './feats/activity/red-bag/index.js';
 import './feats/activity/bargain-shop/index.js';
 import './feats/activity/titan-blessing/index.js';

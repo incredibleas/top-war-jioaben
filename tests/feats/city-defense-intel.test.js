@@ -790,16 +790,26 @@ test('原生面板按真机 onShow 传齐四参，缺 mailDatas 会让面板空�
   assert.deepEqual(args[3], [], 't[3] 侦查列表');
 });
 
-test('战报优先原生面板：已渲染不自渲染，空白则关闭并回退 rUrl', async () => {
+test('战报优先原生面板：收起表格、已渲染不自渲染，空白则回退 rUrl 并在关闭后恢复表格', async () => {
   const target = comp('other');
   const renders = [];
   const nativeCalls = [];
+  const table = { hide: 0, show: 0 };
   let onFort = null;
   let blank = false;
+  let panelOpen = true;
   const controller = controllerWith(null, 77, {
     createQueueTableModal(models, doc, onFort_) {
       onFort = onFort_;
-      return { close() {} };
+      return {
+        close() {},
+        hide() {
+          table.hide++;
+        },
+        show() {
+          table.show++;
+        },
+      };
     },
     createDetailModal(rows) {
       renders.push(rows);
@@ -810,6 +820,7 @@ test('战报优先原生面板：已渲染不自渲染，空白则关闭并回�
       return { ok: true, native: true };
     },
     nativeReportRendered: () => !blank,
+    nativeReportOpen: () => panelOpen,
     wait: () => Promise.resolve(),
   });
   const flush = async (times = 10) => {
@@ -826,6 +837,12 @@ test('战报优先原生面板：已渲染不自渲染，空白则关闭并回�
   await flush();
   assert.deepEqual(nativeCalls, [[rid, 'self', 0]], '原生优先，城市无服号时 sid 给 0');
   assert.equal(renders.length, 0, '原生面板有数据就不再自渲染');
+  assert.equal(table.hide, 1, '打开战报先收起队列表格，避免挡住原生面板');
+  assert.equal(table.show, 0, '原生面板还在场时不恢复表格');
+
+  panelOpen = false;
+  await flush(6);
+  assert.equal(table.show, 1, '原生面板关闭后恢复队列表格');
 
   blank = true;
   const original = globalThis.fetch;

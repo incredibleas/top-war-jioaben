@@ -16,6 +16,23 @@ export const LOADOUT_STATE_NAME = 'sourceOfWar.loadout';
 /** 战争之源启用英雄配装时固定切到技能组 2；自动打野通过 manageHeroSkills=false 跳过此步骤。 */
 const TARGET_SKILLS_INDEX = 2;
 
+/**
+ * 恢复失败后的重试退避（毫秒，按失败次数取值）。
+ * 服务器持续拒绝恢复时若每次都立即重试，会导致「每次刷新都重发同一批英雄切组并连弹参数错误」；
+ * 这里把重试间隔逐级拉长，超过最后一档改为每天最多一次。
+ */
+const RELEASE_BACKOFF_MS = [
+  60 * 1000,
+  2 * 60 * 1000,
+  5 * 60 * 1000,
+  15 * 60 * 1000,
+  30 * 60 * 1000,
+];
+/** 连续失败次数超过退避档位后，改为 24 小时才重试一次。 */
+const RELEASE_GIVEUP_MS = 24 * 60 * 60 * 1000;
+/** releaseRecord 因退避窗口主动跳过的状态值：调用方据此区分「主动延后」与「真的还在挂起」。 */
+const STATUS_RELEASE_BACKOFF = 'release-backoff';
+
 /** 将预设中的英雄对象或数字 ID 归一为去重后的正整数列表。 */
 function uniqHeroIds(list) {
   const out = [];
@@ -163,6 +180,10 @@ export function createLoadoutCoordinator(deps) {
    * 任一恢复未确认便保留记录并标记 releasePending，后续 reconcile 可重试，不能假装已恢复后删账。
    */
   async function releaseRecord(record, key, kind) {
+    // 退避窗口内不再重发切组请求：上次恢复已被服务器拒绝，立刻重试只会重复弹错误。
+    if (record.releaseNextAt && now() < record.releaseNextAt) {
+      return { ok: false, confirmed: false, status: STATUS_RELEASE_BACKOFF };
+    }
     let failed = false;
     const ids = uniqHeroIds(record.heroIds);
     for (let i = 0; i < ids.length; i++) {
@@ -176,7 +197,10 @@ export function createLoadoutCoordinator(deps) {
         await persist();
         continue;
       }
-      const result = await heroes.switchTo(ids[i], entry.restore != null ? entry.restore : entry.original);
+      const result = await heroes.switchTo(
+        ids[i],
+        entry.restore != null ? entry.restore : entry.original,
+      );
       if (!result || !result.confirmed) {
         failed = true;
         continue;
@@ -204,6 +228,18 @@ export function createLoadoutCoordinator(deps) {
     }
 
     record.releasePending = failed;
+    if (failed) {
+      const attempts = (record.releaseAttempts || 0) + 1;
+      record.releaseAttempts = attempts;
+      record.releaseNextAt =
+        now() +
+        (attempts <= RELEASE_BACKOFF_MS.length
+          ? RELEASE_BACKOFF_MS[attempts - 1]
+          : RELEASE_GIVEUP_MS);
+    } else {
+      record.releaseAttempts = 0;
+      record.releaseNextAt = 0;
+    }
     if (!failed) {
       if (kind === 'preparation') delete state.preparations[record.txId];
       else delete state.leases[String(record.marchId)];
@@ -470,7 +506,7 @@ export function createLoadoutCoordinator(deps) {
       if (record.releasePending) {
         const done = await releaseRecord(record, record.ref, 'preparation');
         if (done.confirmed) released++;
-        else pending++;
+        else if (done.status !== STATUS_RELEASE_BACKOFF) pending++;
         continue;
       }
       const candidates = marches.filter(function (m) {
@@ -482,7 +518,7 @@ export function createLoadoutCoordinator(deps) {
       } else if (candidates.length === 0 && !record.dispatched) {
         const done = await releaseRecord(record, record.ref, 'preparation');
         if (done.confirmed) released++;
-        else pending++;
+        else if (done.status !== STATUS_RELEASE_BACKOFF) pending++;
       } else pending++;
     }
     const leaseIds = Object.keys(state.leases);
@@ -491,7 +527,7 @@ export function createLoadoutCoordinator(deps) {
       if (!byId[leaseIds[i]] || lease.releasePending) {
         const done = await releaseRecord(lease, leaseIds[i], 'lease');
         if (done.confirmed) released++;
-        else pending++;
+        else if (done.status !== STATUS_RELEASE_BACKOFF) pending++;
       }
     }
     return {

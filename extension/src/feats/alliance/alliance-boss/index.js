@@ -63,7 +63,7 @@ import { createLog } from '../../../core/log.js';
 import { bus, EVT } from '../../../core/bus.js';
 import { game } from '../../../core/game.js';
 import { storage } from '../../../core/storage.js';
-import { createHeroLoadout } from '../../../core/hero-loadout.js';
+import { createHeroLoadout, readHeroSkillsIndex } from '../../../core/hero-loadout.js';
 import { createComponentLoadout } from '../../../core/component-loadout.js';
 import { executePreparedAttack, getSharedLoadoutCoordinator } from '../../../core/loadout-lease.js';
 import { l10n, gameData, gameConf } from '../../../core/game-api.js';
@@ -166,8 +166,7 @@ const heroLoadout = createHeroLoadout({
     return net.send(cmd, body);
   },
   readSkillsIndex: function (heroId) {
-    var hero = heroData(heroId);
-    return hero ? hero._skillsIndex | 0 || 1 : null;
+    return readHeroSkillsIndex(heroData(heroId));
   },
 });
 const componentLoadout = createComponentLoadout({
@@ -177,8 +176,7 @@ const componentLoadout = createComponentLoadout({
 });
 const heroLoadoutAdapter = {
   current: function (heroId) {
-    var hero = heroData(heroId);
-    return hero ? hero._skillsIndex | 0 || 1 : null;
+    return readHeroSkillsIndex(heroData(heroId));
   },
   switchTo: function (heroId, index) {
     return heroLoadout.switchSkillsIndex(heroId, index);
