@@ -38,6 +38,20 @@ export default [
     ],
   },
   {
+    cmd: 1024,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_GET_AIRDROP_INFO',
+        feat: 'airdrop-supply',
+        file: 'feats/activity/airdrop-supply/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1055,
     dir: 'C2S',
     note: '占领发射井活动信息 + 4 井归属（JSON send，{}）',
@@ -773,6 +787,20 @@ export default [
         name: 'PUSH_GUN_FIGHT_REWARD_INFO',
         feat: 'launch-silo',
         file: 'feats/activity/launch-silo/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10181,
+    dir: 'S2C',
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_PUSH_AIRDROP_DROP_CHANGE',
+        feat: 'airdrop-supply',
+        file: 'feats/activity/airdrop-supply/constants.js',
       },
     ],
   },

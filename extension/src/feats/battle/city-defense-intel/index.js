@@ -50,11 +50,16 @@ const FIGHT_REPORT_BASE = 'https://fight-report.oss-accelerate.aliyuncs.com/prod
 const NATIVE_PROBE_MS = 1200;
 /** @type {number} 渲染探测次数（含首拍，共等 1.2s/2.4s 两拍） */
 const NATIVE_PROBE_TIMES = 2;
+/** @type {number} 让位后等面板挂进数据池的宽限时间（ms） */
+const WATCH_GRACE_MS = 600;
+/** @type {number} 原生战报关闭轮询间隔：连续两拍（约 200ms）探测不到面板即复位浮层 */
+const NATIVE_CLOSE_POLL_MS = 100;
 
 const DETAIL_CSS = `
   *{box-sizing:border-box;}
-  .pcd-mask{position:fixed;inset:0;z-index:2147483646;display:grid;place-items:center;padding:24px;
-    background:rgba(0,0,0,.52);font:14px/1.4 "Helvetica Neue",Helvetica,"PingFang SC","Microsoft YaHei",Arial,sans-serif;}
+  .pcd-mask{position:fixed;inset:0;z-index:var(--pcd-z,2147483646);display:grid;place-items:center;padding:24px;
+    background:rgba(0,0,0,.52);opacity:var(--pcd-opacity,1);transition:opacity .16s ease;
+    font:14px/1.4 "Helvetica Neue",Helvetica,"PingFang SC","Microsoft YaHei",Arial,sans-serif;}
   .pcd-panel{width:min(710px,calc(100vw - 48px));min-height:360px;max-height:min(550px,calc(100vh - 48px));
     overflow:hidden;color:#333;border-radius:8px;background:#fff;box-shadow:0 4px 16px rgba(0,0,0,.3);}
   .pcd-head{display:flex;align-items:center;justify-content:space-between;height:58px;padding:0 20px;
@@ -69,10 +74,11 @@ const DETAIL_CSS = `
   .pcd-value{min-width:0;color:#333;word-break:break-all;}
   .pcd-scroll{width:100%;overflow-x:auto;}
   .pcd-table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap;}
-  .pcd-table th,.pcd-table td{padding:6px 8px;text-align:right;border-bottom:1px solid #eceff3;}
-  .pcd-table th{position:sticky;top:0;color:#333;font-weight:700;border-bottom:2px solid #d8dde4;background:#f7f8fa;}
+  .pcd-table th,.pcd-table td{padding:6px 8px;text-align:right;border-bottom:1px solid #eceff3;
+    border-right:1px solid #eef1f5;}
+  .pcd-table th{position:sticky;top:0;color:#333;font-weight:700;border-bottom:2px solid #d8dde4;background:#eef1f5;}
   .pcd-table th:first-child,.pcd-table td:first-child{text-align:left;}
-  .pcd-table th:last-child,.pcd-table td:last-child{text-align:center;}
+  .pcd-table th:last-child,.pcd-table td:last-child{text-align:center;border-right:none;}
   .pcd-table td.pcd-hero{max-width:190px;overflow:hidden;text-overflow:ellipsis;text-align:left;}
   .pcd-fort{padding:3px 8px;color:#2d6cdf;border:1px solid #9db8e8;border-radius:3px;background:#fff;cursor:pointer;}
   .pcd-fort:hover{background:#eaf1fd;}
@@ -865,7 +871,27 @@ export function createQueueTableModal(rows, doc, onFort, onClose) {
   });
   mask.querySelector('.pcd-close').addEventListener('click', close);
   doc.body.appendChild(host);
-  return { host: host, close: close };
+  /**
+   * 让位/复位：原生战报绘制在游戏画布内，DOM 浮层天然盖在画布之上，
+   * 无法让画布内容盖住 DOM。所以打开战报时只把浮层退到画布之后（保留 DOM、节点与滚动位置），
+   * 战报关闭后立刻复位并淡入，避免“浮层消失又出现”的突兀。
+   * @param {boolean} visible 是否回到画布之上
+   */
+  function setVisible(visible) {
+    host.style.setProperty('--pcd-z', visible ? '2147483646' : '-1');
+    host.style.setProperty('--pcd-opacity', visible ? '1' : '0');
+    host.style.pointerEvents = visible ? '' : 'none';
+  }
+  return {
+    host: host,
+    close: close,
+    hide: function () {
+      setVisible(false);
+    },
+    show: function () {
+      setVisible(true);
+    },
+  };
 }
 
 export function uidOf(comp) {
@@ -1160,6 +1186,7 @@ export function createIntelController(deps) {
         deps.document,
         function () {
           reportModal = null;
+          showTable();
         },
         REPORT_HOST_ID,
       );
@@ -1169,10 +1196,51 @@ export function createIntelController(deps) {
       return;
     }
     if (tryNativeReport(row, sid)) {
+      hideTable();
+      watchNativeReportClosed();
       settleNative(row, rows, finish);
       return;
     }
+    hideTable();
     renderReport(rid, rows, finish);
+  }
+
+  /** 让位队列表格：原生战报在游戏画布内，只能让浮层退到画布之后，DOM 与滚动位置都保留。 */
+  function hideTable() {
+    if (detailModal && detailModal.hide) detailModal.hide();
+  }
+
+  /** 复位队列表格（战报关闭或被兜底替换后），带淡入，避免“消失又出现”的突兀。 */
+  function showTable() {
+    if (detailModal && detailModal.show) detailModal.show();
+  }
+
+  /**
+   * 原生战报关闭后把队列表格复位：先给 600ms 让面板挂进数据池，
+   * 之后每 100ms 探一次，连续两拍（约 200ms）看不到面板节点即认定已关闭并立即复位；
+   * 若表格已被用户关掉或已切到自渲染浮层则不再处理，最长等 2 分钟后强制复位。
+   */
+  function watchNativeReportClosed() {
+    var opened =
+      deps.nativeReportOpen ||
+      function () {
+        return ui.battleReportOpen();
+      };
+    var wait = deps.wait || defaultWait;
+    var absent = 0;
+    var ticks = 0;
+    var tick = function () {
+      if (!detailModal || reportModal) return;
+      ticks++;
+      if (opened()) absent = 0;
+      else absent++;
+      if (absent >= 2 || ticks > 240) {
+        showTable();
+        return;
+      }
+      wait(NATIVE_CLOSE_POLL_MS).then(tick);
+    };
+    wait(WATCH_GRACE_MS).then(tick);
   }
 
   /**

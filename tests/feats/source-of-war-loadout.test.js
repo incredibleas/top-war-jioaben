@@ -8,6 +8,7 @@ import {
 
 function fixture(options = {}) {
   const disk = options.disk || {};
+  const clock = { value: 100 };
   const heroState = options.heroState || { 1: 1, 2: 2, 3: 1 };
   let component = options.component == null ? 0 : options.component;
   const events = [];
@@ -16,11 +17,17 @@ function fixture(options = {}) {
   let failComponentRestore = options.failComponentRestore || 0;
   const coordinator = createLoadoutCoordinator({
     storage: {
-      async get(name) { return disk[name]; },
-      async set(name, value) { disk[name] = structuredClone(value); },
+      async get(name) {
+        return disk[name];
+      },
+      async set(name, value) {
+        disk[name] = structuredClone(value);
+      },
     },
     heroes: {
-      current(id) { return heroState[id] == null ? null : heroState[id]; },
+      current(id) {
+        return heroState[id] == null ? null : heroState[id];
+      },
       async switchTo(id, index) {
         events.push('hero:' + id + ':' + index);
         if (failHero && failHero(id, index)) return { confirmed: false };
@@ -29,7 +36,10 @@ function fixture(options = {}) {
       },
     },
     components: {
-      async readCurrent() { events.push('component:read'); return { confirmed: true, index: component }; },
+      async readCurrent() {
+        events.push('component:read');
+        return { confirmed: true, index: component };
+      },
       async switchTo(index) {
         events.push('component:' + index);
         if (index === 0 && failComponentRestore > 0) {
@@ -40,16 +50,21 @@ function fixture(options = {}) {
         return { confirmed: true, index: index };
       },
     },
-    async listMarches() { return marches; },
-    now: (() => { let value = 100; return () => ++value; })(),
+    async listMarches() {
+      return marches;
+    },
+    now: () => ++clock.value,
   });
   return {
     coordinator,
     disk,
     heroState,
     events,
+    clock,
     component: () => component,
-    setMarches(value) { marches = value; },
+    setMarches(value) {
+      marches = value;
+    },
   };
 }
 
@@ -119,7 +134,12 @@ test('共享配装租约：自动打野组件模式不切英雄技能组', async
   });
   assert.equal(prepared.confirmed, true);
   assert.deepEqual(f.heroState, { 1: 1, 2: 2, 3: 1 });
-  assert.equal(f.events.some(function (event) { return event.indexOf('hero:') === 0; }), false);
+  assert.equal(
+    f.events.some(function (event) {
+      return event.indexOf('hero:') === 0;
+    }),
+    false,
+  );
   assert.equal(f.component(), 2);
   await f.coordinator.commit(prepared.txId, 'farm-1');
   await f.coordinator.onHomeReturn('farm-1');
@@ -168,6 +188,11 @@ test('战争之源配装：恢复失败保留租约并可由 reconcile 重试', 
   const blocked = await prep(f.coordinator, [3]);
   assert.equal(blocked.status, 'restore-pending');
   f.setMarches([]);
+  // 失败后进入退避窗口：窗口内再 reconcile 不得重发切组请求，跨过窗口才允许重试。
+  const skipped = await f.coordinator.reconcile();
+  assert.equal(skipped.pending, 0);
+  assert.equal(f.component(), 1);
+  f.clock.value += 120 * 1000;
   const retried = await f.coordinator.reconcile();
   assert.equal(retried.pending, 0);
   assert.equal(f.component(), 0);
@@ -222,7 +247,11 @@ test('v2 强化 epoch 仅战斗套组与默认套组均相同时共享', async (
   const shared = await f.coordinator.prepare({ ...options, heroList: [2] });
   assert.equal(shared.confirmed, true);
   await f.coordinator.rollback(shared.txId);
-  const conflict = await f.coordinator.prepare({ ...options, heroList: [2], defaultComponentIndex: 0 });
+  const conflict = await f.coordinator.prepare({
+    ...options,
+    heroList: [2],
+    defaultComponentIndex: 0,
+  });
   assert.equal(conflict.status, 'component-conflict');
   assert.equal(f.disk[LOADOUT_STATE_NAME].component.refs.length, 1);
 });

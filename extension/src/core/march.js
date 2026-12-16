@@ -328,7 +328,7 @@ function canMarch(n) {
 /**
  * 发一条世界地图行军（902）。组 canonical body → isSending(902) 去重 → net.send → catch→Ret。
  * marchType 由调用方备好后传入（含跨服漂移结果）；data 为 Battle().build() 的 MarchData（5 字段）。
- * @param {{marchType:number, target:{x:number,y:number}, data:object}} opt 行军参数
+ * @param {{marchType:number, target:{x:number,y:number}, data:object, canSend?:()=>boolean}} opt 行军参数；节奏等待后可复核目标是否仍有效
  * @returns {Promise<object>} net.Ret（异常/在途回落 code=NOT_SENT）
  */
 async function attack(opt) {
@@ -355,7 +355,7 @@ async function attack(opt) {
   // 间距 1.28s 被拒 march_time_control_info001）。等待期间别人可能已发走在途闸，故醒来后重查 isSending。
   var waited = await waitMarchRhythm();
   if (waited > 0) log.debug('902 rhythm wait. wait=%dms;x=%s;y=%s', waited, target.x, target.y);
-  if (n.isSending(CMD_MARCH_WORLD_POINT)) return notSentRet();
+  if (n.isSending(CMD_MARCH_WORLD_POINT) || (opt.canSend && !opt.canSend())) return notSentRet();
   try {
     return await n.send(CMD_MARCH_WORLD_POINT, body);
   } catch (err) {

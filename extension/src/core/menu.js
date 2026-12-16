@@ -160,6 +160,8 @@ export const MENU = [
       { id: 'bargainShop', kind: 'feature', label: '惊喜折扣砍价', showFields: true },
       { id: 'titanBlessing', kind: 'feature', label: '泰坦祝福', showFields: true },
       { id: 'floatCar', kind: 'feature', label: '花车空投', showFields: true },
+      { id: 'airdropSupply', kind: 'feature', label: '空投补给', showFields: true },
+      { id: 'wildTreasure', kind: 'feature', label: '荒野寻宝', showFields: true },
       { id: 'launchSilo', kind: 'feature', label: '占领发射井', showFields: true },
       { id: 'secretRealm', kind: 'feature', label: '异能秘境', showFields: true },
       { id: 'csHunt', kind: 'feature', label: '夺宝奇兵', showFields: true },

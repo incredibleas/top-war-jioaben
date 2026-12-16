@@ -40,7 +40,7 @@ import { createLog } from '../../../core/log.js';
 import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
 import { game } from '../../../core/game.js';
-import { createHeroLoadout } from '../../../core/hero-loadout.js';
+import { createHeroLoadout, readHeroSkillsIndex } from '../../../core/hero-loadout.js';
 import { createComponentLoadout } from '../../../core/component-loadout.js';
 import { executePreparedAttack, getSharedLoadoutCoordinator } from '../../../core/loadout-lease.js';
 import { bus, EVT } from '../../../core/bus.js';
@@ -368,15 +368,14 @@ var net;
 var dataCenter;
 function heroData(heroId) {
   var all = dataCenter && dataCenter.UserData && dataCenter.UserData.Heros;
-  return all && (all[String(heroId)] || all[heroId]) || null;
+  return (all && (all[String(heroId)] || all[heroId])) || null;
 }
 const heroLoadout = createHeroLoadout({
   send: function (cmd, body) {
     return net.send(cmd, body);
   },
   readSkillsIndex: function (heroId) {
-    var hero = heroData(heroId);
-    return hero ? hero._skillsIndex | 0 || 1 : null;
+    return readHeroSkillsIndex(heroData(heroId));
   },
 });
 /** 强化部件切换适配器：只负责 228 查询与 227 切换，租约生命周期由 loadout 统一管理。 */
@@ -391,8 +390,7 @@ const componentLoadout = createComponentLoadout({
  */
 const heroLoadoutAdapter = {
   current: function (heroId) {
-    var hero = heroData(heroId);
-    return hero ? hero._skillsIndex | 0 || 1 : null;
+    return readHeroSkillsIndex(heroData(heroId));
   },
   switchTo: function (heroId, index) {
     return heroLoadout.switchSkillsIndex(heroId, index);
@@ -1054,15 +1052,26 @@ async function cyclePass() {
         log.warn('loadout baseline unavailable; hunt march blocked. seg=%s', seg.label);
         break;
       }
-      var beforeIds = before.map(function (m) { return String(m.id); });
-      var wantedHeroes = plan.heroList.map(function (h) {
-        return Number(h && typeof h === 'object' ? h.heroId != null ? h.heroId : h.id : h) | 0;
-      }).filter(Boolean);
+      var beforeIds = before.map(function (m) {
+        return String(m.id);
+      });
+      var wantedHeroes = plan.heroList
+        .map(function (h) {
+          return Number(h && typeof h === 'object' ? (h.heroId != null ? h.heroId : h.id) : h) | 0;
+        })
+        .filter(Boolean);
       var matches = function (m) {
         if (!m || !m.id || (m.type | 0) !== (seg.marchType | 0) || !m.target) return false;
-        if (Number(m.target.x) !== Number(cand.x) || Number(m.target.y) !== Number(cand.y)) return false;
+        if (Number(m.target.x) !== Number(cand.x) || Number(m.target.y) !== Number(cand.y))
+          return false;
         var actual = (m.heroIds || []).map(Number).filter(Boolean);
-        return !actual.length || (actual.length === wantedHeroes.length && wantedHeroes.every(function (id) { return actual.indexOf(id) >= 0; }));
+        return (
+          !actual.length ||
+          (actual.length === wantedHeroes.length &&
+            wantedHeroes.every(function (id) {
+              return actual.indexOf(id) >= 0;
+            }))
+        );
       };
       var outcome = await executePreparedAttack(
         {
@@ -1080,17 +1089,28 @@ async function cyclePass() {
           },
           resolveMarchId: async function (accepted, sent) {
             var payload = parseData(accepted && accepted.data) || {};
-            var id = payload.marchInfo && payload.marchInfo.marchId != null
-              ? String(payload.marchInfo.marchId)
-              : payload.marchId != null ? String(payload.marchId) : null;
+            var id =
+              payload.marchInfo && payload.marchInfo.marchId != null
+                ? String(payload.marchInfo.marchId)
+                : payload.marchId != null
+                  ? String(payload.marchId)
+                  : null;
             if (!id) {
-              var pushIds = sent.pushed.map(function (m) { return String(m.id); }).filter(function (value, i, all) { return all.indexOf(value) === i; });
+              var pushIds = sent.pushed
+                .map(function (m) {
+                  return String(m.id);
+                })
+                .filter(function (value, i, all) {
+                  return all.indexOf(value) === i;
+                });
               if (pushIds.length === 1) id = pushIds[0];
             }
             if (!id) {
               var after = await march.confirmedList();
               if (after !== null) {
-                var diff = after.filter(function (m) { return beforeIds.indexOf(String(m.id)) < 0 && matches(m); });
+                var diff = after.filter(function (m) {
+                  return beforeIds.indexOf(String(m.id)) < 0 && matches(m);
+                });
                 if (diff.length === 1) id = String(diff[0].id);
               }
             }
@@ -1114,7 +1134,12 @@ async function cyclePass() {
       if (outcome.status === 'accepted' || outcome.status === 'rejected') ret = outcome.ret;
       else {
         backlogActive = true;
-        log.warn('loadout blocked hunt march. seg=%s status=%s reason=%s', seg.label, outcome.status, outcome.prepared && outcome.prepared.status);
+        log.warn(
+          'loadout blocked hunt march. seg=%s status=%s reason=%s',
+          seg.label,
+          outcome.status,
+          outcome.prepared && outcome.prepared.status,
+        );
         break;
       }
     }

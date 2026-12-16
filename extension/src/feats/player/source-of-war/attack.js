@@ -2,7 +2,7 @@
  * 战争之源 —— 攻打动作（AttackFlow，一套独立动作一个文件）。
  *
  * 职责：在各刷新窗口内自动派兵攻打全服共享 PvE 世界 BOSS（世界 BOSS 二期，代号 SOW），
- *   每天定额 5 次，三形态（陆/海/空）各选预设部队（1-8）。自持 scanTimer 与当日攻打额度（storage.data 落盘、跳日归零）。
+ *   每天定额 5 次，三形态（陆/海/空）各选预设部队（1-8）。自持 scanTimer，三个窗口共用服务器同步的今日次数。
  * 与领奖链（reward.js）彻底解耦：不受领奖状态牵引；不再用 spec 级 offInCombat（那会连领奖一起暂停），
  *   改由 attackOnce 内部判 isCombat()——战斗态只跳过派兵攻打。pause 后 alive()=false 让定时器到点空转、在飞流程自然退出。
  *
@@ -20,13 +20,12 @@
  */
 import { createLog } from '../../../core/log.js';
 import { bus, EVT } from '../../../core/bus.js';
-import { storage } from '../../../core/storage.js';
 import { l10n, gameConf } from '../../../core/game-api.js';
 import { isCombat } from '../../../core/mode.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { parseData } from '../../../core/util.js';
-import { todayStr, safeStringify } from './util.js';
+import { safeStringify } from './util.js';
 
 import { CMD_GET_BOSS_INFO_V2, CMD_MARCH_WORLD_POINT } from './constants.js';
 import { executePreparedAttack } from './loadout.js';
@@ -96,8 +95,6 @@ const DEFAULT_COST_ENERGY = 5;
  */
 const ENERGY_SHORT_KEYS = ['100182', 'army_123560', 'world_130507', 'battle_121508'];
 
-/** @type {string} storage.data 分片名：当日攻打计数持久态 */
-const DAILY_STATE_NAME = 'sourceOfWar.daily';
 
 function heroIds(list) {
   return (list || []).map(function (x) {
@@ -126,9 +123,13 @@ export function matchesDispatchedMarch(m, target, wantedHeroes) {
  * env = { getNet, getData, getPresets, alive }（均为惰性读取，install 前返回 null 亦安全——面板读展示会显占位符）。
  */
 export class AttackFlow {
-  /** @param {{getNet:Function, getData:Function, getPresets:Function, alive:Function}} env */
-  constructor(env) {
+  /**
+   * @param {{getNet:Function, getData:Function, getPresets:Function, alive:Function}} env
+   * @param {import('./reward.js').RewardFlow} reward
+   */
+  constructor(env, reward) {
     this.env = env;
+    this.reward = reward;
     /** @type {boolean} 扫描在飞闸门（含 9956 await），防并发进入 */
     this.scanning = false;
     /**
@@ -141,14 +142,6 @@ export class AttackFlow {
     this.scanTimer = null;
     /** @type {number} 上次因行军回城推送补扫的墙钟时刻（毫秒），用于合并突发 */
     this.lastPushScanAt = 0;
-    /**
-     * 当日攻打计数持久态：{ date:'YYYY-MM-DD', count:number }。
-     * 读回完成前不落盘（内存 0 很可能是假象，整块写回会覆掉盘上真值），见 persistDaily。
-     * @type {{date:string, count:number}}
-     */
-    this.dailyState = { date: '', count: 0 };
-    /** @type {boolean} 持久态是否已读回 */
-    this.dailyStateLoaded = false;
     /** @type {boolean} 上轮攻打是否成功：成功后用 POST_ATTACK_INTERVAL 短间隔兜底（行军回城回调为主触发） */
     this.justAttacked = false;
     // march.onHomeReturn 复播回调需绑 this（全局单点订阅、非 ctx 级）
@@ -183,64 +176,28 @@ export class AttackFlow {
   }
 
   // ── 当日定额 ──────────────────────────────────────────────────────
-  /**
-   * 当日剩余攻打额度（未读回盘上数据前按 0 已攻打处理，最坏是多打几次，不会漏打）
-   * @returns {number}
-   */
+  // 与领奖链同源：21923 更新次数，21924 登录/日切重置。派兵成功不等于已结算。
+  attackCountNow() {
+    const count = this.dc?.UserData?.attackBossCnt;
+    const tiers = this.reward.rewardTiers();
+    const claimed = this.reward.claimedIdsNow();
+    let floor = 0;
+    for (const tier of tiers || []) {
+      if (Number.isSafeInteger(tier) && claimed.includes(tier)) floor = Math.max(floor, tier);
+    }
+    // 部分奖励只能证明最低次数。原始次数缺失时，只有已打满才能确定结果。
+    if (!Number.isSafeInteger(count) || count < 0) return floor >= DAILY_LIMIT ? floor : null;
+    return Math.max(count, floor);
+  }
+
   quotaLeft() {
-    if (this.dailyState.date !== todayStr()) return DAILY_LIMIT; // 跳日归零（读回回调里也会整体覆写）
-    return Math.max(0, DAILY_LIMIT - (this.dailyState.count | 0));
+    const count = this.attackCountNow();
+    return count === null ? 0 : Math.max(0, DAILY_LIMIT - count);
   }
 
-  /**
-   * 异步读回当日计数（每轮 run 调一次）。读失败不置 loaded：读不到 ≠ 盘上没数据，留给下次 run 重试。
-   * @returns {Promise<void>}
-   */
-  async loadDaily() {
-    try {
-      var saved = await storage.data.get(DAILY_STATE_NAME);
-      this.dailyStateLoaded = true;
-      if (saved && typeof saved === 'object' && saved.date === todayStr()) {
-        this.dailyState.date = saved.date;
-        this.dailyState.count = saved.count | 0;
-      } else {
-        this.dailyState.date = todayStr();
-        this.dailyState.count = 0;
-      }
-    } catch (err) {
-      log.warn('daily state load failed, retry next run. %s', err && err.message);
-    }
-  }
-
-  /**
-   * 攻打成功后计数 +1 并落盘（写失败不阻断主流程），顺带推面板刷新今日计数
-   */
-  bumpDailyCount() {
-    if (this.dailyState.date !== todayStr()) {
-      this.dailyState.date = todayStr();
-      this.dailyState.count = 0;
-    }
-    this.dailyState.count = (this.dailyState.count | 0) + 1;
-    if (this.dailyStateLoaded) {
-      Promise.resolve(
-        storage.data.set(DAILY_STATE_NAME, {
-          date: this.dailyState.date,
-          count: this.dailyState.count,
-        }),
-      ).catch(function (err) {
-        log.warn('daily state save failed.', err);
-      });
-    }
-    bus.emit(EVT.UI_REFRESH);
-  }
-
-  /**
-   * 面板展示的「今日已攻打」：N / 上限。纯展示函数，未读回时显示占位符。
-   * @returns {string}
-   */
   formatToday() {
-    if (!this.dailyStateLoaded) return '-';
-    return (this.dailyState.count | 0) + ' / ' + DAILY_LIMIT;
+    const count = this.attackCountNow();
+    return count === null ? '-' : count + ' / ' + DAILY_LIMIT;
   }
 
   // ── 窗口排表 ──────────────────────────────────────────────────────
@@ -331,7 +288,15 @@ export class AttackFlow {
 
     // 攻打额度打满：本链睡到次日重算（领奖链按各自节律继续，互不牵连）
     var ms;
-    if (this.quotaLeft() <= 0) {
+    const count = this.attackCountNow();
+    if (count === null) {
+      this.scanTimer = setTimeout(() => {
+        this.scanTimer = null;
+        if (this.alive()) this.triggerScan();
+      }, TICK_INTERVAL);
+      return;
+    }
+    if (count >= DAILY_LIMIT) {
       var u0 = (this.dc && this.dc.UserData) || {};
       var nowQ = +(this.dc && this.dc.ServerTime) || 0;
       var dayEndQ = (+u0.SystemZeroTime || 0) + 86400;
@@ -600,12 +565,14 @@ export class AttackFlow {
       log.warn('march list unavailable before dispatch, fail closed.');
       return;
     }
+    // 上一队仍在行军时，结算推送可能还未到，不能用同一份额度再派一队。
+    if (before.some((m) => Number(m.type) === MARCH_TYPE)) return;
     const beforeIds = before.map(function (m) { return String(m.id); });
-    const self = this;
     const outcome = await executePreparedAttack(
       {
         coordinator: this.loadout,
-        send: async function () {
+        send: async () => {
+          if (!this.alive() || this.quotaLeft() <= 0) return { ok: false };
           const pushed = [];
           const offInfo = march.onInfo(function (m) {
             if (beforeIds.indexOf(String(m.id)) < 0 && matchesDispatchedMarch(m, boss, plan.heroList)) pushed.push(m);
@@ -638,7 +605,7 @@ export class AttackFlow {
           }
           return id;
         },
-        onCommitted: function () { self.bumpDailyCount(); },
+        onCommitted: () => bus.emit(EVT.UI_REFRESH),
       },
       {
         heroList: plan.heroList,
@@ -717,15 +684,7 @@ export class AttackFlow {
     // BOSS 行军到家即补派下一次（全局单点 10019；先退再挂防 resume 重激活重复注册）
     if (this._offHomeReturn) this._offHomeReturn();
     this._offHomeReturn = march.onHomeReturn(this.onHomeArrived);
-    await this.loadDaily();
     if (!this.alive()) return;
-    if (this.quotaLeft() <= 0) {
-      log.info(
-        'daily attack quota already used up today (%d/%d), attack loop idle; rewards still claimed all day.',
-        this.dailyState.count | 0,
-        DAILY_LIMIT,
-      );
-    }
     // 首个 tick 立即跑一次（判位/攻打），之后由 scheduleNext 按窗口睡/慢扫
     this.scheduleNext(0);
   }

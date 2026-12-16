@@ -23,6 +23,57 @@ const { RewardFlow } = await import('../../extension/src/feats/player/source-of-
 const { CMD_CLAIM_ATTACK_REWARD } =
   await import('../../extension/src/feats/player/source-of-war/constants.js');
 
+test('战争之源：三个窗口共用每日服务器次数，重开、换号、日切均重新读取', async () => {
+  const { AttackFlow } = await import('../../extension/src/feats/player/source-of-war/attack.js');
+  const dc = { UserData: { attackBossCnt: 0 } };
+  const env = { getData: () => dc, alive: () => true };
+  const reward = new RewardFlow(env);
+  const flow = new AttackFlow(env, reward);
+  assert.equal(flow.quotaLeft(), 5);
+  dc.UserData.attackBossCnt = 3;
+  assert.equal(flow.quotaLeft(), 2);
+  assert.equal(new AttackFlow(env, reward).formatToday(), '3 / 5');
+  dc.UserData.attackBossCnt = 5;
+  assert.equal(flow.quotaLeft(), 0);
+  dc.UserData.attackBossCnt = 6;
+  assert.equal(flow.quotaLeft(), 0);
+  dc.UserData = { attackBossCnt: 1 };
+  assert.equal(flow.quotaLeft(), 4);
+  for (const invalid of [undefined, null, -1, 1.5, NaN, false]) {
+    dc.UserData.attackBossCnt = invalid;
+    assert.equal(flow.formatToday(), '-');
+    assert.equal(flow.quotaLeft(), 0);
+  }
+  dc.UserData.attackBossCnt = 0;
+  assert.equal(flow.formatToday(), '0 / 5');
+  assert.equal(flow.quotaLeft(), 5);
+});
+
+test('今日已打取游戏次数和已领最高有效门槛的较大值，面板与额度一致', async () => {
+  const { AttackFlow } = await import('../../extension/src/feats/player/source-of-war/attack.js');
+  const reward = makeFlow();
+  const attack = new AttackFlow(reward.env, reward);
+  userData.attackBossCnt = 0;
+  userData.worldBossV2ClaimedAttackCountRewardIds = [1, 3, 5];
+  assert.equal(reward.formatRewardToday(), '3 / 3');
+  assert.equal(attack.formatToday(), '5 / 5');
+  assert.equal(attack.quotaLeft(), 0);
+  userData.worldBossV2ClaimedAttackCountRewardIds = [1, 3, 99];
+  assert.equal(attack.quotaLeft(), 2);
+  userData.attackBossCnt = 4;
+  assert.equal(attack.quotaLeft(), 1);
+  userData.attackBossCnt = undefined;
+  assert.equal(attack.quotaLeft(), 0);
+  assert.equal(attack.formatToday(), '-');
+  reward.syncClaimMirror(5, [5]);
+  assert.equal(attack.formatToday(), '5 / 5');
+  reward.syncClaimMirror(0, []);
+  userData.attackBossCnt = 0;
+  userData.worldBossV2ClaimedAttackCountRewardIds = [];
+  assert.equal(attack.quotaLeft(), 5);
+  assert.deepEqual(sends, []);
+});
+
 let sends;
 let synced;
 let syncData;

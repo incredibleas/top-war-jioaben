@@ -233,6 +233,20 @@ export const ui = {
     }
   },
   /**
+   * 原生战报面板是否仍在场：数据池里有该面板节点且未隐藏。
+   * 用途：打开战报时收起自家浮层，等原生面板关闭（本方法转 false）后再恢复。
+   * @returns {boolean}
+   */
+  battleReportOpen() {
+    var reg = uiRegistry();
+    var info = reg && reg.NBattleReportMail;
+    if (!info || !info.name) return false;
+    var C = uiMgrClass();
+    var mgr = C && typeof C.Instance === 'function' ? C.Instance() : null;
+    var node = mgr && mgr.DataPool && mgr.DataPool[info.name];
+    return !!(node && node.active !== false);
+  },
+  /**
    * 原生战报面板渲染探针：面板在场且子树里出现带数字的文本即视为已渲染。
    * 用途：战报条目按 id 拼出来时，本地/服务端数据缺失会让原生面板“开出来但全空”；
    *   调用方据此在空白时回退自渲染。纯只读，不关闭、不改写面板。
