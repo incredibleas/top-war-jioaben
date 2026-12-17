@@ -322,6 +322,11 @@ export default [
     usages: [
       {
         name: 'CMD_GET_JION_ALL_RCTIME',
+        feat: 'alliance-rally',
+        file: 'feats/alliance/alliance-rally/constants.js',
+      },
+      {
+        name: 'CMD_GET_JION_ALL_RCTIME',
         feat: 'fear-star-rally',
         file: 'feats/player/fear-star-rally/constants.js',
       },

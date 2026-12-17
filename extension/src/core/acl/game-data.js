@@ -1561,6 +1561,36 @@ export const gameData = {
     }
   },
   /**
+   * 爱心砰砰活动是否开启（只读）：复刻参考插件（荣誉助手）的判定
+   *   `ActivityController.getLimitHammerBossExchangeActivityId(4, true) > 0`。
+   * 方法可能在 ActivityController 类静态、模块导出或 Instance 上（版本差异），逐层探测；
+   * 符号缺失/异常返回 null（无从判定），调用方按「未开启」保守处理，避免非活动期误加入 砰砰集结。
+   * @returns {boolean|null} true=活动开启 / false=未开启 / null=无法判定
+   */
+  pengPengActivityOpen() {
+    try {
+      var m = game.get('ActivityController');
+      if (!m) return null;
+      var cls = m.ActivityController || m.default;
+      var ctrl = (cls && cls.Instance) || m.Instance || null;
+      var holder = null;
+      var fn = null;
+      var candidates = [ctrl, cls, m];
+      for (var i = 0; i < candidates.length; i++) {
+        var c = candidates[i];
+        if (c && typeof c.getLimitHammerBossExchangeActivityId === 'function') {
+          holder = c;
+          fn = c.getLimitHammerBossExchangeActivityId;
+          break;
+        }
+      }
+      if (!fn) return null;
+      return Number(fn.call(holder, 4, true)) > 0;
+    } catch (e) {
+      return null;
+    }
+  },
+  /**
    * 异能兽培育玩法开启闸只读查询（源码锚点 RealEnigmaBeastController 的 isOpenFunc(BeastOpenType.BREED, false)）：
    *   FunctionOn(enigma_beast_breeding) && openState ≥ BeastServerStatus.BREED —— suppressTips 传 false，纯查询不弹提示。
    * 「活动未开始/未解锁」时服务器对 1570/1582/1583/1585 干脆不回包（15s 超时），调用方据此整轮闭嘴；

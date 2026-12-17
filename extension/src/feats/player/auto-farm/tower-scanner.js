@@ -423,15 +423,34 @@ function lowValue(c) {
 }
 
 /**
- * 候选打分（本地、零发包）：按 (矿脉级, 设施级) 字典序降序；**剩余存活不参与排序**（用户定稿），
- * 只在完全同档时当 tiebreak（同 O 同 T 选剩得多的，免把行军浪费在快到期塔上），且仍剔除「快结束」的塔。
+ * 机械田候选排序（纯函数，供 score 与单测共用）：
+ * 先 (矿脉级, 设施级) 字典序降序；同档按距本城曼哈顿距离升序（用户 2026-12-17 定稿）；
+ * 同距离再按剩余存活降序（同等级下即新建成优先），最后坐标稳定排序。
+ * @param {{low:number,dist:number,remain:number,x:number,y:number}} a
+ * @param {{low:number,dist:number,remain:number,x:number,y:number}} b
+ * @returns {number}
+ */
+export function compareTowerCandidates(a, b) {
+  return (
+    (b.low || 0) - (a.low || 0) ||
+    (a.dist || 0) - (b.dist || 0) ||
+    (b.remain || 0) - (a.remain || 0) ||
+    (a.x | 0) - (b.x | 0) ||
+    (a.y | 0) - (b.y | 0)
+  );
+}
+
+/**
+ * 候选打分（本地、零发包）：按 (矿脉级, 设施级) 字典序降序；**同档按距本城最近选**，
+ * 距离相同再按剩余存活降序 tiebreak；仍剔除「快结束」的塔。
  * @param {number} family 资源家族编码
  * @param {Set<string>} taken 本轮已占用/已派点键
  * @param {function(string):boolean} isBlocked 坐标黑名单判定
- * @returns {Array<{c:object, remain:number, hasLife:boolean, low:number}>}
+ * @returns {Array<{c:object, remain:number, hasLife:boolean, low:number, dist:number, x:number, y:number}>}
  */
 function score(family, taken, isBlocked) {
   var now = gameData.serverTime();
+  var my = gameData.myWorldPos();
   var out = [];
   live.forEach(function (c) {
     if (c.family !== family) return;
@@ -449,6 +468,10 @@ function score(family, taken, isBlocked) {
       low: lowValue(c),
       remain: hasLife ? c.ts + life - now : c.ts || 0,
       hasLife: hasLife,
+      // 本城位置缺失时退化为同档按剩余存活排序（与旧行为一致）
+      dist: my ? Math.abs((c.x | 0) - (my.x | 0)) + Math.abs((c.y | 0) - (my.y | 0)) : 0,
+      x: c.x | 0,
+      y: c.y | 0,
     });
   });
   if (
@@ -461,14 +484,12 @@ function score(family, taken, isBlocked) {
       return s.remain >= MECH_MIN_REMAIN_SEC;
     });
   }
-  out.sort(function (a, b) {
-    return b.low - a.low || b.remain - a.remain;
-  });
+  out.sort(compareTowerCandidates);
   return out;
 }
 
 /**
- * 升级/选族用的廉价窥视：返回该家族当前可下（未拉黑/未占用/未快结束）低位最优条目的两维等级。
+ * 升级/选族用的廉价窥视：返回该家族当前可下（未拉黑/未占用/未快结束）低位最优（同档最近）条目的两维等级。
  * 只读活表、不发任何请求；实际取田由 pick(…, aboveLow) 的同口径下限保证。
  * @param {number} family 资源家族编码
  * @param {Set<string>} taken 本轮已占用/已派点键
@@ -483,7 +504,7 @@ function peek(family, taken, isBlocked) {
 }
 
 /**
- * 取一个可下的机械田：本地按 (矿脉级,设施级) 打分排序 → 逐个定点 901 确认仍在 → 1034 过容量闸并顺手回填矿脉级。
+ * 取一个可下的机械田：本地按 (矿脉级,设施级) 降序、同档距本城最近排序 → 逐个定点 901 确认仍在 → 1034 过容量闸并顺手回填矿脉级。
  * 探到已毁即移出活表并拉黑、换下一候选；满塔跳过不拉黑（可能有队返采腾出空间）。
  *
  * aboveLow（升级抢田专用）：只返「同族低位值 矿脉级×10+设施级 严格高于 aboveLow」的塔，且这类候选**不消耗 901 额度**。

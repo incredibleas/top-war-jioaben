@@ -21,9 +21,16 @@ import { eventApi } from './event.js';
 import { netCollectApi } from './net-collect.js';
 import { logCollectApi } from './log-collect.js';
 import { portFromUrl } from './dashcam-endpoint.js';
+import { game } from './game.js';
+import { ui } from './acl/ui.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=REGISTRY） */
 const log = createLog('REGISTRY');
+
+/** 重启游戏冷却期（毫秒）：对齐老插件 TopWarTool 的 isFunctionReady("resetGame", 60)。 */
+const RESTART_LOCK_MS = 60 * 1000;
+/** @type {number} 上次触发游戏内重启的时间戳（0=本次页面内尚未触发）。 */
+let lastRestartAt = 0;
 
 /**
  * 不经 reactor 的 internal 功能：无独立模块，descriptor 在此声明。reconnect 排面板最前。
@@ -40,6 +47,35 @@ const INTERNAL_FEATURES = [
       { key: 'intervalSec', label: '重连间隔(秒)', min: 5, step: 5 },
       { key: 'connectTimeoutSec', label: '连接超时(秒)', min: 10, step: 10 },
     ],
+    // 行内「重启游戏」按钮（系统设置 · 自动重连卡头，与「唤出」同款内联按钮，对齐老插件 TopWarTool 的重启入口）：
+    // 调游戏自身 ResetGame 模块做页内重置（旧入口是整页 reload，实测更慢且会丢钩子/在途任务）；
+    // 60 秒冷却与老插件 isFunctionReady("resetGame", 60) 同口径，冷却期内只提示不执行。
+    panelRestart: function () {
+      const now = Date.now();
+      const elapsed = now - lastRestartAt;
+      if (lastRestartAt > 0 && elapsed < RESTART_LOCK_MS) {
+        const leftSec = Math.ceil((RESTART_LOCK_MS - elapsed) / 1000);
+        log.info('panel restart blocked: cooldown %ds remaining', leftSec);
+        ui.toast(`1分钟请勿频繁使用重启功能！（${leftSec}秒后可重试）`);
+        return;
+      }
+      const mod = game.get('ResetGame');
+      const target =
+        mod && mod.default && typeof mod.default.doResetGame === 'function' ? mod.default : mod;
+      if (!target || typeof target.doResetGame !== 'function') {
+        log.warn('panel restart failed: ResetGame.doResetGame unavailable');
+        ui.toast('重启游戏模块不可用');
+        return;
+      }
+      lastRestartAt = now;
+      try {
+        log.info('panel restart: ResetGame.doResetGame');
+        target.doResetGame();
+      } catch (err) {
+        log.warn('panel restart failed: %s', err && err.message);
+        ui.toast('重启游戏失败');
+      }
+    },
   },
   {
     // 后台保活：主城就绪后不交还反节流心跳，隐藏标签里继续按 idleHz 驱动引擎帧与定时器（可见性伪装一并保持）。

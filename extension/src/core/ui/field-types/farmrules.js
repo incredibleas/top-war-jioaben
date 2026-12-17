@@ -14,8 +14,9 @@ import { escAttr } from '../dom.js';
 import { bus, EVT } from '../../bus.js';
 
 /**
- * 资源种类定义（值 → 下拉摘要单字缩略语 / 展开后的全名 / 说明）。雷神(family16) 无遗迹田，渲染时单独禁用。
- * 数组顺序就是下田优先级（遗迹 > 机械 > 普通），摘要拼接与展开列表都按此序，不随勾选先后变化。
+ * 资源种类定义（值 → 下拉摘要单字缩略语 / 展开后的全名 / 说明）。金矿/雷神没有 6 级田但保留勾选权
+ * （面板仍可同时勾「金-油-田-雷 + 遗-机-普」；扫描只在油/粮里找 6 级候选，搜不到金/雷 6 级田）。
+ * 数组顺序就是展示/摘要顺序（遗迹 > 机械 > 普通），不随勾选先后变化。
  * 摘要刻意用单字（遗/机/普）连排：一行要塞下预设+两组多选+技能+删除五段，只留字段名才挤得进一行。
  * @type {Array<{value:string,label:string,short:string,title:string}>}
  */
@@ -88,8 +89,8 @@ function farmFamilySummary(families, options) {
  * （会给 fixed 子元素建 containing block），只有 top layer 能同时躲过这两层裁切；老 Chrome 不支持时自动退回
  * 流内撑开成一行（见本 module mount 的降级分支与 panel-css 的 .pc-frkinds.pc-open 撑开规则）。
  * 预设编队在整表内互斥：其它行已选用的值渲染成 disabled（本行自身仍可选），与 feat 侧 normalizeRules 的
- * 全局唯一口径对齐。雷神没有 6 级田，故**本行勾选的家族全都开不出遗迹**（只剩雷神）时遗迹选项置 disabled。
- * 行存在即生效；preset 改动与行增删整块重绘（disabled 要随之联动），family/kind 勾选只就地刷摘要
+ * 全局唯一口径对齐。金矿/雷神无 6 级田但不再禁用遗迹勾选：保留多选权利，由 feat 侧只在油/粮里搜 6 级候选。
+ * 行存在即生效；preset 改动与行增删整块重绘（preset disabled 要随之联动），family/kind 勾选只就地刷摘要
  *（两者都不影响其它行，重绘反而会把展开中的浮层关掉）。「技能」位（r.skill）= 派兵前给该编队英雄
  * 自动装配采集技能（组1 模板复制进组2 + 补采集书，派完即卸归还），勾选只落数据、由 feat 侧执行。
  * 标题行「归还技能组2」按钮：把被征用的技能组2 恢复到征用前原样并清除快照，走 bus 固定事件
@@ -143,7 +144,8 @@ function farmRulesInnerHTML(list, fd) {
   const famDefs = (fd.familyOptions || []).map((o) => ({
     value: Number(o.value),
     long: String(o.label),
-    title: '资源类型：这支队愿意去采的家族（多选，同分时按 雷神 > 石油 = 粮食 > 金矿 挑）',
+    title:
+      '资源类型：这支队愿意去采的家族（多选；6级遗迹田仅油/粮有且油>粮，其余按 雷神 > 石油 = 粮食 > 金矿）',
   }));
   const rows = rowsArr
     .map((r, i) => {
@@ -153,13 +155,11 @@ function farmRulesInnerHTML(list, fd) {
         .filter((f) => f > 0);
       const kinds = Array.isArray(r && r.kinds) ? r.kinds : [];
       const skill = !!(r && r.skill);
-      // 雷神没有 6 级田（遗迹邮件只开得出金/粮/油）：只剩雷神时遗迹不可下，与 normalizeRules 同口径
-      const relicDis = families.length > 0 && families.every((f) => f === 16);
+      // 金矿/雷神无 6 级田但仍保留遗迹勾选权（多选组合照常展示）；候选筛选由 feat 侧限定油/粮
       const kindDefs = FARM_KIND_DEFS.map((k) => ({
         value: k.value,
         long: k.long,
         title: k.title,
-        dis: k.value === 'relic' && relicDis,
       }));
       return (
         `<div class="pc-frrow" data-idx="${i}">` +
@@ -243,17 +243,11 @@ function syncRowGroupsUi(rowEl, row, fd) {
   if (!rowEl || !rowEl.querySelectorAll) return;
   const fams = (Array.isArray(row.families) ? row.families : []).map((f) => String(f));
   const kinds = Array.isArray(row.kinds) ? row.kinds : [];
-  // 雷神(family 16) 没有 6 级田：本行勾选的家族全都开不出遗迹 → 遗迹置灰（与 feat 侧 normalizeRules 同口径）
-  const thunder = fams.length > 0 && fams.every((f) => f === '16');
   rowEl.querySelectorAll(KIND_BOX_SEL).forEach((holder) => {
     const isFam = holder.dataset.grp === 'family';
     const want = isFam ? fams : kinds;
     holder.querySelectorAll('.pc-frkin').forEach((cb) => {
       cb.checked = want.indexOf(cb.value) >= 0;
-      if (isFam || cb.value !== 'relic') return;
-      cb.disabled = thunder;
-      const opt = cb.closest('.pc-frkopt');
-      if (opt) opt.classList.toggle('pc-frkoptdis', thunder);
     });
     const sum = holder.querySelector('.pc-frksum');
     if (!sum) return;
@@ -289,9 +283,6 @@ export const farmrulesType = {
         if (el.checked && pos < 0) cur.push(val);
         else if (!el.checked && pos >= 0) cur.splice(pos, 1);
         row[key] = cur;
-        // 只剩雷神（本行勾的家族全开不出 6 级田）→ 同步剔除已勾的遗迹，不留数据与控件的矛盾态
-        if (isFam && cur.length && cur.every((f) => Number(f) === 16) && Array.isArray(row.kinds))
-          row.kinds = row.kinds.filter((k) => k !== 'relic');
         syncRowGroupsUi(el.closest('.pc-frrow'), row, ctx.fd);
         ctx.commit();
       },

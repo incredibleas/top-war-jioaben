@@ -611,12 +611,12 @@ test('farmrules kind 勾选/取消：kinds 存字符串，取消即移除', () =
   assert.deepEqual(list[0].kinds, ['relic']);
 });
 
-test('farmrules 只剩雷神(16)：同步剔除已勾遗迹（数据与控件不打架）', () => {
+test('farmrules 只剩雷神(16)：保留已勾遗迹（金/雷无6级田但保留多选权利，由 feat 侧限定油/粮候选）', () => {
   const list = [{ preset: 1, families: [7, 16], kinds: ['relic', 'tower'] }];
   const { ctx } = frCtx(list);
   frEv('.pc-frkin').run({ target: frEl(0, 'family', { value: '7', checked: false }) }, ctx);
   assert.deepEqual(list[0].families, [16]);
-  assert.deepEqual(list[0].kinds, ['tower']); // relic 被剔除
+  assert.deepEqual(list[0].kinds, ['relic', 'tower']); // relic 仍保留，勾选权不随只剩雷神被剥掉
 });
 
 test('farmrules preset 单选：写回整数 + refresh + commit 各恰一次', () => {

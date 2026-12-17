@@ -144,7 +144,7 @@ function isOccupying(m) {
  *     min(gatherCap, (now − gatherStartTime) × gatherSpeed)——与游戏田详情面板「采集量 X/Y」同源算法，无需等推送。
  * type 仅透传展示，march.js 不解读、不做漂移。永不抛异常，非法输入回 null。
  * @param {object} rawEntry 856 条目 / 10019 推送体 / mapData.marches 摊平条目
- * @returns {object|null} March = {id:str,type,state,stateName,isOccupying,target:{x,y,itemId,targetType},marchStartTime,marchArrive,returnArriveTime,gatherStartTime,gatherSpeed,gatherCap,raw}
+ * @returns {object|null} March = {id:str,type,state,stateName,isOccupying,target:{x,y,itemId,targetType},marchStartTime,marchArrive,returnArriveTime,returnStartTime,gatherStartTime,gatherSpeed,gatherCap,raw}
  */
 function decode(rawEntry) {
   if (!rawEntry || typeof rawEntry !== 'object') return null;
@@ -181,6 +181,11 @@ function decode(rawEntry) {
   var marchStartTime = firstTime(timeSrc.marchStartTime, rawEntry.marchStartTime);
   var marchArrive = firstTime(timeSrc.marchArrive, rawEntry.marchArrive);
   var returnArriveTime = firstTime(timeSrc.returnArriveTime, rawEntry.returnArriveTime);
+  // 采集结束/开始返程时刻（服务器 epoch 秒）：856 与 10019 采集态(state=5)实证带该字段
+  // （returnStartTime = ceil(gatherStartTime + last_storage / gatherspeed)，returnArriveTime 采集中恒 0），
+  // 剩余采集时间 = returnStartTime − 当前服务器秒，自动下田 6 级田 12 小时换田阈值直接消费它。
+  // 注意语义随状态变化：state=3 返程 / state=4 到家时它是「开始返程」时刻，消费方须限定采集态。
+  var returnStartTime = firstTime(timeSrc.returnStartTime, rawEntry.returnStartTime);
   var heroRaw =
     (mi && (mi.heroList || mi.heroes || mi.heroIds)) ||
     rawEntry.heroList ||
@@ -210,6 +215,7 @@ function decode(rawEntry) {
     marchStartTime: marchStartTime,
     marchArrive: marchArrive,
     returnArriveTime: returnArriveTime,
+    returnStartTime: returnStartTime,
     heroIds: heroIds,
     gatherStartTime: gatherStartTime,
     gatherSpeed: gatherSpeed,

@@ -265,6 +265,52 @@ test('applyFeature：toModuleCfg 缺声明降级只透传 enabled（不抛、不
   );
 });
 
+test('reconnect.panelRestart：调用游戏 ResetGame 页内重启，并有 60 秒冷却', async () => {
+  const { ui } = await import('../../extension/src/core/acl/ui.js');
+  const calls = [];
+  const toasts = [];
+  const realToast = ui.toast;
+  const realRequire = globalThis.__require;
+  const realNow = Date.now;
+  let now = 1_000_000;
+  let mod = { default: { doResetGame: () => calls.push('reset') } };
+  globalThis.__require = (name) => (name === 'ResetGame' ? mod : null);
+  Date.now = () => now;
+  ui.toast = (text) => {
+    toasts.push(text);
+    return true;
+  };
+  try {
+    const f = registry.findFeature('reconnect');
+    f.panelRestart();
+    assert.deepEqual(calls, ['reset'], '首次点击调用 ResetGame.default.doResetGame');
+
+    now += 59_000;
+    f.panelRestart();
+    assert.deepEqual(calls, ['reset'], '60 秒冷却期内不重复触发');
+    assert.match(toasts.at(-1), /1分钟请勿频繁使用重启功能/);
+
+    now += 1_000;
+    f.panelRestart();
+    assert.deepEqual(calls, ['reset', 'reset'], '冷却满 60 秒后可再次触发');
+
+    now += 61_000;
+    mod = null;
+    f.panelRestart();
+    assert.equal(calls.length, 2, '模块缺失不误触发');
+    assert.match(toasts.at(-1), /不可用/);
+
+    mod = { default: { doResetGame: () => calls.push('reset') } };
+    f.panelRestart();
+    assert.equal(calls.length, 3, '模块缺失未占用冷却，可立即重试');
+  } finally {
+    ui.toast = realToast;
+    if (realRequire === undefined) delete globalThis.__require;
+    else globalThis.__require = realRequire;
+    Date.now = realNow;
+  }
+});
+
 test('dropOrphanDataKeys：只删已无读取方的键，同 blob 其他键与空盘都不碰写', async () => {
   setNamespace('pocketcc.u-orphan.');
   await storage.data.set('shoppingCart.day', { '2:28': 1 });

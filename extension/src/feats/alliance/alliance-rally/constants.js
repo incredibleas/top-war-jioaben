@@ -8,3 +8,5 @@
 export const CMD_PUSH_ASSEMBLY_CREATED = 12003;
 /** @type {number} RequestId.ALLIANCE_Assembly_Join，加入集结请求 */
 export const CMD_ASSEMBLY_JOIN = 1204;
+/** @type {number} RequestId.GET_JION_ALL_RCTIME，查询当日各家族集结总加入/有奖励次数（1026 只读） */
+export const CMD_GET_JION_ALL_RCTIME = 1026;

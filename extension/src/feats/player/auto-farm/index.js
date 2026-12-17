@@ -2,9 +2,16 @@
  * 自动下田（autoFarm）—— 遗迹(6级) > 机械 > 普通 三级优先 + 升级换田 + 三路独立扫描器
  *
  * 面板口径（一行 = 一支预设部队，让队伍去匹配资源）：预设编队（1~16 单选、整表互斥）+ 资源类型多选（金/粮/油/雷神）+ 资源种类多选（遗迹/机械/普通）。
- * 取田统一按 rank = 种类×10000 + 家族×1000 + 矿脉级×10 + 机械设施级 严格比大小（字典序：种类 > 家族 > 等级 > 设施级，真相在 priority.rankOf）；
- * 剩余存活时间不参与排序（只当同分 tiebreak 与「快到期不下田」硬闸）；家族已进 rank，所以石油 5 级会被雷神 3 级顶掉（雷神稀缺优先）；
- * 已有在途田的行若发现 rank 更高的可下候选→ 904 撤田，到家后由 10019 唤醒重新按 rank 取最优（不钉目标）；
+ * 取田优先级（2026-12-17 定稿）：
+ *   ① 6 级遗迹田（仅油/粮有）永远优先于任何非 6 级田；6 级田内部 油(1) > 粮(5)，同族按距本城最近；
+ *   ② 非 6 级田继续沿用旧 rank = 种类×10000 + 家族×1000 + 矿脉级×10 + 机械设施级（机械>普通、雷神>油=粮>金）。
+ * 6 级田换田（受面板「自动换田」开关控制，默认开启；阈值默认12h可自定义）：在采非 6 级田出现可用 6 级田立即撤；
+ * 在采 6 级田仅当剩余采集时间低于阈值（returnStartTime−服务器时间）
+ * 且出现可用新 6 级田才撤，>=12h 保留旧田；6 级目标绕过非 6 级升级的 10min 冷却/驻留/每拍 1 行限制；
+ * 撤田前强制 901 复验目标可下并预排目标，英雄归队后出征前再复验，失效改找其他 6 级田，没有才回退机械/普通。
+ * 多队 6 级田分配按预设号升序，每队只从自己勾选家族与未被前面队伍占用的田里选，taken 预占避免同田两队。
+ * 遗迹刷新邮件/待扫图期间暂停允许遗迹行的非 6 级新派兵（最长 60s 兜底），扫描完成后立即重评；有遗迹规则的行
+ * 每轮 60s 检查一次（读取剩余时间与池子候选），不再睡 10min idle 长档。
  * 「到家」前本行不算缺位（撤回瞬间 856 就把这支转返程，此时重派必撞 hero_mutually_exclusive_tip，详见下文撤田防抖）。
  *
  * 三个数据源（feats/player/auto-farm/ 内互 import，同 feat 目录不算跨 feat 依赖）：
@@ -32,9 +39,10 @@
  * 与 mech-build **共享 1 个出征名额**（机械田优先，悬赏持行军遇需求即让位撤回），
  * 面板字段 bountyFarmEnabled 位于「机械田自动建造」之后（详见 bounty-farm 头注释）。
  *
- * 升级抢田的防抖（缺位补派不受此限）：单拍最多撤 1 行（904 后名额要等 state=4 到家才真释放，
+ * 非 6 级田升级抢田的防抖（缺位补派不受此限）：单拍最多撤 1 行（904 后名额要等 state=4 到家才真释放，
  * 多行同撤会造成多条田空转 + 902 撞全局限流 + 空窗期被发射井抢坑）；且要求已驻留 UPGRADE_MIN_DWELL_MS、
  * 同行距上次抢田超过 UPGRADE_COOLDOWN_MS。抢田后不钉目标——目标可能已被抢，回城补派时自然退回次优。
+ * 6 级遗迹田目标不受这三道非 6 级防抖限制，改由 allocateRelicTargets 按预设号升序统一预排/预留。
  * 判定本身的发包也节流：906 探更高级普通田每行 UPGRADE_PROBE_MS 一次、单拍最多 UPGRADE_PROBE_MAX_PER_PASS 行
  *（与「是否真撤田」解耦：没撤成也要记账，否则每拍重放 5 发 906）。
  *
@@ -51,8 +59,10 @@
  * 时段闸（按种类生效）：时段外 allowedKinds 恒收窄为 ['relic']——撤田只撤「不被允许的种类」，
  * 遗迹田保留在田、缺位的遗迹行照常补下；kind 未知时按 marchType=26→机械、targetType=38/itemId 组 15→遗迹、坐标反查池子判定。
  *
- * 撤田全局不变量：**遗迹田（6 级田）永不撤回**，三个撤田出口一律受此闸——时段外只撤机械/普通（recallAllFarms 硬闸）、
- * 升级抢田跳过遗迹行（upgradePass）、发射井为自己腾队列时把遗迹田剔出候选（launch-silo 走 core/resource.isRelicTarget）。
+ * 6 级遗迹田换田口径（2026-12-17 更新，取代旧「永不撤回」）：受面板「自动换田」开关控制（默认开启），
+ * 关闭后仍为缺位行分配 6 级田，但不撤当前田换田；时段外仍只撤机械/普通（recallAllFarms 保留遗迹）；
+ * 升级通道里非 6 级→非 6 级仍跳过遗迹行；6 级田自身的换田只由 allocateRelicTargets 按「剩余 < 自定义阈值才撤」处理，
+ * 且只撤到可用新 6 级田；发射井为自己腾队列时仍把遗迹田剔出候选（launch-silo 走 core/resource.isRelicTarget）。
  * 识别走单一判据 core/resource.isRelicTarget：targetType=38（与 901 pointType 同轴，报文实证 856 条目恒带：普通田 4/遗迹田 38）
  * 优先，itemId 组 15 与 RESOURCE level≥6 兜底——三面都不依赖候选池是否已扫过。
  * 理由：6 级田只由遗迹刷新邮件批量开出、4 小时即到期，撤一趟往返就赶不上本期剩下的采集窗，收益远低于损失。
@@ -84,6 +94,8 @@ import {
   allowedKinds,
   sortFamilies,
   pickBest,
+  pickRelicBest,
+  pickRelicAt,
   findUpgrade,
   wantsNormalProbe,
   inferKind,
@@ -99,6 +111,15 @@ import { bountyFarm } from './bounty-farm.js';
 import { skillAttach } from './skill-attach.js';
 import { heroIcon } from '../../../core/acl/hero-icon.js';
 import { l10n } from '../../../core/acl/l10n.js';
+import { gameData } from '../../../core/game-api.js';
+import {
+  RELIC_SCAN_HOLD_MAX_MS,
+  RELIC_SWAP_REMAIN_SEC,
+  hasRelicFamily,
+  orderRowsByPreset,
+  remainingGatherSec,
+  shouldSwapForRelic,
+} from './relic-policy.js';
 
 import { CMD_MARCH_WORLD_POINT } from './constants.js';
 
@@ -175,6 +196,8 @@ const cfg = {
   relicRetryMax: 2,
   /** 遗迹田「到达却从未进入采集态」（被人先一步占/存量异常）的空返解禁（毫秒）：短到能立刻换下一块，又不反复撞同一点 */
   relicGatherFailMs: 1000 * 60 * 2,
+  /** 遗迹刷新邮件/待扫图期间暂停非 6 级新派兵的最长时长（毫秒）：超时恢复，防扫图异常卡死空转 */
+  relicScanHoldMaxMs: RELIC_SCAN_HOLD_MAX_MS,
 };
 
 /** @type {object|null} reactor 注入的上下文；alive() 反映运行态 */
@@ -184,7 +207,13 @@ var net = null;
 /** @type {boolean} install 幂等守卫 */
 var installed = false;
 /** @type {object} 模块配置（configure 灌入）：rules 已归一化；timeRanges 已归一为 {s,e} 分钟数 */
-var MCFG = { rules: [], timeWindowEnabled: false, timeRanges: [] };
+var MCFG = {
+  rules: [],
+  timeWindowEnabled: false,
+  timeRanges: [],
+  relicSwapEnabled: true,
+  relicSwapRemainSec: RELIC_SWAP_REMAIN_SEC,
+};
 
 /** @type {Object<string, Array<object>>} rowIdx（字符串键）→ 账本条目数组，每行至多 1 条 */
 var ledger = {};
@@ -223,6 +252,16 @@ var offGatherEdge = null;
  *   （真机：100 点池每拍只验 2 个、田只活 4h，永远验不完；8 行要换遗迹田得等满 8 个 10 分钟）。
  */
 var reEvalPending = false;
+/** @type {boolean} 本拍是否存在可按 6 级田的行且已勾选自动换田：idle 长睡压到 activeScanInterval(60s)，每轮检查剩余时间阈值 */
+var relicCheckActive = false;
+/** @type {number} 遗迹刷新/待扫图暂停非 6 级新派兵的起始墙钟（毫秒），0=未暂停 */
+var relicHoldSince = 0;
+/** @type {boolean} 暂停超时是否已打过一次日志（防每拍刷屏） */
+var relicHoldExpiredLogged = false;
+/** @type {Object<string, {x:number,y:number,family?:number}>} rowIdx → 撤田后预排、待英雄归队出征的 6 级田目标 */
+var pendingPlans = {};
+/** @type {Object<string, object>} 本拍空闲行预分配好的 6 级田候选（rowIdx → candidate）；按 taken 去重链路传递 */
+var passRelicPlans = {};
 
 /** @returns {boolean} 功能是否仍在运行 */
 function aliveFn() {
@@ -287,16 +326,13 @@ function normalizeRules(raw) {
         return RES_FAMILIES.indexOf(f | 0) >= 0;
       }),
     );
-    // 雷神没有 6 级田（遗迹邮件只开得出金/粮/油），故只剩雷神时遗迹不可下
-    var relicOk = fams.some(function (f) {
-      return f !== 16;
-    });
+    // 金矿/雷神没有 6 级田，但保留多选勾选权：不在归一化阶段剔掉 relic，
+    // 候选选择只在油/粮里找（priority.pickRelicBest 过滤），只有金/雷时遗迹候选自然为空并回退机械/普通。
     var src = Array.isArray(r.kinds) ? r.kinds : [];
     var picked = [];
     for (var o = 0; o < KIND_ORDER.length; o++) {
       var k = KIND_ORDER[o];
       if (src.indexOf(k) < 0) continue;
-      if (k === KIND.RELIC && !relicOk) continue;
       picked.push(k);
     }
     out.push({
@@ -571,6 +607,12 @@ async function fetchMyFarmMarches() {
       heroIds: heroIds,
       itemId: m.target.itemId | 0,
       targetType: m.target.targetType | 0,
+      // 6 级田 12h 换田阈值消费：returnStartTime 是采集结束/开始返程的服务器秒，剩余秒 = 它 − 当前服务器时间；
+      // 另带 gather 三字段作缺字段回退推导（口径在 relic-policy.remainingGatherSec）。
+      returnStartTime: m.returnStartTime | 0,
+      gatherStartTime: m.gatherStartTime | 0,
+      gatherSpeed: Number(m.gatherSpeed) || 0,
+      gatherCap: Number(m.gatherCap) || 0,
     });
   }
   return out;
@@ -681,6 +723,10 @@ function reconcileLedger(marches, allRules) {
       // 撤回了却在 856 里仍占着田 = 撤回未真生效（应答 ok 但状态未变/时序竞争）：撤掉待归队标记回到常规判定
       if (e.recalledAt) {
         delete e.recalledAt;
+        // 撤回未生效，旧预排目标作废，回到常规判定后会重新分配
+        delete e.planX;
+        delete e.planY;
+        delete e.planFamily;
         changed = true;
       }
       if (isForeignMarch(presetHeroes, hit.heroIds)) {
@@ -952,6 +998,14 @@ function releaseRecallSlot(marchId) {
     var arr = ledger[key] || [];
     for (var n = arr.length - 1; n >= 0; n--) {
       if (arr[n] && arr[n].recalledAt && String(arr[n].marchId) === mid) {
+        // 撤田时预排的 6 级田目标转入内存 pendingPlans，等本行重新变缺位后先复验再派
+        if (arr[n].planX != null && arr[n].planY != null) {
+          pendingPlans[String(key)] = {
+            x: arr[n].planX | 0,
+            y: arr[n].planY | 0,
+            family: arr[n].planFamily | 0,
+          };
+        }
         arr.splice(n, 1);
         hit = true;
       }
@@ -963,7 +1017,154 @@ function releaseRecallSlot(marchId) {
 }
 
 /**
- * 缺位行派兵：逐行按 rank 取最优候选（遗迹→机械→普通，族内跨族取优），成功即记账本；逐条 sleep 拉开间隔。
+ * 遗迹刷新/扫图窗口是否仍在暂停非 6 级新派兵：
+ * 有刷新邮件待扫或正在 5 窗扫图 → 暂停；持续超过 relicScanHoldMaxMs（默认 60s）视为扫图异常，自动恢复防空转。
+ * 扫描批次收尾时会主动 kick 派兵 cycle，正常 8～10 秒内就会解除暂停。
+ * @returns {boolean} true = 暂停允许遗迹行的新派兵
+ */
+function relicHoldActive() {
+  if (!relic.isBusy()) {
+    relicHoldSince = 0;
+    relicHoldExpiredLogged = false;
+    return false;
+  }
+  var wall = Date.now();
+  if (!relicHoldSince) relicHoldSince = wall;
+  if (wall - relicHoldSince >= cfg.relicScanHoldMaxMs) {
+    if (!relicHoldExpiredLogged) {
+      relicHoldExpiredLogged = true;
+      log.warn(
+        'relic scan hold timed out (%dms), resume non-relic dispatch.',
+        cfg.relicScanHoldMaxMs,
+      );
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 把账本里「撤田后待归队」的预排目标与内存 pendingPlans 加入本轮 taken，
+ * 确保其它队伍不会把同一块 6 级田也排上（游戏不允许同一田排两队）。
+ * @param {Set<string>} taken 本轮占用/预留集合（原地写入）
+ */
+function reservePlanTargets(taken) {
+  for (var key in ledger) {
+    if (!hasOwn(ledger, key)) continue;
+    var arr = Array.isArray(ledger[key]) ? ledger[key] : [];
+    for (var n = 0; n < arr.length; n++) {
+      var e = arr[n];
+      if (!e || !e.recalledAt) continue;
+      if (e.planX != null && e.planY != null) taken.add((e.planX | 0) + ',' + (e.planY | 0));
+    }
+  }
+  for (var pk in pendingPlans) {
+    if (!hasOwn(pendingPlans, pk)) continue;
+    var p = pendingPlans[pk];
+    if (p && p.x != null && p.y != null) taken.add((p.x | 0) + ',' + (p.y | 0));
+  }
+}
+
+/**
+ * 6 级遗迹田统一分配/换田（按预设号升序，与空闲队伍共享 taken 预留，先到先占）：
+ *   - 空闲行：预分配一块可用 6 级田进 passRelicPlans（dispatchRows 直接消费，不再各自重选撞田）；
+ *   - 在采非 6 级田：只要出现可用 6 级田就立即 904 撤回（跳过驻留/10 分钟冷却/每拍 1 行限制）；
+ *   - 在采 6 级田：仅当剩余采集时间低于面板阈值（shouldSwapForRelic）且出现可用新 6 级田时撤回；
+ *   - 撤田前 pickRelicBest(forceProbe=true) 先 901 复验目标确实可下；撤回成功把目标预排进账本 planX/planY，
+ *     英雄归队后 dispatchRows 先用 pickRelicAt 再复验一次，失效则改找其他 6 级田。
+ * 每行只能从自己勾选家族（油/粮，油>粮）里取；预排目标加入 taken，天然按预设号顺序不重复。
+ * @param {string[]} allow 全局允许种类
+ * @param {Set<string>} taken 本轮占用/预留集合（原地写入）
+ * @param {Object<string, object>} marchesById marchId → 856 实测行军（取 returnStartTime 算剩余采集时间）
+ * @returns {Promise<number>} 本拍触发的 6 级换田撤回数
+ */
+async function allocateRelicTargets(allow, taken, marchesById) {
+  var all = MCFG.rules || [];
+  var order = orderRowsByPreset(all);
+  var srv = gameData.serverTime() || 0;
+  var swapped = 0;
+  for (var oi = 0; oi < order.length; oi++) {
+    if (!aliveFn()) return swapped;
+    var idx = order[oi];
+    var row = all[idx];
+    if (!row) continue;
+    var kinds = allowedKinds(row, allow);
+    if (kinds.indexOf(KIND.RELIC) < 0 || !hasRelicFamily(row.families)) continue;
+    var pkey = String(idx);
+    var arr = ledger[pkey] || [];
+    var e = arr[0] || null;
+    if (!e) {
+      // 空闲行已有撤田预排目标：保留它（已在 taken 占位），等 dispatchRows 复验后派兵
+      if (pendingPlans[pkey]) continue;
+      if (passRelicPlans[pkey]) continue;
+      var idleCand = await pickRelicBest(row.families, taken);
+      if (!aliveFn()) return swapped;
+      if (idleCand) {
+        passRelicPlans[pkey] = idleCand;
+        taken.add(idleCand.x + ',' + idleCand.y);
+      }
+      continue;
+    }
+    if (e.recalledAt || !e.marchId) continue; // 待英雄归队钉位：等归队唤醒后复验预排
+    if (!MCFG.relicSwapEnabled) continue; // 未勾选自动换田：保留当前田，不撤回换田
+    var cur = currentFarm(e, row);
+    if (!cur) {
+      log.debug('cannot tell current farm of row=%d, skip relic swap.', idx);
+      continue;
+    }
+    var live = marchesById[String(e.marchId)] || null;
+    var remain = remainingGatherSec(live, srv);
+    if (!shouldSwapForRelic(cur.kind, remain, MCFG.relicSwapRemainSec)) continue;
+    // 撤田前强制复验目标确实可下（901 + 抢道），无可用 6 级田则保持原田
+    var cand = await pickRelicBest(row.families, taken, true);
+    if (!aliveFn()) return swapped;
+    if (!cand) continue;
+    var ck = cand.x + ',' + cand.y;
+    taken.add(ck); // 先预留，防止本拍后续队伍/空闲分配选到同一块田
+    var rec = await march.recall(e.marchId);
+    if (!aliveFn()) return swapped;
+    if (!rec || !rec.ok) {
+      taken.delete(ck);
+      log.info(
+        'relic swap recall rejected. row=%d marchId=%s code=%s',
+        idx,
+        e.marchId,
+        rec && rec.code,
+      );
+      continue;
+    }
+    e.upgradedAt = Date.now();
+    e.recalledAt = Date.now();
+    e.planX = cand.x;
+    e.planY = cand.y;
+    e.planFamily = cand.family;
+    persistLedger();
+    swapped++;
+    log.info(
+      'relic swap recall. row=%d cur=%s(o%d/t%d/f%d r%d remain=%s)->relic(6 f%d r%d) target=%d,%d marchId=%s',
+      idx,
+      cur.kind,
+      cur.level,
+      cur.facility,
+      cur.family,
+      rankOf(cur),
+      remain == null ? '?' : Math.round(remain / 60) + 'm',
+      cand.family,
+      cand.rank,
+      cand.x,
+      cand.y,
+      e.marchId,
+    );
+    // 904 逐条拉开间隔，避免多行同拍换田撞全局限流
+    if (oi < order.length - 1) await sleep(cfg.recallInterval, ctxRef && ctxRef.signal);
+  }
+  return swapped;
+}
+
+/**
+ * 缺位行派兵：逐行按 rank 取最优候选（6 级遗迹→机械→普通，族内跨族取优），成功即记账本；逐条 sleep 拉开间隔。
+ * 6 级田使用 allocateRelicTargets 的预分配 / 撤田预排目标：先复验（失效则重新找 6 级田，没有才回退机械/普通），
+ * 且遗迹刷新/扫图期间暂停允许遗迹行的新派兵，等扫描结果出来再决定。
  * @param {number[]} rows 缺位行的规则下标
  * @param {string[]} allow 全局允许的种类
  * @param {Set<string>} taken 本轮已占用/已派点键
@@ -983,6 +1184,12 @@ async function dispatchRows(rows, allow, taken) {
     var row = all[idx];
     var kinds = allowedKinds(row, allow);
     if (!kinds.length) continue;
+    // 遗迹刷新邮件/扫图中：允许遗迹的行整行暂缓（不派机械/普通，也不在旧池上抢派），扫完 cycle 会立即唤醒
+    if (kinds.indexOf(KIND.RELIC) >= 0 && hasRelicFamily(row.families) && relicHoldActive()) {
+      backlogActive = true;
+      log.debug('row=%d postponed: relic refresh scan pending.', idx);
+      continue;
+    }
 
     // 预设可用性（纯本地读，零发包）：armyListNew 为空多半意味这支部队已在外（正在下田/采集）→ 本行其实已被占用，静默跳过
     var pa = presetArgs(row.preset);
@@ -1011,12 +1218,43 @@ async function dispatchRows(rows, allow, taken) {
       break;
     }
 
+    // 6 级田优先消费「本拍预分配」或「撤田时预排」目标：
+    //   - passRelicPlans：allocateRelicTargets 按预设号升序分配并已在 taken 预留，直接派；
+    //   - pendingPlans：撤田后等英雄归队的预排目标，真正出征前再 forceProbe 复验一次，
+    //     失效则释放占位并重新选（pickBest 仍会先找其他 6 级田，没有才回退机械/普通）。
+    var pkey = String(idx);
+    var planned = passRelicPlans[pkey] || null;
+    if (planned) delete passRelicPlans[pkey];
+    var ownPendingKey;
+    if (!planned && pendingPlans[pkey]) {
+      var pp = pendingPlans[pkey];
+      ownPendingKey = (pp.x | 0) + ',' + (pp.y | 0);
+      var rowTaken = new Set(taken);
+      rowTaken.delete(ownPendingKey); // 自己的预留键不挡自己复验
+      var verified = await pickRelicAt(pp.x, pp.y, rowTaken);
+      if (!aliveFn()) return dispatched;
+      if (verified) planned = verified;
+      else {
+        delete pendingPlans[pkey];
+        taken.delete(ownPendingKey);
+        log.debug(
+          'planned relic target invalid before dispatch, replan. row=%d x=%d y=%d',
+          idx,
+          pp.x,
+          pp.y,
+        );
+      }
+    }
+
     // 6 级田靠抢：被拒（多为目标已被别人先一步下）不等于本行本轮无田——同行内换点续抢，
     // 上一发被拒的点已由 relic.block 记入解禁表，pick 不会重复选中；上限 cfg.relicRetryMax。
     // 两个例外不续抢：全局限流（中止本轮剩余行）、英雄未归队（换点注定同码，等归队唤醒）。
     var stopRows = false;
     for (var att = 0; ; att++) {
-      var cand = await pickBest(row.families, kinds, taken, { familyBudget: cfg.normalFamilyMax });
+      var cand =
+        att === 0 && planned
+          ? planned
+          : await pickBest(row.families, kinds, taken, { familyBudget: cfg.normalFamilyMax });
       if (!aliveFn()) return dispatched;
       if (!cand) {
         if (!att)
@@ -1030,6 +1268,9 @@ async function dispatchRows(rows, allow, taken) {
         break;
       }
       var ck = cand.x + ',' + cand.y;
+      // 派前先占位（不只成功后才 add）：同一拍内后续队伍绝不能把同一块田也排上，
+      // 否则 6 级田会出现「两队都选中同一目标、前队成功后才被 taken 挡下」的重复排队。
+      taken.add(ck);
       // 采集技能装载（行级勾选 skill 时）：先装配（1345 切组2 + 复制组1 + 补采集书）再派兵——
       // 增益在 902 受理瞬间写进行军快照，派完即卸归还书池（借还轮转）；release 必须进 finally，
       // march 报错/中止也不能跳过，否则书被钉死在首批英雄身上后续队借不到（skill-attach 头注释）。
@@ -1057,7 +1298,7 @@ async function dispatchRows(rows, allow, taken) {
       if (skillOn) bus.emit(EVT.UI_REFRESH, { rebuild: 'autoFarm' });
       if (!aliveFn()) return dispatched;
       if (ret.ok) {
-        taken.add(ck);
+        if (pendingPlans[pkey]) delete pendingPlans[pkey];
         rateLimitStreak = 0;
         var d = parseData(ret.data) || {};
         // 标定我方采集行军速度：抢道判定要拿「我方预计到达」跟对手比，不硬编码秒表
@@ -1106,7 +1347,11 @@ async function dispatchRows(rows, allow, taken) {
       }
       var errKey = rejectErrKey(ret.data);
       if (errKey === ERR_RATE_LIMIT) {
-        // 服务器 902 全局限流（操作过快）：田点本身有效，绝不拉黑；中止本轮剩余行并按 streak 指数退避
+        // 服务器 902 全局限流（操作过快）：田点本身有效，绝不拉黑；中止本轮剩余行并按 streak 指数退避。
+        // 6 级预排目标保留（pendingPlans），下轮继续排队同一块田，避免被其他队重排走。
+        if (cand.kind === KIND.RELIC && !pendingPlans[pkey]) {
+          pendingPlans[pkey] = { x: cand.x, y: cand.y, family: cand.family };
+        }
         rateLimitStreak++;
         stopRows = true;
         log.info(
@@ -1123,6 +1368,9 @@ async function dispatchRows(rows, allow, taken) {
         // 英雄未归队（多半是本行刚撤回的那支还在路上），与田点无关：
         // 拉黑会误杀好点、换点重试注定同码（还把节奏推向全局限流）——就地放弃本行，等撤田唤醒。
         // reconcileLedger 的「待归队」钉位是主闸（本行不该走到这里），这条兜手动撤田/撤田推送未入账本的场景。
+        if (cand.kind === KIND.RELIC && !pendingPlans[pkey]) {
+          pendingPlans[pkey] = { x: cand.x, y: cand.y, family: cand.family };
+        }
         backlogActive = true;
         log.info(
           'farm march rejected (hero not home yet), wait for return wake. row=%d kind=%s x=%d y=%d',
@@ -1133,6 +1381,8 @@ async function dispatchRows(rows, allow, taken) {
         );
         break;
       }
+      // 目标被拒/失效：本行预排作废，后面重试会重新找；taken 里的占位保留到本拍结束（不再重复选该点）
+      if (pendingPlans[pkey]) delete pendingPlans[pkey];
       if (cand.kind === KIND.RELIC)
         relic.block(cand.x, cand.y); // 遗迹会刷新复活：记解禁时刻，非同族硬拉黑
       else blacklist.add(cand.x, cand.y);
@@ -1206,7 +1456,10 @@ function currentFarm(e, row) {
 async function upgradePass(allow, taken) {
   var all = MCFG.rules || [];
   var wall = Date.now();
-  for (var key in ledger) {
+  var order = orderRowsByPreset(all);
+  for (var oi = 0; oi < order.length; oi++) {
+    var idx = order[oi];
+    var key = String(idx);
     if (!hasOwn(ledger, key)) continue;
     if (passUpgrades >= cfg.upgradeMaxPerPass) {
       // 名额用完（单拍只撞 1 行是既有防抖：904 名额释放慢 + 902 全局限流）但本拍还有行没判：
@@ -1214,12 +1467,11 @@ async function upgradePass(allow, taken) {
       reEvalPending = true;
       return passUpgrades;
     }
-    var idx = +key;
     var arr = Array.isArray(ledger[key]) ? ledger[key] : [];
     var row = all[idx];
     if (!row || !arr.length) continue;
     var e = arr[0] || {};
-    if (!e.marchId) continue;
+    if (!e.marchId || e.recalledAt) continue;
     if (wall - (e.dispatchedAt || 0) < cfg.upgradeMinDwellMs) continue;
     if (wall - (e.upgradedAt || 0) < cfg.upgradeCooldownMs) continue;
     var kinds = allowedKinds(row, allow);
@@ -1229,11 +1481,16 @@ async function upgradePass(allow, taken) {
       log.debug('cannot tell current farm of row=%d, skip upgrade.', idx);
       continue;
     }
-    // 遗迹田永不撤（全局不变量）：即便探到更高 rank 的遗迹田也不换——撤一趟往返就赶不上本期采集窗，且遗迹已是最高种类
+    // 6 级田（含旧 6 级→新 6 级）统一由 allocateRelicTargets 按 6 级绝对优先 + 12h 阈值处理；
+    // 这里只保留非 6 级田之间的既有升级判定（机械/普通，保留驻留+10min 冷却+每拍 1 行防抖）。
     if (cur.kind === KIND.RELIC) continue;
-    // 906 行级/拍级节流：行内冷却未过或本拍名额已用 → 不允许发 906（遗迹/机械的零发包窥视与 901/1034 不受影响）。
+    var upKinds = kinds.filter(function (k) {
+      return k !== KIND.RELIC;
+    });
+    if (!upKinds.length) continue;
+    // 906 行级/拍级节流：行内冷却未过或本拍名额已用 → 不允许发 906（机械的零发包窥视与 901/1034 不受影响）。
     // 计时先于探测落地：没找到更优田、甚至没撤成都算一次，否则坏候选会每拍重放最多 5 发 906。
-    var needsProbe = wantsNormalProbe(cur) && kinds.indexOf(KIND.NORMAL) >= 0;
+    var needsProbe = wantsNormalProbe(cur) && upKinds.indexOf(KIND.NORMAL) >= 0;
     var mayProbe = false;
     if (needsProbe) {
       mayProbe =
@@ -1244,7 +1501,7 @@ async function upgradePass(allow, taken) {
         persistLedger();
       } else log.debug('row=%d 906 upgrade probe throttled.', idx);
     }
-    var better = await findUpgrade(cur, row.families, kinds, taken, {
+    var better = await findUpgrade(cur, row.families, upKinds, taken, {
       normalProbe: mayProbe,
       familyBudget: cfg.normalFamilyMax,
     });
@@ -1252,7 +1509,7 @@ async function upgradePass(allow, taken) {
     if (!better) {
       // 勾了遗迹却「没动静」时，光看 rank 推不出原因（池里家族不合 / 全被人占 / 还在拉黑期内 都会空手而归），
       // 就把遗迹池的实际形状摊开（describe 零发包纯查表，只在 debug 档打，一行一族一份）
-      if (kinds.indexOf(KIND.RELIC) >= 0) {
+      if (MCFG.relicSwapEnabled && kinds.indexOf(KIND.RELIC) >= 0) {
         log.debug(
           'row=%d no better field. cur=%s r%d %s',
           idx,
@@ -1346,9 +1603,13 @@ async function cycleRun() {
   } else if (cycle.pending) {
     return 0; // 本轮在飞期间来了外部触发 → 立即补扫一轮（合并语义）
   } else {
-    // 缺位未补上（backlogActive）或抢田还有一堆没复验过的候选（reEvalPending）⇒ active 档；
-    // 只看前者会把「有田可抢但额度没验完」误归为无事可做，白睡满 10 分钟（真机实录）。
-    delay = backlogActive || reEvalPending ? cfg.activeScanInterval : cfg.idleScanInterval;
+    // 缺位未补上（backlogActive）、抢田还有一堆没复验过的候选（reEvalPending）、
+    // 或存在允许 6 级遗迹田的行且开启自动换田（每 60s 检查剩余采集时间与阈值条件；见 relicCheckActive）
+    // ⇒ active 档；否则才睡 idle 长档（只给不含遗迹规则的行）。
+    delay =
+      backlogActive || reEvalPending || relicCheckActive
+        ? cfg.activeScanInterval
+        : cfg.idleScanInterval;
   }
   // 时段内也按下个边界主动择时：窗口止→立即撤田（不等 idle 长睡）、新窗口起→立即恢复下田
   if (windowActive()) {
@@ -1418,18 +1679,23 @@ function relicScanRun() {
     for (var f = 0; f < (rules[i].families || []).length; f++) want.add(rules[i].families[f] | 0);
   }
   var before = relic.size();
-  // 本轮进来时有待扫邮件（邮件驱动的一批）：扫完它就必须让派兵侧重评一次，不能只看池子有无变大
-  var hadWork = relic.pendingCount() > 0;
+  // 本轮进来时有待扫邮件/正在扫图（邮件驱动的一批）：扫完它就必须让派兵侧重评一次，不能只看池子有无变大。
+  // 同时记录 workCount：轮询 mail.list 在本拍内新发现并消费的邮件（进拍前 pending=0）也要能触发收尾唤醒。
+  var beforeSeq = relic.workCount();
+  var hadWork = relic.pendingCount() > 0 || relic.isBusy();
   return Promise.resolve(relic.scanPass(want)).then(function (ms) {
     // 扫图与派兵是两个 cycle（901 名额/限流不牵连），但「扫出新田」得有人去采：
     // 派兵 cycle 此刻多半在睡 idle 长档（10min），不唤醒就成了「邮件收到了、田也扫出来了，却一动不动」
     //（真机踩过：21:00:45 扫出 180 点入池，下一次派兵判定却排在 21:05:48）。
     var after = relic.size();
+    var didWork = relic.workCount() !== beforeSeq;
+    var stillBusy = relic.isBusy();
     if (after > before) pushWake('relic pool grew (' + before + '→' + after + ')');
-    if (hadWork && !relic.pendingCount()) {
+    if ((hadWork || didWork) && !stillBusy) {
       // 这批刷新邮件收尾（一封也没新增也要踢）：抢道/占田态势在扫图的十几秒里又变了，
-      // 重评一轮才能把「扫到的田」立即变成「派出去的队」；批内已经踢过的多跑一轮成本仅一次 856 + 判定
-      kick(cycle, 'relic scan batch done (mail queued, pool ' + before + '→' + after + ')');
+      // 重评一轮才能把「扫到的田」立即变成「派出去的队」；批内已经踢过的多跑一轮成本仅一次 856 + 判定。
+      // 扫图期间派兵侧暂停非 6 级派兵，这里收尾解除暂停后必须立即重评，否则会白等下一档 60s。
+      kick(cycle, 'relic scan batch done (pool ' + before + '→' + after + ')');
     }
     return ms;
   });
@@ -1474,10 +1740,24 @@ function earliestDwellReady(rows, allow, now) {
 async function cyclePass() {
   nextDwellReadyAt = 0; // 先清预告，下面的提前 return 分支不得留下上拍旧值
   reEvalPending = false; // 同上：抢田重评需求每拍重算，不拿上拍的旧候选结论驱动本轮排程
+  relicCheckActive = false;
+  passRelicPlans = {};
   var allow = globalAllowedKinds();
   outsideRemaining = 0;
+  var preAll = MCFG.rules || [];
+  for (var ri = 0; ri < preAll.length; ri++) {
+    var rk = allowedKinds(preAll[ri], allow);
+    if (
+      MCFG.relicSwapEnabled &&
+      rk.indexOf(KIND.RELIC) >= 0 &&
+      hasRelicFamily(preAll[ri].families)
+    ) {
+      relicCheckActive = true; // 有可按 6 级田的行：cycleRun 把 idle 长睡截到 60s 做每轮检查
+      break;
+    }
+  }
   if (windowActive() && !inFarmWindow()) {
-    // 时段外：只撤不被允许的种类（遗迹田永不撤，且缺位的遗迹行照常补下）；残留量并入末尾的 backlogActive 统一判定
+    // 时段外：只撤不被允许的种类（6 级遗迹田保留，且缺位的遗迹行照常补下）；残留量并入末尾 backlogActive 统一判定
     var cur = await fetchMyFarmMarches();
     if (!aliveFn()) return;
     outsideRemaining = await recallAllFarms(cur, allow);
@@ -1493,11 +1773,44 @@ async function cyclePass() {
   if (reconcileLedger(marches, all)) persistLedger();
 
   var taken = occupiedPointSet(marches);
+  // 清理已失效的空闲预排：行已重新被占用（账本有活跃条目）、或该行已不再允许遗迹时，作废旧目标
+  for (var pk0 in pendingPlans) {
+    if (!hasOwn(pendingPlans, pk0)) continue;
+    var pidx = +pk0;
+    var prow = all[pidx];
+    var pentry = ledger[pidx] && ledger[pidx][0];
+    var pok =
+      !!prow &&
+      allowedKinds(prow, allow).indexOf(KIND.RELIC) >= 0 &&
+      hasRelicFamily(prow.families) &&
+      !(pentry && !pentry.recalledAt);
+    if (!pok) delete pendingPlans[pk0];
+  }
+  // 撤田后待归队的预排目标先占位，保证空闲队伍/其它换田行不会排到同一块 6 级田
+  reservePlanTargets(taken);
+  var marchesById = {};
+  for (var mi = 0; mi < marches.length; mi++) {
+    var mm = marches[mi];
+    if (mm && mm.marchId) marchesById[String(mm.marchId)] = mm;
+  }
+
+  // 6 级遗迹田统一分配 + 换田（按预设号升序，共享 taken 预留）：
+  // 遗迹刷新邮件/扫图期间先暂停（等 5 窗结果），扫完由 relicScanRun 立即 kick 本 cycle 再来一轮。
+  if (relicHoldActive()) {
+    log.debug('relic refresh scan pending: pause relic swap/allocation and non-relic dispatch.');
+  } else {
+    await allocateRelicTargets(allow, taken, marchesById);
+    if (!aliveFn()) return;
+  }
+
+  // 缺位行按预设号升序排序：6 级田分配顺序与最终派兵顺序一致（用户：编队号小的先拿最近田）
+  var orderMissing = orderRowsByPreset(all);
   var missing = [];
-  for (var i = 0; i < all.length; i++) {
-    if (ledger[i] && ledger[i].length) continue;
-    if (!allowedKinds(all[i], allow).length) continue; // 该行本轮不下田（空种类/时段不允）
-    missing.push(i);
+  for (var oi = 0; oi < orderMissing.length; oi++) {
+    var idx = orderMissing[oi];
+    if (ledger[idx] && ledger[idx].length) continue;
+    if (!allowedKinds(all[idx], allow).length) continue; // 该行本轮不下田（空种类/时段不允）
+    missing.push(idx);
   }
   if (missing.length < all.length)
     log.debug('rows held by ledger (no dispatch): %s', describeLedgerHolds(marches, all));
@@ -1604,7 +1917,11 @@ function onAllianceRecordPush(ev) {
  */
 function onRelicMailPush(ev) {
   if (!aliveFn()) return;
-  if (relic.onMailPush(ev)) kick(relicCycle, '10264 relic refresh mail');
+  if (relic.onMailPush(ev)) {
+    // 从邮件到达这一刻起计时 60s 暂停窗口（扫图可能很快开始，hold 起点不能等下一拍 cycle）
+    if (!relicHoldSince) relicHoldSince = Date.now();
+    kick(relicCycle, '10264 relic refresh mail');
+  }
 }
 
 // ── 生命周期 ────────────────────────────────────────────────────────
@@ -1672,6 +1989,10 @@ function install(ctx) {
 function configure(partial) {
   if (!partial) return MCFG;
   if (partial.rules != null) MCFG.rules = normalizeRules(partial.rules);
+  MCFG.relicSwapEnabled = partial.relicSwapEnabled !== false;
+  var swapSec = Number(partial.relicSwapRemainSec);
+  MCFG.relicSwapRemainSec =
+    isFinite(swapSec) && swapSec > 0 ? Math.round(swapSec) : RELIC_SWAP_REMAIN_SEC;
   // timeRanges 已由 toModuleCfg 归一为 {s,e} 分钟数，这里整体接收、绝不二次归一（防静默失效）
   MCFG.timeWindowEnabled = !!partial.timeWindowEnabled;
   MCFG.timeRanges = Array.isArray(partial.timeRanges) ? partial.timeRanges : [];
@@ -1709,6 +2030,11 @@ function run(ctx) {
   passProbes = 0;
   nextDwellReadyAt = 0;
   reEvalPending = false;
+  relicCheckActive = false;
+  relicHoldSince = 0;
+  relicHoldExpiredLogged = false;
+  pendingPlans = {};
+  passRelicPlans = {};
   ledgerLoaded = false;
   ledgerLoading = false;
   ledger = {};
@@ -1840,6 +2166,8 @@ reactor.register({
   defaults: {
     enabled: false,
     rules: [],
+    relicSwapEnabled: true,
+    relicSwapRemainHours: 12,
     timeWindowEnabled: false,
     timeRanges: [],
     mechBuildEnabled: false,
@@ -1853,7 +2181,32 @@ reactor.register({
       type: 'farmrules',
       familyOptions: RULE_OPTS.familyOptions,
       presetOptions: RULE_OPTS.presetOptions,
-      hint: '一行=一支队伍匹配资源：优先级 种类（遗迹>机械>普通）>家族（雷神>石油=粮食>金矿）>等级；发现更优会撤田换田，遗迹田站上后永不撤回。',
+      hint: '一行=一支队伍匹配资源：6级遗迹田(仅油/粮，油>粮，同族取最近)永远优先于机械/普通；其余按 种类(机械>普通)>家族(雷神>油=粮>金)>等级。6级田换田受下方「自动换田」开关与阈值控制；刷新扫图期间暂缓非6级派兵，6级田按预设号升序就近分配、同田不排两队。',
+    },
+    {
+      key: 'relicSwapEnabled',
+      label: '自动换田',
+      type: 'checkbox',
+    },
+    {
+      key: 'relicSwapRemainHours',
+      label: '6级田换田阈值',
+      type: 'number',
+      showIf: function (c) {
+        return !!c.relicSwapEnabled;
+      },
+      min: 1,
+      max: 168,
+      step: 1,
+      suffix: '小时',
+    },
+    {
+      key: '_relicSwapNote',
+      type: 'note',
+      showIf: function (c) {
+        return !!c.relicSwapEnabled;
+      },
+      text: '勾选后才触发 6 级遗迹田换田：非6级田遇可用6级田立即撤换；6级田仅剩余采集时间低于设定阈值且出现新6级田时换田。',
     },
     {
       key: 'mechBuildEnabled',
@@ -1921,8 +2274,13 @@ reactor.register({
     },
   ],
   toModuleCfg: function (c) {
+    var swapHours = Number(c.relicSwapRemainHours);
+    if (!isFinite(swapHours)) swapHours = 12;
+    swapHours = Math.max(1, Math.min(168, Math.round(swapHours)));
     return {
       rules: normalizeRules(c.rules),
+      relicSwapEnabled: c.relicSwapEnabled !== false,
+      relicSwapRemainSec: swapHours * 3600,
       timeWindowEnabled: !!c.timeWindowEnabled,
       timeRanges: normalizeTimeRanges(c.timeRanges),
       mechBuildEnabled: !!c.mechBuildEnabled,

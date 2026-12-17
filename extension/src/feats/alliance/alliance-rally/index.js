@@ -57,7 +57,7 @@
  *   每目标可配每日参与上限（0=无限），跨日自动清零，持久化到 pocketcc.feat.allianceRally.daily。
  *   延迟期内 reactor pause → 托管定时器被清、池条目保留，resume 重排续跑；信号包络只存标量。
  */
-import { todayStr, rejectText } from '../../../core/util.js';
+import { todayStr, rejectText, parseData } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
 import { game } from '../../../core/game.js';
 import { gameConf, gameData, l10n } from '../../../core/game-api.js';
@@ -68,7 +68,12 @@ import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createSnapshotPool } from '../../../core/snapshot-pool.js';
 
-import { CMD_PUSH_ASSEMBLY_CREATED, CMD_ASSEMBLY_JOIN } from './constants.js';
+import {
+  CMD_PUSH_ASSEMBLY_CREATED,
+  CMD_ASSEMBLY_JOIN,
+  CMD_GET_JION_ALL_RCTIME,
+} from './constants.js';
+import { parseServerCounts, mergeServerCounts } from './counts.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=ALLIANCE_RALLY） */
 const log = createLog('ALLIANCE_RALLY');
@@ -122,6 +127,11 @@ const CFG_RALLY_MIN_LEVEL = 950008;
 /** @type {number} buff 941222：惧星参战必需的「雷神科学」buff（缺则游戏直接 tips） */
 const BUFF_THOR_ASSEMBLY = 941222;
 
+/** @type {number} MONSTER_GROUP 6：爱心砰砰（活动期集结目标；12003 pointType=14，荣誉助手 mapId 同口径） */
+const PENG_PENG_ITEM_ID = 6;
+/** @type {number} 爱心砰砰集结的 pointType（荣誉助手 mapId: pointType==14 → Rattat） */
+const PT_PENG_PENG = 14;
+
 /**
  * 集结目标·兜底种子（**只在游戏本地表不可读时顶上**，与历史手写注册表 RALLY_TARGETS 逐项等值；正常运行时的目录由 catalog() 反查 + 自学习得出）。
  * 存在的意义是「刷表当天/符号缺失时行为零变化」，不是清单真相源 —— 新增/下线集结目标请勿来这里改行。
@@ -134,6 +144,13 @@ const ROW_REFUGEE_CAMP = {
   label: '难民营',
   itemId: 12,
   pointType: PT_REFUGEE_CAMP,
+};
+/** 砰砰固定行：不常驻目录，仅活动开启时由 catalog() 动态追加（见 buildTableRows/catalog 与 FAMILY_GATES） */
+const ROW_PENG_PENG = {
+  key: 'pengPeng',
+  label: '砰砰',
+  itemId: PENG_PENG_ITEM_ID,
+  pointType: PT_PENG_PENG,
 };
 const ROW_SEEDS = [
   { key: 'warHammer', label: '战锤', itemId: 44, pointType: PT_RALLY_BOSS }, // 战锤-4000
@@ -170,13 +187,13 @@ const LEARN_STALE_MS = 1000 * 60 * 60 * 24 * 30;
  * @type {Object<number,string>} itemId → 语义 key（历史手写清单沿用的键）。命中者用旧键，使已存配置（xxxEnabled 等）与
  *   当日计数（allianceRally.daily.counts）无需迁移；表里新增的 itemId 用 'm<itemId>'。
  */
-const CATALOG_KEYS = { 44: 'warHammer', 9100: 'fearStar', 12: 'refugeeCamp' };
+const CATALOG_KEYS = { 44: 'warHammer', 9100: 'fearStar', 12: 'refugeeCamp', 6: 'pengPeng' };
 
 /**
  * @type {Object<number,string>} itemId → 面板标签覆盖。表里 name 列是 monster_name005 这类语言键，直译过来可能叫「野人BOSS」，
  *   与面板上的习惯叫法不一致，故已知目标固定用旧名；新 itemId 走表名译文。
  */
-const CATALOG_LABELS = { 44: '战锤', 9100: '惧星' };
+const CATALOG_LABELS = { 44: '战锤', 9100: '惧星', 6: '砰砰' };
 
 /**
  * @type {number[]} 表反查显式排除的 group：12 难民营（走 ROW_REFUGEE_CAMP 固定行，它在表里 search_show=0）、
@@ -187,7 +204,7 @@ const CATALOG_EXCLUDE = [12, 5001];
 /** @type {number} MONSTER_GROUP.search_show=22 → 游戏打野面板的「集结」页签（searchType 3），本 feat 的入选判据 */
 const SS_RALLY = 22;
 
-/** @type {{rows:object[],at:number,fellBack:boolean}|null} 目录缓存：rows=面板行集（唯一行源）、at=构建时刻、fellBack=本次是否为回落态 */
+/** @type {{rows:object[],at:number,fellBack:boolean,pengPengOpen:boolean}|null} 目录缓存：rows=面板行集（唯一行源）、at=构建时刻、fellBack=本次是否为回落态、pengPengOpen=构建时砰砰活动开关 */
 var catalogCache = null;
 
 /**
@@ -274,6 +291,7 @@ function buildTableRows() {
     var ah = ahRows[i];
     var itemId = Number(ah && ah.monster_group);
     if (!(itemId > 0)) continue;
+    if (itemId === PENG_PENG_ITEM_ID) continue; // 砰砰不随表常驻，由 catalog() 按活动开启状态动态追加
     if (CATALOG_EXCLUDE.indexOf(itemId) >= 0) {
       gated.add(itemId); // 12 难民营走专用固定行、5001 混合集结报文不同：都不许被推送复活成普通行
       continue;
@@ -329,6 +347,24 @@ function thorBuffReject() {
 }
 
 /**
+ * 砰砰活动是否开启（只读）：复刻荣誉助手/参考插件判定
+ *   `ActivityController.getLimitHammerBossExchangeActivityId(4, true) > 0`。
+ * 符号缺失（活动控制器未就绪/改版）返回 false —— 砰砰只在活动期存在，无法确认时宁可不自动加入。
+ * @returns {boolean}
+ */
+function pengPengActivityOpen() {
+  return gameData.pengPengActivityOpen() === true;
+}
+
+/**
+ * 砰砰活动闸：仅在活动开启时允许列出/加入；活动关闭或无法判定都拒绝（与荣誉助手仅活动期列出砰砰一致）。
+ * @returns {string} ''=放行；非空=拒因
+ */
+function pengPengActivityReject() {
+  return pengPengActivityOpen() ? '' : '砰砰活动未开启';
+}
+
+/**
  * 家族闸门表（pointType → 前置检查）：逐条对应游戏 AllianceAssemlbyController.joinAssemlby 的 if-else 链。
  * 新增一族「不该自动加入」的集结 = 这里加一行数据，不在 familyReject 里堆分支（表驱动的本意）。
  * 条目形状：`{ pt }` 或 `{ from, to }`（闭区间）定位该族；`always`=固定拒因（无前置读数可翻盘，游戏走了另一条链路），
@@ -351,6 +387,7 @@ const FAMILY_GATES = [
   { pt: PT_BOSS_V2, always: '世界 BOSS V2（战争之源）非集结目标' },
   { pt: PT_RALLY_BOSS, check: rallyMinLevelReject },
   { pt: PT_THOR, check: thorBuffReject },
+  { pt: PT_PENG_PENG, check: pengPengActivityReject },
 ];
 
 /**
@@ -396,12 +433,15 @@ function playerTargetReject(d) {
  * 拼装目录：表反查行（不可读则种子行）→ 末尾附难民营固定行 → 再附未陈旧的自学习行（排除已占用的 itemId）
  *   → 学习行按 pointType 归并成「一族一行」。返回恒非空；行携 key/label/itemId/itemIds/pointType/learned。
  *   回落态只缓 CATALOG_RETRY_MS，下一拍就重试回表反查。
- * @returns {{rows:object[],at:number,fellBack:boolean}}
+ * @returns {{rows:object[],at:number,fellBack:boolean,pengPengOpen:boolean}}
  */
 function catalog() {
   var now = Date.now();
+  // 砰砰行随活动开关增删：活动状态变化时立即失效缓存，不等 TTL（30s），避免活动刚开面板/push 认不到、刚关仍可加入。
+  var ppOpen = pengPengActivityOpen();
   var ttl = catalogCache && catalogCache.fellBack ? CATALOG_RETRY_MS : CATALOG_TTL_MS;
-  if (catalogCache && now - catalogCache.at < ttl) return catalogCache;
+  if (catalogCache && now - catalogCache.at < ttl && catalogCache.pengPengOpen === ppOpen)
+    return catalogCache;
   var rows = buildTableRows();
   var fellBack = !rows;
   if (fellBack) {
@@ -446,6 +486,22 @@ function catalog() {
         label: ROW_REFUGEE_CAMP.label,
         itemId: ROW_REFUGEE_CAMP.itemId,
         pointType: ROW_REFUGEE_CAMP.pointType,
+        searchOrder: 0,
+        learned: false,
+      });
+  }
+  // 活动砰砰：仅活动期追加为固定行（荣誉助手同样只在活动开启时把 MONSTER_GROUP 6 列进可选项）。
+  //   表行/种子行都不常驻它；关闭时行消失且 FAMILY_GATES 的 pt14 闸拒绝 push/学习。
+  if (ppOpen) {
+    var pengPengIn = rows.some(function (r) {
+      return r.itemId === PENG_PENG_ITEM_ID;
+    });
+    if (!pengPengIn)
+      rows.push({
+        key: ROW_PENG_PENG.key,
+        label: ROW_PENG_PENG.label,
+        itemId: ROW_PENG_PENG.itemId,
+        pointType: ROW_PENG_PENG.pointType,
         searchOrder: 0,
         learned: false,
       });
@@ -540,7 +596,7 @@ function catalog() {
     for (var i = 0; i < g.length; i++)
       g[i].label = usable ? lb + '·' + hs[i] + '小时' : lb + '#' + g[i].itemId;
   });
-  catalogCache = { rows: rows, at: now, fellBack: fellBack };
+  catalogCache = { rows: rows, at: now, fellBack: fellBack, pengPengOpen: ppOpen };
   return catalogCache;
 }
 
@@ -748,6 +804,12 @@ var dailyStateLoaded = false;
 var dailyStateSaving = false;
 /** @type {number} 落盘世代号：看门狗复位闸门后，迟到的旧回执不得再去动新一轮的闸门 */
 var saveSeq = 0;
+/** @type {number} 1026 服务器次数拉取最小间隔（毫秒）：节流背景刷新，避免与游戏页面/惧星功能叠发只读请求 */
+var COUNT_SYNC_MIN_GAP_MS = 5000;
+/** @type {number} 上次发起 1026 的时间戳（0=未拉过；失败也计时，避免失败时刷屏） */
+var countSyncAt = 0;
+/** @type {Promise<boolean>|null} 在飞 1026 单飞句柄：面板/推送/延迟入队并发时复用同一笔 */
+var countSyncInFlight = null;
 /**
  * 今日已播报过「达每日上限」的目标集（键 `date|key`）：每目标每天只 info 一次、之后静默，
  * 避免打满后每次集结 push 都刷一行。内存态，日期拼进键里故跨天自然失效。
@@ -853,6 +915,9 @@ function onAssemblyCreated(ev) {
 
   ensureTableConsulted(); // 学习闸门与目录行源必须基于同一次反查结论（否则会出现「播报学了但面板没行」）
   var target = rowOfItem(d.itemId);
+  // 砰砰以 pointType==14 为家族身份（荣誉助手 mapId 同口径）：即使 payload 的 itemId 不是表里的 6，
+  //   活动期也归到砰砰固定行，避免落入下面的自学习分支生成重复行。
+  if (!target && Number(d.pointType) === PT_PENG_PENG) target = rowOfItem(PENG_PENG_ITEM_ID);
   if (!target) {
     // 目录里没有这个 itemId：旧实现在这里静默 return（就是 94/95 雷达集结怪被天天丢弃的原因）；现在先自学习成「待勾选」候选
     var familyReason = familyReject(d.pointType);
@@ -1045,8 +1110,98 @@ function rollDateIfNeeded() {
   if (dailyState.date !== today) {
     dailyState.date = today;
     dailyState.counts = {};
+    countSyncAt = 0;
     persistDaily();
+    // 跳日后异步补拉服务器当日计数；推迟到微任务避免在 refreshServerCounts 自身调用 roll 时重入发两笔
+    if (!countSyncInFlight)
+      Promise.resolve().then(function () {
+        refreshServerCounts(true);
+      });
   }
+}
+
+/**
+ * 将解析后的服务器计数并入当日 counts（只升不降），有变化才落盘+刷面板。
+ * @param {Object<string,number>} server parseServerCounts 结果
+ * @param {string} [startDay] 请求发出时的日期；跨天迟到的应答直接丢弃
+ * @returns {boolean} 是否取到了有效字段
+ */
+function applyServerCounts(server, startDay) {
+  if (!server || !dailyStateLoaded) return false;
+  rollDateIfNeeded();
+  if (startDay && dailyState.date !== startDay) return false;
+  var changed = mergeServerCounts(dailyState.counts, server);
+  var fields = Object.keys(server).length;
+  if (fields)
+    log.debug(
+      'server counts synced. day=%s;counts=%s;changed=%s',
+      dailyState.date,
+      JSON.stringify(server),
+      changed,
+    );
+  if (changed) {
+    persistDaily();
+    bus.emit(EVT.UI_REFRESH);
+  }
+  return fields > 0;
+}
+
+/**
+ * 1026 应答旁听（ctx.on.resp）：游戏自动集结页、惧星功能或其他来源发出的 1026 同样带当日计数，
+ * 复用这笔应答立即校准面板并写入上限闸门，不必再重复发包；ev.data 已是解析后的业务体（Event.#dataOf）。
+ * @param {object} ev net 应答事件 {status,data,...}
+ */
+function onServerCountsResp(ev) {
+  if (!ev || ev.status !== 0) return;
+  var server = parseServerCounts(ev.data);
+  if (server) applyServerCounts(server);
+}
+
+/**
+ * 拉取服务器 1026 GET_JION_ALL_RCTIME 当日各类集结“今日总加入”并并入本地 counts。
+ *   - 只升不降：服务端响应可能滞后于刚成功的本地加入，取 Math.max 防止放宽上限；
+ *   - 未映射目标/缺字段/非法值/请求失败：不动现有计数，自动退回本地计数；
+ *   - 响应跨天（请求发出后本地跳日）：丢弃，避免把昨日次数记入新一天；
+ *   - 单飞 + 节流（默认 5s，joinFlow 判定前复用节流窗口内最新值）；若因 1026 在途被 checkRequestIdNoRes 挡下，
+ *     该在途请求的应答会经 onServerCountsResp 旁听合并。
+ * @param {boolean} [force] 忽略节流（跳日校准用；在飞仍复用）
+ * @returns {Promise<boolean>} 是否取得并合并到了至少一个有效字段
+ */
+function refreshServerCounts(force) {
+  if (!net) return Promise.resolve(false);
+  if (countSyncInFlight) return countSyncInFlight;
+  var now = Date.now();
+  if (!force && countSyncAt && now - countSyncAt < COUNT_SYNC_MIN_GAP_MS)
+    return Promise.resolve(false);
+  if (!dailyStateLoaded) return Promise.resolve(false); // run/推送/formatToday 已先触发读回，读回成功回调里会补拉
+  rollDateIfNeeded();
+  countSyncAt = now;
+  var startDay = dailyState.date;
+  var p = net
+    .sendGuarded(
+      CMD_GET_JION_ALL_RCTIME,
+      {},
+      {
+        onError: function (err) {
+          log.warn('daily counts fetch error. %s', err && err.message);
+        },
+      },
+    )
+    .then(function (ret) {
+      if (!ret || !ret.ok) return false;
+      var server = parseServerCounts(parseData(ret.data));
+      return applyServerCounts(server, startDay);
+    })
+    .catch(function (err) {
+      log.warn('daily counts sync failed. %s', err && err.message);
+      return false;
+    });
+  countSyncInFlight = p;
+  var clear = function () {
+    if (countSyncInFlight === p) countSyncInFlight = null;
+  };
+  p.then(clear, clear);
+  return p;
 }
 
 /**
@@ -1070,6 +1225,7 @@ function ensureDailyLoaded() {
       rollDateIfNeeded();
       // 读回完成把面板上的 '-' 占位刷成真实计数（ui.refresh 仅在面板打开时扫 DOM，开销可忽略）
       bus.emit(EVT.UI_REFRESH);
+      refreshServerCounts(); // 读回后补拉服务器当日计数，跨设备加入也能体现在「今日已打」与上限闸门
     })
     .catch(function (err) {
       log.warn('daily state load failed, will retry on next run/push. %s', err && err.message);
@@ -1103,6 +1259,7 @@ function formatToday(key) {
     ensureDailyLoaded();
     return '-';
   }
+  if (aliveFn()) refreshServerCounts(); // 打开/重刷面板时节流补拉一次（5s 单飞），跨设备加入不必等本地推送
   return String(dailyState.counts[key] | 0);
 }
 
@@ -1115,6 +1272,7 @@ function bumpDailyCount(key) {
   dailyState.counts[key] = (dailyState.counts[key] | 0) + 1;
   persistDaily();
   bus.emit(EVT.UI_REFRESH);
+  refreshServerCounts(); // 成功后节流复核服务器计数：补上其他设备/手动加入，并校准本地乐观计数
 }
 
 /**
@@ -1188,7 +1346,17 @@ async function joinFlow(key, teamId, expireTime) {
     return;
   }
 
-  // 发送前复查每日上限（延迟期间可能上一刚刚发成一条，同目标计数会变）
+  // 砰砰延迟期间活动可能已结束：发送前按荣誉助手同口径复查活动闸门（不满足/无法判定都放弃，避免误加非活动目标）
+  if (key === ROW_PENG_PENG.key && !pengPengActivityOpen()) {
+    log.info('pengpeng activity not open (recheck), abandon. target=%s;teamId=%s', key, teamId);
+    return;
+  }
+
+  // 发送前拉一次最新服务器 1026 计数（节流/单飞）：跨设备/手动加入也计入上限；失败时退回本地计数
+  await refreshServerCounts();
+  if (!aliveFn()) return;
+
+  // 发送前复查每日上限（延迟期间可能上一刚刚发成一条，同目标计数会变；服务器计数合并后也在此生效）
   if (isDailyLimitReached(key)) {
     log.info('daily limit reached (recheck), abandon. target=%s;teamId=%s', key, teamId);
     return;
@@ -1286,8 +1454,10 @@ function run(ctx) {
   noAllianceNoted = false; // 刷屏闸门每轮运行复位（退盟/入盟状态变化后需要重新能提一次）
   ensureTargetsLoaded(); // 读回后把盘上已学的目标（如 94/95）补进目录，面板当场多行
   ensureDailyLoaded();
+  refreshServerCounts(); // 启动即校准服务器当日集结计数（已读回时立即发；未读回由加载回调补发）
   syncTargets(); // cfg.targets 以当前目录为准补齐（新行默认未勾选）
   ctx.on.push(CMD_PUSH_ASSEMBLY_CREATED, onAssemblyCreated);
+  ctx.on.resp(CMD_GET_JION_ALL_RCTIME, onServerCountsResp); // 复用游戏/其他功能发出的 1026 应答，跨设备计数即时落入面板
   log.info('started, listening push=%d.', CMD_PUSH_ASSEMBLY_CREATED);
 }
 
