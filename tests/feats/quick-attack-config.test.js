@@ -113,7 +113,7 @@ test('手动跟踪：只响应匹配 PID 的坐标和战区变化，换号清空
   assert.equal(jumps.length, 2);
 });
 
-test('不满换兵：字段默认 80%，热更进入下一波 autoFill 且不绕过 PVP 雷神限制', () => {
+test('不满换兵：字段默认 80%，热更进入下一波 autoFill；雷神勾选=强制允许，未勾选=回落预设推导', () => {
   const fields = blockBetween('const REFILL_FIELDS = [', 'reactor.register({');
   assert.match(
     fields,
@@ -126,10 +126,12 @@ test('不满换兵：字段默认 80%，热更进入下一波 autoFill 且不绕
     source,
     /cfg.refillMinPercent = normalizeRefillMinPercent\(partial.refillMinPercent\)/,
   );
-  assert.match(
-    source,
-    /plan\.autoFill\(\{\s*allowThor: cfg.refillThor && !cfg.battleStrategy.skipLeiShen,\s*minPercent: cfg.refillMinPercent/,
-  );
+  // 雷神三态：skipLeiShen 强制排除；勾选 refillThor 强制允许；未勾选不传 allowThor（由 core/battle.js 按预设推导）
+  assert.match(source, /var fillOpts = \{ minPercent: cfg\.refillMinPercent \};/);
+  assert.match(source, /if \(cfg\.battleStrategy\.skipLeiShen\) fillOpts\.allowThor = false;/);
+  assert.match(source, /else if \(cfg\.refillThor\) fillOpts\.allowThor = true;/);
+  assert.match(source, /plan\.autoFill\(fillOpts\);/);
+  assert.doesNotMatch(source, /allowThor: cfg\.refillThor/);
 });
 
 test('城堡快攻三档：默认值、字段和十项方案完整且无重复', () => {

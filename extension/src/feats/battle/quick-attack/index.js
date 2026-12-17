@@ -96,9 +96,14 @@
  *
  * 缺格补兵与英雄闸：
  *   - 英雄闸：预设配了英雄但可派名单有缺（外出/死亡/治疗/驻防，任何原因）→ 该波不发并提示；
- *     首波预设在发包与切皮前同步预检，每个预设 build 后复检。攻击与增援统一拦；无英雄的预设不受影响。
- *   - 补兵：adjust 校准后因兵在外/机甲出征整格被剔的空缺格，用本队军种等级最高的闲置部队补满；
- *     本军种没兵退用其它军种最高级的；补不到保持空缺照常发。雷神默认不参与，单兵和原生一键上阵不补。
+ *     首波预设在发包与切皮前同步预检（零发包、不切皮），每个预设 build 后复检兜住竞态。
+ *     攻击与增援统一拦；预设本来就没配英雄（如采集预设）不受影响。
+ *   - 补兵（随功能常开，范围由预设推导）：adjust 校准后对因兵在外/机甲出征整格被剔的空缺格（及低于
+ *     「补兵最低比例」门槛的兵格）补预设普通兵：以预设中本队军种（出征英雄军种投票，平票看战力）最高等级
+ *     非机甲兵为上限，从该等级向下找闲置部队补满；该最高级是雷神才允许雷神参与；无英雄的预设按全部预设
+ *     兵种的最高级（全局）为上限。本军种没兵退用其它军种（同受上限约束）；补不到保持空缺照常发。
+ *     面板「补兵使用雷神兵」勾选=强制允许雷神（battleStrategy.skipLeiShen 时仍排除），未勾选=不传
+ *     allowThor，回落本段预设推导。三连波1 照常补，minimal 陪次波天然不补；单兵与原生一键上阵不补。
  */
 import { sleep, parseData } from '../../../core/util.js';
 import { setCityTrackingControls } from '../city-defense-intel/index.js';
@@ -2626,10 +2631,12 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
       var plan = new Battle().plan();
       if (step.kind === 'preset') {
         plan.preset(step.index, 0, cfg.battleStrategy).adjust();
-        plan.autoFill({
-          allowThor: cfg.refillThor && !cfg.battleStrategy.skipLeiShen,
-          minPercent: cfg.refillMinPercent,
-        });
+        // 雷神开关三态：skipLeiShen 策略强制排除；勾选「补兵使用雷神兵」= 强制允许；
+        // 未勾选不传 allowThor → core/battle.js 按预设推导（预设最高级是雷神才补雷神）
+        var fillOpts = { minPercent: cfg.refillMinPercent };
+        if (cfg.battleStrategy.skipLeiShen) fillOpts.allowThor = false;
+        else if (cfg.refillThor) fillOpts.allowThor = true;
+        plan.autoFill(fillOpts);
       } else {
         plan.minimal(cfg.battleStrategy);
       }
@@ -3242,7 +3249,7 @@ const SKIN_SWAP_FIELDS = [
 ];
 
 /**
- * 面板字段：「缺格补兵」区段（补兵随功能常开，只留雷神勾选 + 一行说明）。
+ * 面板字段：「缺格补兵」区段（补兵随功能常开；雷神勾选为强制覆盖，未勾选回落预设推导）+「不满换兵」阈值。
  * 说明文字用 type:'note'（renderCheckbox 不消费 hint，挂在开关上会静默不渲染）。
  * @type {Array<object>}
  */
@@ -3252,7 +3259,9 @@ const REFILL_FIELDS = [
     key: '_refillNote',
     type: 'note',
     section: '缺格补兵',
-    text: '队伍有空位时自动补兵：优先同军种最高级闲置部队，没兵再用其它军种；勾选后雷神兵优先参与。',
+    text:
+      '队伍有空位时自动补兵：以预设中本队军种最高等级非机甲兵为上限，从该等级向下找闲置部队；' +
+      '勾选「补兵使用雷神兵」强制允许雷神参与，未勾选按预设推导（预设最高级是雷神才会补雷神）。',
   },
   {
     key: 'refillMinPercent',
@@ -3317,7 +3326,7 @@ reactor.register({
     swapSkinMarch: SKIN_UNSET,
     swapSkinBattle: SKIN_UNSET,
     swapIdleMode: IDLE_MODE.BATTLE,
-    // 缺格补兵：补兵常开，雷神兵默认不参与（勾选后才按等级参与排序）
+    // 缺格补兵：补兵常开；refillThor 未勾选时不传 allowThor，回落 core/battle.js 按预设推导
     refillThor: false,
     refillMinPercent: DEFAULT_REFILL_MIN_PERCENT,
   },
