@@ -349,9 +349,10 @@ function isThorArmy(army) {
 }
 
 /**
- * 补位参考（预设推导）：预设里 num>0 的非机甲兵按 ARMY 规格表取等级，branch>0 时只认该军种；
- * 返回其中最高等级及「最高级是否雷神」（是雷神才允许雷神参与补位）。
- * 无可用条目/表读不到返回 null，调用方回落旧口径（不补雷神、不封顶）。
+ * 补位雷神参考（预设推导）：预设里 num>0 的非机甲兵按 ARMY 规格表取等级，branch>0 时只认该军种；
+ * 返回其中最高等级条目及「最高级是否雷神」（是雷神才默认允许雷神参与补位）。
+ * 只用于推导默认雷神开关，不再作为补位候选的等级上限：候选始终按同军种最高等级可派兵选取。
+ * 无可用条目/表读不到返回 null，调用方回落不补雷神。
  * @param {object} d raw 完备集
  * @param {number} branch 本队军种（0=无英雄，按全局参考）
  * @returns {{level:number, allowThor:boolean}|null}
@@ -371,11 +372,12 @@ function presetFillRef(d, branch) {
 
 /**
  * 补位候选（全序、含所有军种）：只收 Normal && CanBattle 且在营的三军种部队；未 allowThor 时排除雷神；
- * maxLevel>0 时只收等级不超过它的部队（预设推导的封顶）。排除在途口径下预筛「可派额度>0」
- * （仅初筛，最终由重算器逐格裁决）。排序：本队军种优先（0/1）→ 等级降序 → 战力降序 → ArmyId 降序
+ * 不按预设等级封顶，始终按「本队军种最高等级可派兵」排序（同等级比战力、再比 ArmyId）。
+ * 排除在途口径下预筛「可派额度>0」（仅初筛，最终由重算器逐格裁决）。
+ * 排序：本队军种优先（0/1）→ 等级降序 → 战力降序 → ArmyId 降序
  * （本军种由高到低，再接其它军种由高到低）。
  * @param {number} branch 本队军种（0=无英雄，不设军种优先）
- * @param {{allowThor:boolean, maxLevel?:number}} opts autoFill 意图
+ * @param {{allowThor:boolean}} opts autoFill 意图
  * @param {boolean} excludeMarched 与重算同口径（true 时预筛可派额度）
  * @returns {{armyId:number, type:number, level:number, power:number}[]}
  */
@@ -383,7 +385,6 @@ function collectFillCandidates(branch, opts, excludeMarched) {
   var u = userData();
   if (!u || typeof u.userArmyForEach !== 'function') return [];
   var allowThor = !!(opts && opts.allowThor);
-  var maxLevel = (opts && opts.maxLevel) | 0;
   var cands = [];
   u.userArmyForEach(function (army) {
     if (!army || !army.ArmyId) return;
@@ -393,13 +394,11 @@ function collectFillCandidates(branch, opts, excludeMarched) {
     if (army.isMecha || army.mechaId || (army.Data && (army.Data.isMecha || army.Data.mechaId)))
       return;
     if (!allowThor && (isThorArmy(army) || isLeiShenArmy(army.ArmyId))) return;
-    var level = (army.Data && army.Data.level) | 0;
-    if (maxLevel > 0 && level > maxLevel) return;
     if (excludeMarched && getAvailableArmyNum(army.ArmyId) <= 0) return;
     cands.push({
       armyId: army.ArmyId,
       type: type,
-      level: level,
+      level: (army.Data && army.Data.level) | 0,
       power: (army.Data && army.Data.power) | 0,
     });
   });
@@ -418,9 +417,10 @@ function collectFillCandidates(branch, opts, excludeMarched) {
  * 缺格补兵：对「预设 num>0 但首次重算后整格被剔（live<=0）」的空缺格逐格试配候选；传入 opts.minPercent 时，
  * 另对「普通兵格仍有兵但 live 低于格容量该百分比」的未达标格换兵（门槛只在容量可用且 >=live 时生效，
  * 容量缺失/矛盾时不换兵、空格仍照常补）。
- * 候选范围由预设推导（presetFillRef）：本队军种最高级非机甲兵为等级上限，且仅当该最高级是雷神时允许雷神；
- * 无英雄（军种判不出）按全部预设兵种的最高级为上限、不设军种优先。opts.allowThor 显式 true/false 可覆盖
- * 雷神开关（缺省按预设推导）。机甲格与越界格不参与（预设只是机甲占位，不换普通兵）。
+ * 候选范围：不按预设等级封顶，取可派的三军种非机甲部队，本队军种优先、同军种内等级降序（用户口径：
+ * 除雷神外最高等级的同军种兵）；无英雄（军种判不出）不设军种优先。雷神开关默认按预设推导
+ * （预设本队军种最高级条目是雷神才允许），opts.allowThor 显式 true/false 可覆盖。
+ * 机甲格与越界格不参与（预设只是机甲占位，不换普通兵）。
  * 约束（docs/core/battle.md §5/§6）：按 pos 升序定案（重算器按数组序扣池，后格只能吃剩余，
  * 已定案格份额不会被反噬）；每轮从 raw 重建 entry.armyInfo 并 sort(pos) 后喂重算器（重算会就地剔除
  * num<=0 条目，不能复用）；中途 recalc 失败 → 回滚到补位前快照（fail closed，不补位）。
@@ -439,12 +439,11 @@ function fillVacantCells(entry, d, opts, excludeMarched) {
   raw.sort(function (a, b) {
     return a.pos - b.pos;
   });
-  var branch = queueBranch(entry.heroIds); // 0 = 无英雄：不设军种优先，上限按全局参考
+  var branch = queueBranch(entry.heroIds); // 0 = 无英雄：不设军种优先
   var ref = presetFillRef(d, branch);
   var eff = {
     allowThor:
       opts && typeof opts.allowThor === 'boolean' ? opts.allowThor : !!(ref && ref.allowThor),
-    maxLevel: ref ? ref.level : 0,
   };
   var minPercent = opts && opts.minPercent != null ? opts.minPercent : null;
 
@@ -481,10 +480,9 @@ function fillVacantCells(entry, d, opts, excludeMarched) {
       cands = collectFillCandidates(branch, eff, excludeMarched);
       if (!cands.length) {
         log.debug(
-          'autoFill skip: no candidate army. branch=%d;thor=%s;cap=%d;pos=%d',
+          'autoFill skip: no candidate army. branch=%d;thor=%s;pos=%d',
           branch,
           eff.allowThor ? 'y' : 'n',
-          eff.maxLevel,
           pos,
         );
         return null;
@@ -577,10 +575,9 @@ function fillVacantCells(entry, d, opts, excludeMarched) {
   }
   if (!info.filled.length && !info.skipped.length) return null;
   log.info(
-    'autoFill. branch=%d;thor=%s;cap=%d;min=%s;filled=%s;skipped=%s',
+    'autoFill. branch=%d;thor=%s;min=%s;filled=%s;skipped=%s',
     info.branch,
     eff.allowThor ? 'y' : 'n',
-    eff.maxLevel,
     minPercent != null ? String(minPercent) : '-',
     info.filled.length
       ? info.filled
@@ -790,8 +787,20 @@ function availableNormalArmyPool(skipLeiShen) {
     if (!army || !army.ArmyId || !army.Normal || !army.CanBattle) return;
     if (army.isMecha || army.mechaId || (army.Data && (army.Data.isMecha || army.Data.mechaId)))
       return;
-    if (skipLeiShen && isLeiShenArmy(army.ArmyId)) return;
-    pool.push({ ArmyId: army.ArmyId, type: armyType(army.ArmyId) });
+    if (skipLeiShen && (isThorArmy(army) || isLeiShenArmy(army.ArmyId))) return;
+    pool.push({
+      ArmyId: army.ArmyId,
+      type: armyType(army.ArmyId),
+      level: (army.Data && army.Data.level) | 0,
+      power: (army.Data && army.Data.power) | 0,
+    });
+  });
+  // 与补兵候选同序：等级降序 → 战力降序 → ArmyId 降序。
+  // 雷神槽替换必须先拿最高等级普通兵，不能按 userArmyForEach 遍历顺序取首条（会把 100 级排在 101 级前）。
+  pool.sort(function (a, b) {
+    if (a.level !== b.level) return b.level - a.level;
+    if (a.power !== b.power) return b.power - a.power;
+    return b.ArmyId - a.ArmyId;
   });
   return pool;
 }

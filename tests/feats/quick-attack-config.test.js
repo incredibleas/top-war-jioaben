@@ -210,8 +210,8 @@ test('快攻自动补药默认关闭，并在首波前按整批总消耗逐枚�
   assert.match(refill, /if \(!ret \|\| !ret\.ok\)/);
   assert.match(refill, /var cost = perWave \* Math\.max\(1, Number\(waves\) \|\| 1\)/);
   assert.match(refill, /waitEnergyIncrease\(current, session\)/);
-  assert.match(flow, /energyWaveCount\+\+/);
-  assert.match(flow, /if \(planList\[p\]\.kind === 'auto'\) break/);
+  assert.match(flow, /var energyWaveCount = planList\.length/);
+  assert.doesNotMatch(flow, /if \(planList\[p\]\.kind === 'auto'\) break/);
   assert.match(flow, /ensureActionEnergy\(spec, key, session, energyWaveCount\)/);
   assert.equal(
     (flow.match(/ensureActionEnergy\(spec, key, session, energyWaveCount\)/g) || []).length,
@@ -329,18 +329,14 @@ test('auto 构造 PVP BattleData 并等待原生 BattleEmPanel，结构漂移 fa
   assert.doesNotMatch(nativeAuto, /march\.(attack|defend)|\.minimal\(/);
 });
 
-test('auto 无论成功失败均结束整串，首步绕过 PocketCC march 前置链', () => {
+test('auto 在任意槽位均可继续：成功后续跑下一槽、失败中止整串', () => {
   const attackFlow = blockBetween('async function attackFlow(', '/**\n * 同面板多实体分流');
+  assert.doesNotMatch(attackFlow, /planList\[0\]\.kind === 'auto'/);
   assert.match(
     attackFlow,
-    /if \(planList\.length && planList\[0\]\.kind === 'auto'\) \{[\s\S]*?await runNativeAutoStep\(spec, comp, session, 1\);[\s\S]*?return;/,
+    /if \(step\.kind === 'auto'\) \{[\s\S]*?var autoOk = await runNativeAutoStep\(spec, comp, session, i \+ 1\);[\s\S]*?if \(!autoOk\) \{[\s\S]*?return;[\s\S]*?continue;/
   );
-  assert.ok(attackFlow.indexOf("planList[0].kind === 'auto'") < attackFlow.indexOf('marchTypes'));
-  assert.match(
-    attackFlow,
-    /if \(step\.kind === 'auto'\) \{[\s\S]*?await runNativeAutoStep\(spec, comp, session, i \+ 1\);[\s\S]*?return;/,
-  );
-  assert.doesNotMatch(source, /一键上阵暂不可用|step\.kind === 'auto'[\s\S]{0,200}minimal/);
+  assert.match(attackFlow, /if \(i < planList\.length - 1\) \{\s*await sleep\(cfg\.tripleIntervalMs/);
 });
 
 test('方案归一只接受八个编队、单兵和 auto，非法值按槽位回默认', async () => {

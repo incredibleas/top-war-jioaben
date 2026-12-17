@@ -2475,14 +2475,8 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
     (!(await prepareCastleRelocation(target, comp, session)) || !flowAlive(session))
   )
     return;
-  // auto 不依赖 PocketCC 的 marchType、容量读取、编队构造或发包链；无论成败都在本步结束整串。
-  if (planList.length && planList[0].kind === 'auto') {
-    if (await ensureActionEnergy(spec, key, session)) {
-      await runNativeAutoStep(spec, comp, session, 1);
-    }
-    return;
-  }
-
+  // auto 步骤在主循环内处理：不走 PocketCC 的 marchType、容量、编队构造或发包链，
+  // 但不再提前结束整串——一键三连中 auto 位于任意槽位时，后续槽位仍继续执行。
   var t = (cfg.targets[spec.key] && cfg.targets[spec.key].marchTypes) || {};
   var base = t[key] | 0;
   if (!base) {
@@ -2546,13 +2540,11 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
   }
 
   // 首波前一次性预留整批体力，避免 815 后的本地快照只够下一波、第三波才被服务器拒绝。
-  // auto 会调用游戏原生出征并结束本串，但它本身同样消耗一波体力，故计入 energyWaveCount；
+  // auto 由游戏原生出征同样消耗一波体力；一键三连中 auto 之后的槽位也会继续执行，故全串逐波计入。
   // 原生 auto 不经本模块的 902 回包链，仍不进入切皮账本。
-  var energyWaveCount = 0;
+  var energyWaveCount = planList.length;
   var presetIndex = null;
   for (var p = 0; p < planList.length; p++) {
-    energyWaveCount++;
-    if (planList[p].kind === 'auto') break;
     if (presetIndex == null && planList[p].kind === 'preset') presetIndex = planList[p].index;
   }
   if (
@@ -2569,8 +2561,16 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
       if (!flowAlive(session)) return;
       var step = planList[i];
       if (step.kind === 'auto') {
-        await runNativeAutoStep(spec, comp, session, i + 1);
-        return;
+        var autoOk = await runNativeAutoStep(spec, comp, session, i + 1);
+        if (!flowAlive(session)) return;
+        if (!autoOk) {
+          log.info('native auto failed, abort combo. key=%s;step=%d', spec.key, i + 1);
+          return;
+        }
+        if (i < planList.length - 1) {
+          await sleep(cfg.tripleIntervalMs, ctxRef && ctxRef.signal);
+        }
+        continue;
       }
 
       if (!march.canMarch()) {

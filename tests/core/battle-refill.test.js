@@ -1,7 +1,7 @@
 // battle.js「缺格补兵 autoFill / 英雄闸 heroStatus」单测（docs/core/battle.md §3.1/§5/§6 的可执行契约）。
 // 覆盖：① 未调 autoFill 零回归；② 空缺格用本队军种最高级补满；③ 规格表缺失回落旧口径（默认排除雷神，
-// allowThor 显式覆盖时参与）；④ 无英雄不设军种优先、按全局参考照常补；④b 预设推导封顶（军种内最高级、
-// 顶部是雷神才补雷神、跨军种同受上限、无英雄用全局上限）；⑤ minimal 与满编快照不受影响；
+// allowThor 显式覆盖时参与）；④ 无英雄不设军种优先、按全局参考照常补；④b 雷神默认按预设顶部推导
+// （不设等级封顶：取同军种最高等级可派兵，顶部是雷神才默认允许雷神，跨军种/无英雄取各自最高级）；⑤ minimal 与满编快照不受影响；
 // ⑥ heroStatus 可派差集五形态；
 // ⑦ 军种投票（票数/平票比战力/再平按军种号）；⑧ 本队军种无兵跨军种兜底（cross=true）；
 // ⑨ 预设 num<=0 的格不补；⑩ 多格空缺按 pos 升序定案且重复 build 结果确定。
@@ -432,8 +432,8 @@ test('无英雄：军种判不出时仍按全局参考补位（不猜军种优�
   });
 });
 
-// ── ④b 预设推导补位范围：军种内最高级封顶 + 仅顶部是雷神才补雷神 ───────
-test('预设推导：本队军种最高级封顶，更高等级与雷神都不参与', () => {
+// ── ④b 雷神默认按预设顶部推导；补位候选不按预设等级封顶 ───────────────
+test('不上雷神且预设顶部为普通兵：雷神不参与，补本队军种最高等级普通兵（不按预设等级封顶）', () => {
   resetWorld();
   world.presets = [
     preset(
@@ -448,8 +448,8 @@ test('预设推导：本队军种最高级封顶，更高等级与雷神都不�
     army(21, { level: 20 }),
     army(22, { level: 18 }),
     army(23, { level: 19 }),
-    army(24, { level: 30 }), // 高于预设顶部 → 不得补入
-    army(25, { level: 19, thor: true }), // 顶部是普通兵 → 雷神不参与
+    army(24, { level: 30 }), // 本队军种最高等级普通兵 → 应补入
+    army(25, { level: 19, thor: true }), // 顶部是普通兵 → 雷神仍不参与
   ];
   world.pool = { 21: 100, 22: 0, 23: 100, 24: 100, 25: 100 };
   world.heroMarchable = [{ _id: 1 }];
@@ -457,14 +457,14 @@ test('预设推导：本队军种最高级封顶，更高等级与雷神都不�
   armyTable({ 21: specRow(101, 20), 22: specRow(101, 18) });
 
   const d = new Battle().plan().preset(1).adjust().autoFill().build();
-  assert.deepEqual(d.autoFillInfo.filled, [{ pos: 2, armyId: 23, cross: false }]);
+  assert.deepEqual(d.autoFillInfo.filled, [{ pos: 2, armyId: 24, cross: false }]);
   assert.deepEqual(d.armyListNew, [
     { pos: 1, armyId: 21, armyNum: 100 },
-    { pos: 2, armyId: 23, armyNum: 100 },
+    { pos: 2, armyId: 24, armyNum: 100 },
   ]);
 });
 
-test('预设推导：本队军种顶部是雷神 → 雷神参与且按该等级封顶', () => {
+test('预设推导：本队军种顶部是雷神 → 默认允许雷神参与，取本队军种最高等级可派兵', () => {
   resetWorld();
   world.presets = [
     preset(
@@ -490,7 +490,7 @@ test('预设推导：本队军种顶部是雷神 → 雷神参与且按该等级
   assert.deepEqual(d.autoFillInfo.filled, [{ pos: 2, armyId: 33, cross: false }]);
 });
 
-test('预设推导：跨军种兜底同受本队军种上限约束', () => {
+test('跨军种兜底：不设预设等级上限，取跨军种最高等级可派兵', () => {
   resetWorld();
   world.presets = [
     preset(
@@ -504,7 +504,7 @@ test('预设推导：跨军种兜底同受本队军种上限约束', () => {
   world.armies = [
     army(21, { level: 20 }),
     army(22, { level: 18 }),
-    army(41, { type: 201, level: 25 }), // 超上限的海军 → 不得跨军种补入
+    army(41, { type: 201, level: 25 }), // 海军最高等级 → 跨军种兜底优先选它
     army(42, { type: 201, level: 17 }),
   ];
   world.pool = { 21: 100, 22: 0, 41: 100, 42: 100 };
@@ -513,10 +513,10 @@ test('预设推导：跨军种兜底同受本队军种上限约束', () => {
   armyTable({ 21: specRow(101, 20), 22: specRow(101, 18) });
 
   const d = new Battle().plan().preset(1).adjust().autoFill().build();
-  assert.deepEqual(d.autoFillInfo.filled, [{ pos: 2, armyId: 42, cross: true }]);
+  assert.deepEqual(d.autoFillInfo.filled, [{ pos: 2, armyId: 41, cross: true }]);
 });
 
-test('预设推导：无英雄时按全部预设兵种最高级（全局）封顶', () => {
+test('无英雄：不设军种优先与等级上限，取全局最高等级可派兵', () => {
   resetWorld();
   world.presets = [
     preset(
@@ -529,7 +529,7 @@ test('预设推导：无英雄时按全部预设兵种最高级（全局）封�
   ];
   world.armies = [
     army(21, { level: 20 }),
-    army(51, { type: 301, level: 25 }), // 超全局上限 → 不得补入
+    army(51, { type: 301, level: 25 }), // 全局最高等级 → 应补入
     army(52, { type: 301, level: 18 }),
     army(53, { level: 15 }),
   ];
@@ -541,7 +541,7 @@ test('预设推导：无英雄时按全部预设兵种最高级（全局）封�
   const d = new Battle().plan().preset(1).adjust().autoFill().build();
   assert.deepEqual(d.autoFillInfo, {
     branch: 0,
-    filled: [{ pos: 2, armyId: 52, cross: true }],
+    filled: [{ pos: 2, armyId: 51, cross: true }],
     skipped: [],
   });
 });
