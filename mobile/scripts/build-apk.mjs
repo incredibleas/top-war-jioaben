@@ -2,8 +2,11 @@
 // APK 更新配置始终是 custom-main，与正文 dev/snapshot/release 配置相互独立。
 // dev/dev2 只归档本地 APK；仅 main 额外生成摘要 .apk.bin 与 apk.json 待手动上传。
 //
-// 用法：node scripts/build-apk.mjs [--channel=<dev|snapshot|release>] [--variant=release] [--gradle=<path>] [--notes=<更新说明>]
+// 用法：node scripts/build-apk.mjs [--channel=<dev|snapshot|release>] [--variant=release] [--gradle=<path>] [--notes=<更新说明>] [--offline]
 // 正文通道默认 release；禁止 debug 及签名缺失回退。
+// offline：gradle 加 --offline，纯用 GRADLE_USER_HOME 缓存解析依赖（断网出包；新机器首次构建不要用）。
+// 远程通道只靠内置的验签公钥（extension/src/core/update-keys.js）：APK 里不含任何签名密钥。
+// 通道只在这里和 build.mjs 解析一次，gradle 侧不关心通道——资产已写好，同一 applicationId 覆盖安装。
 
 import { spawnSync } from 'node:child_process';
 import {
@@ -339,7 +342,10 @@ console.log(
 );
 // 参数都是本文件内的字面量，拼成一条命令交给 shell（避免 spawnSync 的 shell+args 弃用告警）
 const gradleTask = variant === 'release' ? 'assembleRelease' : 'assembleDebug';
-const built = spawnSync(`${gradle.cmd} ${gradleTask} --console=plain`, {
+// --offline：跳过 google()/mavenCentral() 元数据刷新，纯用 GRADLE_USER_HOME 缓存解析依赖（断网出包用；
+// 依赖未缓存过的新机器上会构建失败，去掉该参数联网跑一次即可）。
+const gradleOffline = process.argv.includes('--offline') ? ' --offline' : '';
+const built = spawnSync(`${gradle.cmd} ${gradleTask} --console=plain${gradleOffline}`, {
   cwd: androidDir,
   stdio: 'inherit',
   env: env,

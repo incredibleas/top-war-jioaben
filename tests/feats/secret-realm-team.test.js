@@ -681,6 +681,47 @@ test('Battle preset 策略：预设仅雷神时从账号可用普通兵池按同
   assert.equal(built.armyListNew[0].armyId, 601);
 });
 
+test('Battle preset 策略：不上雷神替换槽位取最高等级普通兵（不按遍历顺序取首条）', (t) => {
+  const controller = {
+    getPreMarchByIndex: () => ({
+      Armys: [
+        { ArmyId: 501, Num: 10, Pos: 0 },
+        { ArmyId: 502, Num: 10, Pos: 1 },
+      ],
+      HeroIds: [],
+      extraArmy: [{ ArmyId: 501, Num: 2 }],
+    }),
+    getFormationByIndex: () => 0,
+    getFormationV2ByIndex: () => 0,
+  };
+  const armies = [
+    { ArmyId: 10100, Normal: true, CanBattle: true, Data: { level: 100, power: 999 } },
+    { ArmyId: 10102, Normal: true, CanBattle: true, Data: { level: 101, power: 50 } },
+    { ArmyId: 10101, Normal: true, CanBattle: true, Data: { level: 101, power: 80 } },
+  ];
+  const rows = {
+    501: { quality: 5, type: 2 },
+    502: { quality: 5, type: 2 },
+    10100: { quality: 1, type: 2 },
+    10101: { quality: 1, type: 2 },
+    10102: { quality: 1, type: 2 },
+  };
+  t.mock.method(l10n, 'tableRow', (_name, id) => rows[id] || null);
+  t.mock.method(game, 'get', (name) => {
+    if (name === 'PresetMarchController') return { default: { instance: controller } };
+    if (name === 'DataCenter') {
+      return { DATA: { UserData: { userArmyForEach: (fn) => armies.forEach(fn) } } };
+    }
+    return null;
+  });
+  const built = new Battle().plan().preset(1, 0, { skipLeiShen: true }).build();
+  assert.deepEqual(
+    built.armyListNew.map((item) => item.armyId),
+    [10101, 10101],
+  );
+  assert.equal(built.extraArmy.armyId, 10101);
+});
+
 test('Battle preset 策略：账号确无可用普通兵时 fail closed 为空阵', (t) => {
   const controller = {
     getPreMarchByIndex: () => ({ Armys: [{ ArmyId: 501, Num: 10, Pos: 0 }], HeroIds: [] }),
