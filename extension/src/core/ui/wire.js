@@ -187,6 +187,20 @@ export function wirePanel(panel) {
     }
   });
 
+  // 行内「重启游戏」按钮（系统设置 · 自动重连）：调游戏自身 ResetGame 模块页内重置并重新登录（不再整页刷新）；
+  // 同样走面板级委派，卡片重建不影响点击。
+  panel.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('.pc-sec-restart') : null;
+    if (!btn) return;
+    const f = findFeature(btn.dataset.fid);
+    if (!f || typeof f.panelRestart !== 'function') return;
+    try {
+      f.panelRestart();
+    } catch (err) {
+      logCore.warn('panelRestart failed: %s', err && err.message);
+    }
+  });
+
   // 卡内字段控件的逐元素绑定抽成 wireControls：卡片 body 会被 rerenderFeatureCard 整块换掉（联盟集结/自动打野的行集随目录浮动），
   //   换出来的新控件若不重走一遍绑定就一个监听都没有——表现是「照常可点、看着像勾上了，值却不落盘也不生效」（面板级委托只管容器型字段）。
   wireControls(panel);

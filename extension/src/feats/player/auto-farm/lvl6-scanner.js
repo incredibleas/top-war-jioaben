@@ -35,6 +35,7 @@ import { march } from '../../../core/march.js';
 import { getUid } from '../../../core/player.js';
 
 import { PUSH_SINGLE_MAIL } from './constants.js';
+import { isRelicFamily } from './relic-policy.js';
 
 /** @type {ReturnType<typeof createLog>} 模块日志器（tag=AUTO-FARM） */
 const log = createLog('AUTO-FARM');
@@ -123,11 +124,12 @@ const MAIL_TITLE = '遗迹区域刷新';
  */
 const RES_TYPE_TO_FAMILY = { 1: 7, 5: 1, 7: 5, 20: 16 };
 /**
- * 刷新邮件正文「资源类型为 X」的中文文案 → 面板资源家族编码（报文实证 农田=粮(5)/油田=油(1)；
- * 金矿=金(7) 按 RESOURCE 名称推断，雷神(16) 田上限 3 级、6 级刷新不出现故不收）。
+ * 刷新邮件正文「资源类型为 X」的中文文案 → 面板资源家族编码（报文实证 农田=粮(5)/油田=油(1)）。
+ * 金矿/雷神没有 6 级遗迹田（用户 2026-12-17 确认）：文案仍识别出家族但 parseRelicMail 直接丢弃，
+ * 不会为它们发 5 窗高危 901；面板上仍保留多选权利，只是永远搜不到金矿/雷神的 6 级田。
  * @type {Object<string,number>}
  */
-const MAIL_TYPE_TO_FAMILY = { 农田: 5, 油田: 1, 金矿: 7 };
+const MAIL_TYPE_TO_FAMILY = { 农田: 5, 油田: 1, 金矿: 7, 雷神: 16 };
 
 /** @type {object|null} 网络底座（promise 封装 pocketcc.net） */
 var net = null;
@@ -157,6 +159,10 @@ var scanned = {};
 var pending = new Map();
 /** @type {Object<string, number>} mailKey → 整轮失败重试次数 */
 var retry = {};
+/** @type {boolean} 正在扫图（从摘出待扫邮件到 5 窗/重试收尾）：index 用它暂停非 6 级新派兵 */
+var scanBusy = false;
+/** @type {number} 已消费/跳过邮件累计数：扫图 cycle 收尾据此唤醒派兵 cycle（即使池子大小未变） */
+var workSeq = 0;
 /** @type {boolean} 是否已从盘回填（读盘只做一次） */
 var loaded = false;
 /**
@@ -188,6 +194,8 @@ function pointEntry(p) {
   if (!row) return null;
   var fam = RES_TYPE_TO_FAMILY[Number(row.resource_type)] || 0;
   if (!fam) return null;
+  // 只有油/粮有 6 级遗迹田：金矿/雷神即使报文里出现 level=6 也拒收，避免面板多选金/雷时误入候选池
+  if (!isRelicFamily(fam)) return null;
   if ((Number(row.level) || 0) !== 6) return null;
   var myAid = gameData.myAid();
   if (myAid && Number(r.aid) !== myAid) return null; // 非本盟遗迹刷出的田（myAid 读不到时不拦，保守口径同机械田）
@@ -349,6 +357,8 @@ function parseRelicMail(m) {
   var y = Number(mt[2]) | 0;
   var tm = content.match(/资源类型为\s*([^\s。]+)。/);
   var fam = tm && MAIL_TYPE_TO_FAMILY[tm[1]] != null ? MAIL_TYPE_TO_FAMILY[tm[1]] : 0;
+  // 金矿/雷神没有 6 级田：明确文案的这类刷新直接忽略（不入待扫、不发 901）；未知文案 family=0 照旧 fail-open 扫
+  if (fam > 0 && !isRelicFamily(fam)) return null;
   for (var i = 0; i < RELIC_ANCHORS.length; i++) {
     var a = RELIC_ANCHORS[i];
     if (a.x === x && a.y === y) {
@@ -442,62 +452,67 @@ async function scanPass(wanted) {
   });
   var entry = pending.get(key);
   pending.delete(key);
+  workSeq++;
+  scanBusy = true;
+  try {
+    // 家族闸：邮件标了具体家族但未勾选 → 记已扫、整锚点不扫（省 5 窗高危 901）；family=0（未知文案）照扫
+    if (entry.family > 0 && !wanted.has(entry.family)) {
+      scanned[key] = { at: Date.now(), anchor: entry.anchor, family: entry.family, hits: 0 };
+      persist();
+      log.debug('relic scan skipped (family=%d not selected). mail=%s', entry.family, key);
+      return pending.size ? 0 : MAIL_POLL_MS;
+    }
 
-  // 家族闸：邮件标了具体家族但未勾选 → 记已扫、整锚点不扫（省 5 窗高危 901）；family=0（未知文案）照扫
-  if (entry.family > 0 && !wanted.has(entry.family)) {
-    scanned[key] = { at: Date.now(), anchor: entry.anchor, family: entry.family, hits: 0 };
+    var pos = entry.anchor.split(',');
+    var ax = Number(pos[0]) | 0;
+    var ay = Number(pos[1]) | 0;
+    var k = worldMap.serverId();
+    var hits = 0;
+    var failed = 0;
+    for (var wi = 0; wi < WINDOWS.length; wi++) {
+      if (!aliveFn()) break;
+      var w = WINDOWS[wi];
+      var r = await map.fetchWindow(net, ax + w.dx, ay + w.dy, {
+        k: k,
+        width: WIN.w,
+        height: WIN.h,
+        viewLevel: 1,
+        marchInfo: false, // 靠 856 taken + 派前复验 + 被拒解禁，不需要 marchList 这层
+      });
+      if (r.ok) hits += ingestPoints(r.points);
+      else failed++; // 单窗失败不致命：田低频，下次刷新邮件再扫自愈
+      if (wi < WINDOWS.length - 1) await sleep(SCAN_GAP_MS, signalFn()); // 窗间串行，免瞬时并发对服务器加压；pause 早醒由循环头 alive 闸兜住
+    }
+    prunePool();
+    scanned[key] = { at: Date.now(), anchor: entry.anchor, family: entry.family, hits: hits };
     persist();
-    log.debug('relic scan skipped (family=%d not selected). mail=%s', entry.family, key);
-    return pending.size ? 0 : MAIL_POLL_MS;
-  }
-
-  var pos = entry.anchor.split(',');
-  var ax = Number(pos[0]) | 0;
-  var ay = Number(pos[1]) | 0;
-  var k = worldMap.serverId();
-  var hits = 0;
-  var failed = 0;
-  for (var wi = 0; wi < WINDOWS.length; wi++) {
-    if (!aliveFn()) break;
-    var w = WINDOWS[wi];
-    var r = await map.fetchWindow(net, ax + w.dx, ay + w.dy, {
-      k: k,
-      width: WIN.w,
-      height: WIN.h,
-      viewLevel: 1,
-      marchInfo: false, // 靠 856 taken + 派前复验 + 被拒解禁，不需要 marchList 这层
-    });
-    if (r.ok) hits += ingestPoints(r.points);
-    else failed++; // 单窗失败不致命：田低频，下次刷新邮件再扫自愈
-    if (wi < WINDOWS.length - 1) await sleep(SCAN_GAP_MS, signalFn()); // 窗间串行，免瞬时并发对服务器加压；pause 早醒由循环头 alive 闸兜住
-  }
-  prunePool();
-  scanned[key] = { at: Date.now(), anchor: entry.anchor, family: entry.family, hits: hits };
-  persist();
-  log.info(
-    'relic scan mail=%s anchor=%s windows=%d failed=%d lvl6=%d pool=%d',
-    key,
-    entry.anchor,
-    WINDOWS.length,
-    failed,
-    hits,
-    pool.size,
-  );
-  // 整轮窗全失败（网络抖动/切场景）→ 回退去重、退回待扫集重试；任何一窗成功即清零
-  if (failed === WINDOWS.length) {
-    var tries = retry[key] || 0;
-    if (tries < SCAN_RETRY_MAX) {
-      retry[key] = tries + 1;
-      delete scanned[key];
-      pending.set(key, entry);
-      log.debug('relic scan all windows failed, re-queued. mail=%s tries=%d', key, tries + 1);
+    log.info(
+      'relic scan mail=%s anchor=%s windows=%d failed=%d lvl6=%d pool=%d',
+      key,
+      entry.anchor,
+      WINDOWS.length,
+      failed,
+      hits,
+      pool.size,
+    );
+    // 整轮窗全失败（网络抖动/切场景）→ 回退去重、退回待扫集重试；任何一窗成功即清零
+    if (failed === WINDOWS.length) {
+      var tries = retry[key] || 0;
+      if (tries < SCAN_RETRY_MAX) {
+        retry[key] = tries + 1;
+        delete scanned[key];
+        pending.set(key, entry);
+        log.debug('relic scan all windows failed, re-queued. mail=%s tries=%d', key, tries + 1);
+      } else {
+        delete retry[key];
+      }
     } else {
       delete retry[key];
     }
-  } else {
-    delete retry[key];
+    return pending.size ? 0 : MAIL_POLL_MS;
+  } finally {
+    scanBusy = false;
   }
-  return pending.size ? 0 : MAIL_POLL_MS;
 }
 
 /**
@@ -665,9 +680,10 @@ function peek(family, taken, isBlocked) {
  * @param {number} family 资源家族编码
  * @param {Set<string>} taken 本轮已占用/已派点键
  * @param {function(string):boolean} [isBlocked] 坐标黑名单判定
+ * @param {boolean} [forceProbe] true = 无视 REPROBE 免探窗强制复验（撤田前确认目标可下用）
  * @returns {Promise<{x:number,y:number,level:number,family:number}|null>}
  */
-async function pick(family, taken, isBlocked) {
+async function pick(family, taken, isBlocked, forceProbe) {
   var my = gameData.myWorldPos();
   var wall = Date.now();
   var srv = gameData.serverTime() || 0;
@@ -681,18 +697,22 @@ async function pick(family, taken, isBlocked) {
     var d = my ? Math.abs(e.x - my.x) + Math.abs(e.y - my.y) : 0;
     cands.push({ e: e, free: e.ownerId === '0', d: d });
   });
+  // 用户定稿：6 级田同族内按距本城最近优先（油>粮的族优先级由 priority 外层控制），
+  // 同距离再先到期早、再坐标稳定排序；无主排在被占前面仅为提前 break 的既有剪枝，不改变候选集合。
   cands.sort(function (a, b) {
     return (
       (a.free ? 0 : 1) - (b.free ? 0 : 1) ||
+      a.d - b.d ||
       (a.e.expireTime || 0) - (b.e.expireTime || 0) ||
-      a.d - b.d
+      a.e.x - b.e.x ||
+      a.e.y - b.e.y
     );
   });
   var probed = 0;
   for (var i = 0; i < cands.length; i++) {
     var e = cands[i].e;
     if (e.ownerId !== '0') break; // 有序：首个被占即其后全被占，到期时刻交精准唤醒，不再看下去
-    if (wall - (e.probedAt || 0) >= REPROBE_MS) {
+    if (forceProbe || wall - (e.probedAt || 0) >= REPROBE_MS) {
       if (probed >= PROBE_CAP) break; // 本轮探针额度用尽，缺位留 active 档下拍续
       probed++;
       if (probed > 1) await sleep(PROBE_GAP_MS, signalFn()); // 见 PROBE_GAP_MS：免把连发的 901 送进 cdTime 黑洞；pause 早醒由睡后 alive 闸兜住
@@ -718,6 +738,34 @@ async function pick(family, taken, isBlocked) {
     return { x: e.x, y: e.y, level: 6, family: e.family };
   }
   return null;
+}
+
+/**
+ * 复验一个预排/撤回后等待出征的 6 级田目标（无论 probedAt 是否在免探窗内都强发一发单点 901）：
+ * 用于「撤回时预扫预排 → 真正出征前再复验」，失效（gone/被占/抢不过/已过期/被占键）返回 null。
+ * @param {number} x 目标 x
+ * @param {number} y 目标 y
+ * @param {Set<string>} taken 本轮已占用/已预留点键（调用方已剔除本行自身预留键）
+ * @param {function(string):boolean} [isBlocked] 坐标黑名单判定
+ * @returns {Promise<{x:number,y:number,level:number,family:number}|null>}
+ */
+async function pickAt(x, y, taken, isBlocked) {
+  var key = (x | 0) + ',' + (y | 0);
+  var e = pool.get(key);
+  if (!e || !isRelicFamily(e.family)) return null;
+  var wall = Date.now();
+  if (e.blockedUntil > wall || (e.contendedUntil || 0) > wall) return null;
+  if (taken && taken.has(key)) return null;
+  if (isBlocked && isBlocked(key)) return null;
+  if (e.ownerId !== '0') return null;
+  var srv = gameData.serverTime() || 0;
+  if (e.expireTime && srv && srv >= e.expireTime) return null;
+  var pr = await probePoint(e);
+  if (!aliveFn()) return null;
+  if (pr.status !== 'ok') return null;
+  if (pr.ownerId !== '0') return null;
+  if (pr.contended) return null;
+  return { x: e.x, y: e.y, level: 6, family: e.family };
 }
 
 /**
@@ -781,6 +829,16 @@ function size() {
 /** @returns {number} 待扫邮件数（诊断用） */
 function pendingCount() {
   return pending.size;
+}
+
+/** @returns {boolean} 是否有待扫邮件或正在扫图（index 暂停非 6 级新派兵用） */
+function isBusy() {
+  return pending.size > 0 || scanBusy;
+}
+
+/** @returns {number} 已消费/跳过邮件累计数（index 判断扫图是否干过活） */
+function workCount() {
+  return workSeq;
 }
 
 /**
@@ -866,6 +924,7 @@ export const relic = {
   scanMails,
   onMailPush,
   pick,
+  pickAt,
   peek,
   block,
   staleCount,
@@ -874,5 +933,7 @@ export const relic = {
   entryAt,
   size,
   pendingCount,
+  isBusy,
+  workCount,
   describe,
 };

@@ -1,13 +1,13 @@
 /**
  * 取田优先级（priority）—— 四维 rank 的唯一真值、跨家族候选挑选与「升级换田」判定
  *
- * 排名口径（字典序，用户 2026-11-01 三刀定稿）：
+ * 排名口径（字典序，用户 2026-12-17 更新）：
  *   rank = 种类×10000 + 家族×1000 + 矿脉级×10 + 机械设施级
- *   优先级1 种类（遗迹3 > 机械2 > 普通1）> 优先级2 家族（雷神 > 石油 = 粮食 > 金矿）
- *   > 资源等级 > 机械设施级；**剩余存活时间不参与排序**（只留「快到期不下田」硬闸）。
- *   每位最大贡献（家族 3×1000 + 矿脉 6×10 + 设施 6 = 3066）小于上位 1 格，故字典序无进位串扰；
- *   层级天然成立：遗迹最低 31060 > 机械最高 23066 > 普通最高 13050（普通雷神只到 3 级，实最高 13030）。
- * 「换田」判据统一为 rank 严格大于。
+ *   6 级遗迹田（仅油/粮）恒大于任何非 6 级田；6 级内部固定 油(1) > 粮(5)，同族按距本城最近（lvl6-scanner.pick 排序）。
+ *   非 6 级田仍按：种类（机械2 > 普通1）> 家族（雷神 > 石油 = 粮食 > 金矿）> 资源等级 > 机械设施级；
+ *   **剩余存活时间不参与非 6 级排序**（只留「快到期不下田」硬闸）；6 级田换旧 6 级由 index 按剩余 <12h 判定。
+ *   每位最大贡献小于上位 1 格，故字典序无进位串扰；遗迹最低 31060 > 机械最高 23066 > 普通最高 13050。
+ * 「换田」判据：非 6 级→非 6 级为 rank 严格大于；涉及 6 级田时统一走 index.allocateRelicTargets 的 12h 规则。
  *
  * ❗家族进 rank 的代价（有意接受）：手里的石油 5 级田会被雷神 3 级田顶掉——雷神矿稀缺，稀缺性压过产量是用户的明确
  *   裁决。每次换田白扔一对 904+902 加一趟往返，靠 upgradeMaxPerPass=1 与同行 10min 冷却把成本限在可控范围。
@@ -21,8 +21,9 @@
  *   所以家族取塔族（采哪种资源）、等级取矿脉级（产量真相），两条轴各管各的。
  *
  * 跨族挑选按数据源能力分两条路：
- *   遗迹 / 机械 —— 有零发包本地窥视（relic.peek / tower.peek 按族查池/活表），故 kind 外层、
- *   内层跨族 peek 比 rank 选出最优族，再只对那一个族发真实校验（每 kind 仍最多 1 次探针，与单族时代持平）；
+ *   遗迹 / 机械 —— 有零发包本地窥视（relic.peek / tower.peek 按族查池/活表）：按家族优先级逐族 peek，
+ *   族内真实校验失败（被抢/探针失败/rank 不够）自动继续下一族，避免多族勾选时高优先族失败就直接掉到低级种类；
+ *   遗迹只尝试油/粮（油先于粮），金矿/雷神即使勾选也不会产生 6 级候选；
  *   普通 —— 906 没有零发包窥视，只能逐族真发、首个命中即返回，故必须受 familyBudget 闸约束。
  *
  * 同族内的排序键只需 矿脉级×10 + 设施级（种类与家族在同一 fam 参数下是常量），所以下游 scanner
@@ -38,6 +39,7 @@ import { relic } from './lvl6-scanner.js';
 import { tower } from './tower-scanner.js';
 import { normal, NORMAL_MAX_LEVEL } from './normal-scan.js';
 import { isRelicTarget } from '../../../core/resource.js';
+import { isRelicFamily, sortRelicFamilies } from './relic-policy.js';
 
 /** @type {{RELIC:string, TOWER:string, NORMAL:string}} 资源种类编码 */
 export const KIND = { RELIC: 'relic', TOWER: 'tower', NORMAL: 'normal' };
@@ -254,10 +256,10 @@ export function inferFacility(kind, x, y) {
  * @param {number} [aboveLow] 低位下限（严格大于）：机械/普通升级探测用，0=不限
  * @returns {Promise<object|null>} {kind,x,y,level,facility,family,itemId,marchType,rank}
  */
-async function pickKind(kind, family, taken, aboveLow) {
+async function pickKind(kind, family, taken, aboveLow, forceProbe) {
   var c;
   var above = aboveLow | 0;
-  if (kind === KIND.RELIC) c = await relic.pick(family, taken, blacklist.has);
+  if (kind === KIND.RELIC) c = await relic.pick(family, taken, blacklist.has, !!forceProbe);
   else if (kind === KIND.TOWER) c = await tower.pick(family, taken, blacklist.has, above);
   else {
     // 普通田没有设施级，低位 = 等级×10，故整除后就是 pickHigher 要的「等级严格大于」下限
@@ -267,6 +269,17 @@ async function pickKind(kind, family, taken, aboveLow) {
       : await normal.pick(family, taken, blacklist.has);
   }
   if (!c) return null;
+  return shapeCandidate(kind, c, family);
+}
+
+/**
+ * scanner 回包 → 统一候选对象（附加 kind/marchType/rank）。
+ * @param {string} kind 种类编码
+ * @param {object} c scanner 候选 {x,y,level,facility?,family?,itemId?}
+ * @param {number} family 请求时的家族编码
+ * @returns {object}
+ */
+function shapeCandidate(kind, c, family) {
   var out = {
     kind: kind,
     x: c.x | 0,
@@ -282,34 +295,38 @@ async function pickKind(kind, family, taken, aboveLow) {
 }
 
 /**
- * 跨族窥该种类内最优的家族（零发包，仅遗迹/机械）：逐族 peek 算 rank 取最大。
- * rank 已含家族权重，所以不需要额外的同分挑键（同 rank 必然同族，sortFamilies 的稳序已决定取谁）。
- * @param {string} kind 种类编码（relic | tower）
- * @param {number[]} fams 已归一排序的家族列表
- * @param {Set<string>} taken 本轮已占用/已派点键
- * @param {number} minRank 只要 rank 严格大于该值的族（抢田传当前田 rank，派新田传 -1）
- * @returns {number} 选中的家族编码；0 = 该种类一个族都窥不到
+ * 6 级遗迹田候选的家族尝试序：只保留油/粮，固定 油(1) > 粮(5)（用户 2026-12-17 定稿）；
+ * 金矿/雷神没有 6 级田，即使行里勾了也不参与 6 级候选。
+ * @param {number[]} fams 已按 FAMILY_RANK 排序的家族列表
+ * @returns {number[]}
  */
-function bestFamilyFor(kind, fams, taken, minRank) {
-  var bestFam = 0;
-  var bestRank = -1;
+function relicFamsOf(fams) {
+  return sortRelicFamilies(fams).filter(function (f) {
+    return isRelicFamily(f);
+  });
+}
+
+/**
+ * 机械田跨族候选的零发包预筛候选族（按 FAMILY_RANK 排好，逐族验证失败时可继续下一族）。
+ * @param {number[]} fams 已排序家族列表
+ * @param {Set<string>} taken 本轮已占用/已派点键
+ * @param {number} minRank 只要 rank 严格大于该值（仅用于日志口径；实际按 peek 结果筛）
+ * @returns {number[]}
+ */
+function towerFamsWithPeek(fams, taken, minRank) {
+  var out = [];
   for (var i = 0; i < fams.length; i++) {
     var fam = fams[i];
-    // 遗迹只有一维（田等级，无设施级）；机械给回 (矿脉级, 设施级) 两维，探不到族则回 null
-    var cand =
-      kind === KIND.RELIC
-        ? { level: relic.peek(fam, taken, blacklist.has) | 0, facility: 0 }
-        : tower.peek(fam, taken, blacklist.has);
+    var cand = tower.peek(fam, taken, blacklist.has);
     if (!cand) continue;
     if (!(cand.level | 0) && !(cand.facility | 0)) continue;
-    var r = rankOf({ kind: kind, family: fam, level: cand.level, facility: cand.facility });
-    if (minRank != null && r <= minRank) continue;
-    if (r > bestRank) {
-      bestRank = r;
-      bestFam = fam;
+    if (minRank != null) {
+      var r = rankOf({ kind: KIND.TOWER, family: fam, level: cand.level, facility: cand.facility });
+      if (r <= minRank) continue;
     }
+    out.push(fam);
   }
-  return bestFam;
+  return out;
 }
 
 /**
@@ -338,8 +355,10 @@ async function pickNormalAny(fams, taken, curRank, budget) {
 }
 
 /**
- * 按优先级取最优田（缺位派兵用）：遗迹 → 机械 → 普通。
- * 遗迹/机械先跨族零发包选出最优族、再只对那个族发派前校验；普通田受 opt.familyBudget 约束。
+ * 按优先级取最优田（缺位派兵用）：6 级遗迹田 → 机械 → 普通。
+ * 遗迹候选只取油/粮（油先于粮），同族内由 lvl6-scanner 按距离最近挑选；某族派前复验失败时继续下一族，
+ * 避免「选了油但油被抢/探针失败就直接掉到机械，而粮遗迹其实可下」的多族回退缺陷。
+ * 机械同样按家族优先级逐族 peek，失败再试下一族；普通田受 opt.familyBudget 约束。
  * @param {number|number[]} families 本行可选家族（归一化行里的 families）
  * @param {string[]} kinds 允许的种类（allowedKinds 产出，已有序）
  * @param {Set<string>} taken 本轮已占用/已派点键
@@ -356,12 +375,55 @@ export async function pickBest(families, kinds, taken, opt) {
       if (c) return c;
       continue;
     }
-    var fam = bestFamilyFor(kind, fams, taken, -1);
-    if (!fam) continue; // 池/活表里该种类这些族都没货，不必发派前探针
-    var v = await pickKind(kind, fam, taken, 0);
-    if (v) return v;
+    if (kind === KIND.RELIC) {
+      var rfams = relicFamsOf(fams);
+      for (var ri = 0; ri < rfams.length; ri++) {
+        if (!(relic.peek(rfams[ri], taken, blacklist.has) | 0)) continue;
+        var rv = await pickKind(KIND.RELIC, rfams[ri], taken, 0);
+        if (rv) return rv;
+      }
+      continue;
+    }
+    var tfams = towerFamsWithPeek(fams, taken, null);
+    for (var ti = 0; ti < tfams.length; ti++) {
+      var tv = await pickKind(KIND.TOWER, tfams[ti], taken, 0);
+      if (tv) return tv;
+    }
   }
   return null;
+}
+
+/**
+ * 只取一块可下的 6 级遗迹田（油 > 粮，同族由 scanner 按最近选）：6 级田分配 / 换田专用。
+ * 遗迹池 peek 为零发包预筛，逐族真实校验；油族失败（被抢/探测失败）自动回退粮族。
+ * @param {number|number[]} families 本行可选家族
+ * @param {Set<string>} taken 本轮已占用/已预留点键
+ * @param {boolean} [forceProbe] true = 无视免探窗强制 901 复验（撤田换田前「先复验目标可下」用）
+ * @returns {Promise<object|null>} 同 pickKind；无可用 6 级田回 null
+ */
+export async function pickRelicBest(families, taken, forceProbe) {
+  var fams = relicFamsOf(sortFamilies(families));
+  for (var i = 0; i < fams.length; i++) {
+    if (!(relic.peek(fams[i], taken, blacklist.has) | 0)) continue;
+    var c = await pickKind(KIND.RELIC, fams[i], taken, 0, !!forceProbe);
+    if (c) return c;
+  }
+  return null;
+}
+
+/**
+ * 复验一个预排/已撤回后等待出征的 6 级田目标：仍无主、未被占、未被抢并重新 901 探测成功。
+ * 供「撤回时预排 → 真正出征前复验」使用；失效回 null，由调用方改找其他 6 级田或回退。
+ * @param {number} x 目标 x
+ * @param {number} y 目标 y
+ * @param {Set<string>} taken 本轮已占用/已预留点键（调用方需先剔除本行自己的预留键）
+ * @returns {Promise<object|null>} 同 pickKind；失效回 null
+ */
+export async function pickRelicAt(x, y, taken) {
+  if (typeof relic.pickAt !== 'function') return null;
+  var c = await relic.pickAt(x | 0, y | 0, taken, blacklist.has);
+  if (!c || !isRelicFamily(c.family)) return null;
+  return shapeCandidate(KIND.RELIC, c, c.family | 0);
 }
 
 /**
@@ -398,19 +460,35 @@ export async function findUpgrade(cur, families, kinds, taken, opt) {
   var budget = (opt && opt.familyBudget) | 0;
   for (var i = 0; i < kinds.length; i++) {
     var kind = kinds[i];
-    // fams 已按 FAMILY_RANK 降序，fams[0] 是本行能碰到的最高家族：连它的天花板都压不过，零发包跳过整类
-    if (maxRankOf(kind, fams[0]) <= curRank) continue;
     if (kind === KIND.NORMAL) {
       if (cur.kind !== KIND.NORMAL || noProbe) continue; // 906 只用于同种类提级/换更高优先家族
+      if (maxRankOf(KIND.NORMAL, fams[0]) <= curRank) continue;
       var hi = await pickNormalAny(fams, taken, curRank, budget);
       if (hi && hi.rank > curRank) return hi;
       continue;
     }
-    var fam = bestFamilyFor(kind, fams, taken, curRank);
-    if (!fam) continue; // 本地打分都压不过，别发探针
-    // 机械田带同族低位下限（与 peek 的口径同源：矿脉级×10 + 设施级）：跨种类/跨到更高优先家族时下限自动归 0
-    var c = await pickKind(kind, fam, taken, lowFloorOf(kind, fam, curRank));
-    if (c && c.rank > curRank) return c;
+    if (kind === KIND.RELIC) {
+      // 6 级田内部油/粮同层，旧 6 级→新 6 级由 index 的 12h 换田逻辑处理；这里只做「非 6 级→6 级」升级。
+      if (cur.kind === KIND.RELIC) continue;
+      if (maxRankOf(KIND.RELIC, 1) <= curRank) continue;
+      var rfams = relicFamsOf(fams);
+      for (var ri = 0; ri < rfams.length; ri++) {
+        if (maxRankOf(KIND.RELIC, rfams[ri]) <= curRank) continue;
+        if (!(relic.peek(rfams[ri], taken, blacklist.has) | 0)) continue;
+        var rc = await pickKind(KIND.RELIC, rfams[ri], taken, 0);
+        if (rc && rc.rank > curRank) return rc;
+      }
+      continue;
+    }
+    // 机械：按家族优先级逐族尝试，前族 peek 压不过/探测失败时继续下一族（不再只看最高族一次）。
+    var tfams = towerFamsWithPeek(fams, taken, curRank);
+    for (var ti = 0; ti < tfams.length; ti++) {
+      var fam = tfams[ti];
+      if (maxRankOf(KIND.TOWER, fam) <= curRank) continue;
+      // 机械田带同族低位下限（与 peek 的口径同源：矿脉级×10 + 设施级）：跨种类/跨到更高优先家族时下限自动归 0
+      var c = await pickKind(KIND.TOWER, fam, taken, lowFloorOf(KIND.TOWER, fam, curRank));
+      if (c && c.rank > curRank) return c;
+    }
   }
   return null;
 }

@@ -181,15 +181,24 @@ function renderGroupCard(node) {
 }
 
 /**
- * 行内「唤出」按钮 HTML：feature 声明了 panelOpen 才出（聊天窗口/全局地图/镜头跳转）。
- * 手机无物理键盘，快捷键唤不出浮层——按钮给触屏一条路（点击调 panelOpen，由 feat 开浮层并收起面板）。
+ * 行内动作按钮 HTML：feature 声明了 panelOpen 才出「唤出」（聊天窗口/全局地图/镜头跳转），
+ *   声明了 panelRestart 才出「重启游戏」（系统设置 · 自动重连，对齐老插件 TopWarTool 的重启游戏入口）。
+ * 手机无物理键盘，快捷键唤不出浮层——按钮给触屏一条路（点击调 panelOpen，由 feat 开浮层并收起面板）；
+ *   「重启游戏」用同款小号描边按钮，点击调 panelRestart（游戏内 ResetGame 模块重置，60 秒冷却）。
  * @param {object|undefined} f feature descriptor
  * @param {string} fid 功能 id
  * @returns {string}
  */
-function panelOpenBtn(f, fid) {
-  if (!f || typeof f.panelOpen !== 'function') return '';
-  return `<button type="button" class="pc-sec-open" data-fid="${escAttr(fid)}" title="唤出浮层并收起面板（需先启用本功能）">唤出</button>`;
+function panelHeadBtns(f, fid) {
+  if (!f) return '';
+  let html = '';
+  if (typeof f.panelOpen === 'function') {
+    html += `<button type="button" class="pc-sec-open" data-fid="${escAttr(fid)}" title="唤出浮层并收起面板（需先启用本功能）">唤出</button>`;
+  }
+  if (typeof f.panelRestart === 'function') {
+    html += `<button type="button" class="pc-sec-restart" data-fid="${escAttr(fid)}" title="调用游戏内重启并重新进入游戏（60秒内仅一次）">重启游戏</button>`;
+  }
+  return html;
 }
 
 /**
@@ -208,7 +217,7 @@ function renderFeatureCard(node) {
   const statusHTML = status
     ? `<span class="pc-fval" data-fid="${fid}" data-fkey="${status.key}">${escAttr(status.get(c))}</span>`
     : '';
-  const head = cardHead(label, chk, expandable, statusHTML + panelOpenBtn(f, fid));
+  const head = cardHead(label, chk, expandable, statusHTML + panelHeadBtns(f, fid));
   if (!expandable) return `<div class="pc-sec" data-fid="${fid}">${head}</div>`;
   const fields = buildFieldsHTML(fid, f);
   return (
