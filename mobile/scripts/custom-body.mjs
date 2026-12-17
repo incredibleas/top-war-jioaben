@@ -11,7 +11,7 @@ import {
 } from '../../extension/src/core/update.js';
 
 export const CUSTOM_BODY = 'custom-main';
-export const CUSTOM_BODY_VERSION = '1.0.6';
+export const CUSTOM_BODY_VERSION = '1.0.8';
 export const CUSTOM_BODY_BASE =
   'https://czc-topwar-jiaoben-update.oss-cn-hangzhou.aliyuncs.com/mobile/body/custom/main/';
 const PUBLIC_FINGERPRINT = 'd56a16985b62e9cf';
