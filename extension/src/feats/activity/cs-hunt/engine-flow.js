@@ -15,9 +15,9 @@
  *
  * 横切自动项（默认开、无 UI）：
  * - 预警式防御（竞对 onAttacking 同义）：队长节流（WARN_POLL_MS）主动轮询 901 marchInfo 抓飞向本据点敌行军
- *     → 630 取敌战力、仅 `敌 power×WARN_POWER_RATIO > 队内最强 power` 才提前布防 → 按到达 ETA：`<WARN_ETA_MS` 隐形(10) 否则闪现(11)，皆不可用兜底毫发(26)/铜墙(2)；
- *     抢在 21383 结算前规避被掠。全程 fail-safe（数据缺失不动作），与下方「来袭保命」分占 marchId/回合幂等键不叠烧；
- *   - 来袭保命：21383 marchSize>0 即立即执行（不再等战力门控）→ 队长按 DEFENSE_PRIORITY（隐形10>闪现11>毫发盾26=回合盾2>其他战中增益族）用一；
+ *     → 630 取敌战力、仅 `敌 power×WARN_POWER_RATIO > 队内最强 power` 才提前布防，按隐形、次数盾、回合盾择一；
+ *   - 来袭保命：21383 marchSize>0 即立即执行，队长按同一顺序择一，无即时防御则以战斗增益兜底；
+ *     两条路径均独立追加闪现，同回合最多成功一次。
  *     盾分两类（用户口径 2026-10-25）：毫发无伤 26=次数盾，每道预警烧一张（只看持有，不受同回合去重/生效中拦截）；
  *     铜墙铁壁 2=回合盾，盾生效中或本回合已施即不再重复施；
  *   - 盾只在真被掠袭（21383 预警）时经「来袭保命」按需消耗、收到预警即烧（用户口径 2026-10-18 删「WAIT 期主动铺盾」；2026-10-24 删「敌强才防」战力门控，改为预警即保命）；
@@ -125,14 +125,9 @@ const REQ_MARCH_FIELD = 'crossTreasureGetMarchInfos';
 const REQ_REWARD_FIELD = 'crossTreasureRewardInfo';
 /** @type {number} 主动侦察（#reconMarches）结果缓存复用窗口（毫秒）：节流 7578 双查，防每拍刷屏 */
 const RECON_MIN_MS = 4000;
-/** @type {number[]} 来袭保命优先级（用户口径 2026-10-24）：动态隐身(10) > 自由闪现(11) > 毫发无伤盾(26) = 铜墙铁壁(2) > 其他战中增益族。
- *   前四皆 group=1 队伍技=队长专属；尾部拼 FIGHT_BUFF_SKILLS 作「无专属自保技可用时以增益兜底」。 */
-const DEFENSE_PRIORITY = [
-  SKILL_STEALTH,
-  SKILL_FLASH,
-  SKILL_SHIELD_BATTLE,
-  SKILL_SHIELD_ROUND,
-].concat(FIGHT_BUFF_SKILLS);
+/** 闪现下回合才生效，不占用即时防御名额。被动来袭额外保留战斗增益兜底。 */
+const IMMEDIATE_DEFENSE = [SKILL_STEALTH, SKILL_SHIELD_BATTLE, SKILL_SHIELD_ROUND];
+const DEFENSE_PRIORITY = IMMEDIATE_DEFENSE.concat(FIGHT_BUFF_SKILLS);
 /** @type {number[]} 末回合清空排除项（先知 9 有 DECIDE 事件门、全量刷新 23 仅 pickSkill 场景有意义）。
  *   铜墙铁壁(2) 不再排除（用户口径 2026-10-24）：第 10 回合后仍有「返程回合」可被攻击，回合盾抵御的正是返程，须用掉。 */
 const FLUSH_EXCLUDE = [SKILL_PROPHET, SKILL_REFRESH];
@@ -143,8 +138,6 @@ const WAKE_MIN_MS = 3000;
 /** @type {number} 预警式防御主动 901 侦察的最小间隔（毫秒）：队长态每此间隔拉一次敌行军窗（竞对靠 AttackingMarchUpdate 事件被动触发，
  *   我方无该内部事件钩子，只能 tick 内轮询；此节流控制 32×20 大窗 + 630 的额外发包成本，用户口径 2026-10-27 接受） */
 const WARN_POLL_MS = 7000;
-/** @type {number} 预警式防御「隐形 vs 闪现」分流的到达剩余阈（毫秒）：敌行军 ETA<此值用隐形（来不及挪兵），否则闪现（竞对 onAttacking 60s 同口径） */
-const WARN_ETA_MS = 60000;
 /** @type {number} 预警式防御敌强门控倍率：仅当 `敌 power×此值 > 队内最强 power` 才提前布防（竞对 1.4 同口径；避免对弱敌过烧隐形/闪现） */
 const WARN_POWER_RATIO = 1.4;
 /** @type {number} 战中「敌强碾压」重阈（竞对 roundFight 口径）：敌最弱在途军的满员战力×此值 > 我方最强在途军的现员战力 → 整队被碾压，先垫一张毫发无伤(26) */
@@ -402,7 +395,7 @@ export class FlowEngine {
         }
       }
     }
-    // 预警式防御（借鉴竞对 onAttacking）：队长节流主动轮询 901 抓飞向本据点的敌行军，按敌战力/ETA 提前隐形/闪现，抢在 21383 结算前规避被掠
+    // 预警式防御（借鉴竞对 onAttacking）：队长节流主动轮询 901 抓飞向本据点的敌行军，按敌战力提前防御并附加闪现，抢在 21383 结算前规避被掠
     var warnedOut = false;
     if (
       host.isLeader() &&
@@ -414,7 +407,7 @@ export class FlowEngine {
       this.#lastWarnAt = Date.now();
       warnedOut = await this.#warningDefense(treasureId, round);
     }
-    // 横切自动项：掠袭保命 / 末回合清空（串行例外）/ 族级溢出提前烧（各自门控）；本拍若预警式防御已占写额（#sendPB 同 cmd 在途去重，除末回合串行外每拍至多一个 7551 写），则跳过自动项，下拍再判
+    // 主动防御已尝试使用科技（含单独闪现）时，下一拍再处理被动预警与清包。
     if (!warnedOut) await this.#autoStrategies(treasureId, status, round);
     // 非事件阶段：按兜底节奏只读补拉 7531（刷 round / 来袭态）
     if (status !== HUNT_STATUS.EVENT) {
@@ -784,7 +777,8 @@ export class FlowEngine {
           spentDef = true;
           break;
         }
-        if (!spentDef)
+        var flashed = await this.#appendFlash(treasureId, round);
+        if (!spentDef && !flashed)
           log.debug(
             'raid-defense: no usable self-protection skill. round=%d raidSize=%d (all not-held / in effect / already spent this round)',
             round,
@@ -883,12 +877,26 @@ export class FlowEngine {
     }
   }
 
+  /** 即时防御应答后再附加闪现；没有即时技能时也可单独使用。返回是否尝试发送。 */
+  async #appendFlash(treasureId, round) {
+    if (
+      !this.#host.alive() ||
+      !this.#host.isLeader() ||
+      !round ||
+      hostTeamKey(this.#host) !== String(treasureId) ||
+      Number(this.#hunt?.round) !== round ||
+      Number(this.#hunt.status) === HUNT_STATUS.END ||
+      !this.#canSpend(SKILL_FLASH)
+    )
+      return false;
+    await this.#useSkill(treasureId, SKILL_FLASH, 'defense-flash');
+    return true;
+  }
+
   /**
    * 预警式防御（借鉴竞对 onAttacking）：队长节流主动轮询 901，
    *   抓飞向本据点（tInfo sid/x/y）的敌掠袭行军（marchType138/state1/目标=本据点坐标）→ 630 取敌战力
-   *   → 仅 `敌 power×1.4 > 队内最强 power`（竞对对弱敌不响应，省自保技）才布防 → 按到达 ETA 分流：
-   *   `marchArrive-服务器时刻 < 60s` 用隐形(10)、否则闪现(11)，皆不可用兜底毫发(26)/铜墙(2)。
-   *   marchId 去重（#warnAttacked，同 march 只提前布防一次）、每拍至多一个写。
+   *   → 仅 `敌 power×1.4 > 队内最强 power` 才布防。每个 marchId 最多提前布防一次，先即时防御再附加闪现。
    *   全程 fail-safe：无 tInfo/敌战力未知/我方战力未知/901 空应答 → 跳过不动作（不烧技），交真到达时 21383 被动保命。
    * @param {string|number} treasureId 本跑 id
    * @param {number} round 当前回合
@@ -925,12 +933,9 @@ export class FlowEngine {
       var arrStr = bits.int64Str(m.marchArrive);
       var arrMs = arrStr ? Number(arrStr) : 0;
       var eta = arrMs ? arrMs - nowMs : NaN;
-      var primary = isFinite(eta) && eta < WARN_ETA_MS ? SKILL_STEALTH : SKILL_FLASH;
-      var secondary = primary === SKILL_STEALTH ? SKILL_FLASH : SKILL_STEALTH;
-      var order = [primary, secondary, SKILL_SHIELD_BATTLE, SKILL_SHIELD_ROUND];
       await this.#ensureBackpack();
-      for (var j = 0; j < order.length; j++) {
-        var id = order[j];
+      for (var j = 0; j < IMMEDIATE_DEFENSE.length; j++) {
+        var id = IMMEDIATE_DEFENSE[j];
         var dk = round + ':warn:' + id;
         if (this.#done.has(dk)) continue;
         // 次数盾 26 只看持有>0（#canUse，同来袭保命口径）；其余走 #canSpend（持有+非生效中+族级限窗）
@@ -949,9 +954,10 @@ export class FlowEngine {
           isFinite(eta) ? Math.round(eta / 1000) + 's' : 'unknown',
         );
         if (!ok) this.#done.delete(dk); // 写被拒 → 回退幂等键（marchId 去重仍留，不重查该敌），下拍新威胁可重试
-        return true; // 无论成败本拍已占一个 7551 写额
+        await this.#appendFlash(treasureId, round);
+        return true;
       }
-      return false; // 敌强坐实但无可用自保技 → 不占写额，交自动项（被动保命兜底）
+      return this.#appendFlash(treasureId, round);
     }
     return false;
   }
@@ -1244,6 +1250,12 @@ export class FlowEngine {
    * @returns {boolean}
    */
   #usable(id) {
+    // 主动、被动防御与溢出、清包共用成功记录，即使应答未标记生效中也不重复闪现。
+    if (
+      id === SKILL_FLASH &&
+      this.#typeUseRound[SKILL_BY_ID[id].type] === Number(this.#hunt?.round)
+    )
+      return false;
     return this.#canUse(id) && !this.#pending.has(id);
   }
 
