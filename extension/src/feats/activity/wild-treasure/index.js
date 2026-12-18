@@ -45,12 +45,22 @@ function balance() {
   return gold == null || gold === '' ? NaN : Number(gold);
 }
 
+function activityOpen() {
+  return gameData.activityIsOpen('showUiType', 'FloorLottery');
+}
+
 async function tick(ctx) {
   const settings = config;
   const signal = ctx.signal;
   if (busy || signal.aborted || !ctx.alive()) return;
   if (!settings?.cost) {
     status = settings ? '未选择档位' : '设置异常，暂停购买';
+    return;
+  }
+  const open = activityOpen();
+  if (open !== true) {
+    status = open === false ? '等待活动开启' : '等待活动状态同步';
+    nextScan = 0;
     return;
   }
   const uid = gameData.myUidStr();
@@ -68,7 +78,8 @@ async function tick(ctx) {
     ctx.alive() &&
     settings === config &&
     uid === gameData.myUidStr() &&
-    day === gameData.serverDayStartMs();
+    day === gameData.serverDayStartMs() &&
+    activityOpen() === true;
   busy = true;
   try {
     const result = await locks.request(key, () =>
@@ -108,6 +119,9 @@ reactor.register({
   storageKey: 'pocketcc.feat.wildTreasure',
   symbols: ['dataCenter'],
   offInCombat: false,
+  available() {
+    return activityOpen() === false ? { ok: false, reason: '荒野寻宝活动未开启' } : true;
+  },
   defaults: {
     enabled: false,
     small: false,

@@ -624,7 +624,7 @@ export const PANEL_CSS = `
        列头与数据行共用同一 6 列 CSS Grid（行包 div 靠 display:contents 将子格直接挂到父栅格），窄面板下输入框弹性收缩、标签只占必要宽度；
        目标名列取 minmax(38px,1.6fr)：行集由运行时目录给出，学习行的标签（如「雷达集结怪#94」）比旧手写三行长，定宽会跨列溢出；
        320/360 必须整行单行不折行（实测 320 卡内容 250px：输入 ~36px、编队下拉 52px；360：输入 ~44px、下拉 57px） */
-    .pc-rg{display:grid;grid-template-columns:minmax(38px,1.6fr) clamp(52px,16vw,58px) minmax(0,1fr) minmax(0,1fr) clamp(22px,6.5vw,32px) 30px;
+    .pc-rg{display:grid;grid-template-columns:minmax(38px,1.6fr) clamp(52px,16vw,58px) minmax(0,1fr) minmax(0,1fr) clamp(44px,13vw,58px) 30px;
       gap:clamp(3px,1vw,6px);align-items:center;width:100%;margin:6px 0 10px;font-size:var(--pc-fs-s1);}
     .pc-rghead{display:contents;}
     .pc-rghead > .pc-rgcell{color:#9ecbff;font-size:var(--pc-fs-s2);opacity:.85;text-align:center;white-space:nowrap;
