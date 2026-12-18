@@ -69,14 +69,25 @@ function tileInfoAt(point) {
   return ctrl.getTileInfoByCoord(point.x, point.y, point.k, 0) || null;
 }
 
+/**
+ * 调用原生空投面板的出征回调；成功返回 null，失败返回可观测原因串。
+ * @param {object} tile 901/地图控制器得到的 tileInfo
+ * @returns {string|null}
+ */
 function fightClick(tile) {
   var Panel = panelClass();
-  if (!Panel || !tile) return false;
+  if (!Panel) return 'airdrop-panel-unavailable';
+  if (!tile) return 'tile-unavailable';
   var panel = new Panel();
   Object.assign(panel, { _tileInfo: tile });
-  if (typeof panel.onFightClick !== 'function') return false;
-  panel.onFightClick();
-  return true;
+  if (typeof panel.onFightClick !== 'function') return 'airdrop-panel-method-missing';
+  try {
+    panel.onFightClick();
+  } catch (err) {
+    log.warn('airdrop onFightClick threw', err);
+    return 'airdrop-panel-fight-threw';
+  }
+  return null;
 }
 
 function battlePanel() {
@@ -136,6 +147,26 @@ function formatTeam(model, data, preset, level) {
   return model.attackerArmyCount > 0;
 }
 
+/**
+ * 取原生 RealNBattleModel 单例：兼容模块导出 {NBattleModel:{instance}} / {default:{instance}} / {instance}。
+ * 游戏模块包装随版本可能变化，缺 instance 时尝试 getInstance()，仍缺由调用方软失败并留诊断。
+ * @returns {object|null}
+ */
+function battleModel() {
+  var mod = game.get('NBattleModel');
+  if (!mod) return null;
+  var holder = mod.NBattleModel || mod.default || mod;
+  var inst = holder?.instance || mod.instance || null;
+  if (!inst && typeof holder?.getInstance === 'function') {
+    try {
+      inst = holder.getInstance();
+    } catch (err) {
+      log.debug('airdrop battle model getInstance failed.', err);
+    }
+  }
+  return inst || null;
+}
+
 // 原生初始化会改写共享模型；只在本次同步调用栈中隔离，不能跨越等待 902 的时间。
 function dispatch(point, preset, valid) {
   if (battlePanel()) return 'battle-panel-busy';
@@ -145,9 +176,31 @@ function dispatch(point, preset, valid) {
   if (!ctrl?.connect) return 'march-controller-unavailable';
   ctrl.connect();
   var center = game.get('DataCenter')?.DATA;
-  var data = center?.CurBattleData;
-  var model = game.get('NBattleModel')?.NBattleModel?.instance;
-  if (!data || !model?.startFight) return 'battle-model-unavailable';
+  if (!center) return 'data-center-unavailable';
+  var model = battleModel();
+  if (!model?.startFight) {
+    log.debug(
+      'airdrop battle model unavailable. moduleKeys=%s',
+      (() => {
+        try {
+          var m = game.get('NBattleModel');
+          return m ? Object.keys(m).join(',') : 'null';
+        } catch (e) {
+          return 'err';
+        }
+      })(),
+    );
+    return 'battle-model-unavailable';
+  }
+  // CurBattleData 是战斗面板才写的残留态；首次进图尚未开过战斗面板时可能不存在。
+  // 这里临时建空白对象走同一套原生初始化；原生 onFightClick 也可能整体替换 CurBattleData，
+  // 因此初始化后以 center.CurBattleData 当前对象为准，finally 必须按原属性描述恢复，避免污染游戏数据。
+  var originDesc = Object.getOwnPropertyDescriptor(center, 'CurBattleData');
+  var data = center.CurBattleData;
+  if (!data || typeof data !== 'object') {
+    data = {};
+    center.CurBattleData = data;
+  }
   var restore = [];
   function isolate(obj, values, whole = false) {
     if (!obj) return;
@@ -188,25 +241,38 @@ function dispatch(point, preset, valid) {
     isolate(ui, { OpenUI: silent, CloseUI: silent });
     isolate(game.get('NBattleMsgs'), { send: silent });
     isolate(game.get('MvcMsgs'), { send: silent });
-    if (
-      !fightClick(tile) ||
-      center.CurBattleData !== data ||
-      data.Type == null ||
-      !(data.Type >= 0)
-    )
+    var clickErr = fightClick(tile);
+    if (clickErr) return clickErr;
+    var active = center.CurBattleData;
+    if (!active || typeof active !== 'object') return 'battle-init-failed';
+    if (active.Type == null || !(active.Type >= 0)) {
+      log.debug('airdrop battle init invalid. type=%s;same=%s', active.Type, active === data);
       return 'battle-init-failed';
-    var other = data.otherData;
+    }
+    var other = active.otherData;
     var target = other?.targetPos;
     if (
       (other?.marchType != null && +other.marchType !== 20) ||
       (target && (+target.x !== +point.x || +target.y !== +point.y))
     )
       return 'battle-target-mismatch';
-    if (!formatTeam(model, data, preset, center.UserData.Level)) return 'no-available-army';
+    if (!formatTeam(model, active, preset, center.UserData.Level)) return 'no-available-army';
     if (!valid()) return 'dispatch-cancelled';
     return model.startFight({}) === false ? 'battle-start-failed' : null;
   } finally {
-    for (var undo of restore.reverse()) undo();
+    for (var undo of restore.reverse()) {
+      try {
+        undo();
+      } catch (err) {
+        log.debug('airdrop battle restore failed.', err);
+      }
+    }
+    try {
+      if (originDesc) Object.defineProperty(center, 'CurBattleData', originDesc);
+      else delete center.CurBattleData;
+    } catch (err) {
+      log.debug('airdrop CurBattleData restore failed.', err);
+    }
   }
 }
 

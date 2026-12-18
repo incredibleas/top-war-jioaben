@@ -1,4 +1,4 @@
-// 快捷攻击「出征自动切城皮」（feats/battle/quick-attack/skin-swap.js）单测。
+// 快捷攻击「出征自动切城皮」（core/city-skin.js）单测。
 // 覆盖三层：① planSwaps 纯函数决策矩阵（待机档 × 当前皮 × 相位 × 满编/陪跑）；
 // ② ensureSkin 的零发包 skip / 节流 / 在途 / 被拒 / 落地轮询分支（注入假 net + 假 gameData）；
 // ③ 未启用（零回归）路径：整条链不碰 castleFaces()、不探兵数、不发包、不入在途账本。
@@ -33,7 +33,7 @@ globalThis.setInterval = (fn, ms, ...rest) => {
   return h;
 };
 
-const m = await import('../../extension/src/feats/battle/quick-attack/skin-swap.js');
+const m = await import('../../extension/src/core/city-skin.js');
 const {
   CMD_USE_CASTLE_FACE,
   PHASE,

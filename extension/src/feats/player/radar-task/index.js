@@ -75,7 +75,7 @@
  *     镜像读不到则本轮不动（active 档重判）；阻塞时下拍精准睡到 nextRecoverSec 回点（自然回体不一定推 10021，不能只靠推送）；
  *     配 0 也强制至少 1 点，保证「体力耗尽必停」这一用户口径不被面板误关。
  *   派兵 —— 战斗预设单选 1~8（0=不派兵）；Battle().plan().preset().adjust().build() 出兵，无兵或 freeSlots≤0 本轮不派、等唤醒。
- *   领奖 —— 与执行解耦：任何 state=4 任务（含未知/即时型）直接 3508，不需要 type。
+ *   领奖 —— 与执行解耦：插件已认领或派遣的任务完成后照常领，其余 state=4 按当前包含奖励筛选，不依赖 type。
  *   防御 —— 恒定开启（面板不再提供开关）：`deBeginTime>0` 且 `sign<5` 且战力达 PLAYER_LEVEL 门槛时发一笔 3515，打完功率直接
  *     满格 → 下一次截取必为 5 星（字典 radar_help_4017/4022），干扰攻击每日至多 1 次。幂等键 = **触发时刻 deBeginTime
  *     本身**（落 storage.data，扩展重载不重发；deBeginTime 被推回 0 即服务器已清理该次攻击，自然停手，故不本地估窗——
@@ -332,6 +332,23 @@ var MCFG = normalize({});
  * @type {Map<string,object>}
  */
 var tasks = new Map();
+// 只记录成功认领或派遣的实例，保留到领奖或服务器移除，避免改筛选后漏领奖。
+var accepted = new Map();
+
+function markAccepted(t) {
+  if (tasks.get(t.id) !== t || accepted.get(t.id) === t.taskId) return;
+  accepted.set(t.id, t.taskId);
+  persistStats();
+}
+
+function pruneAccepted() {
+  const size = accepted.size;
+  for (const [id, taskId] of accepted) {
+    const task = tasks.get(id);
+    if (task?.taskId !== taskId || task.state === 0) accepted.delete(id);
+  }
+  if (accepted.size !== size) persistStats();
+}
 /**
  * @type {{taskPoolSurplusNum:number,scaned:number,nexRefreshtTime:number,sign:number,deBeginTime:number}} 标量缓存
  *   （deBeginTime=本次干扰攻击的起始秒时刻，0=无攻击；3504/20016/20021 三源都会刷它）
@@ -435,7 +452,12 @@ function ensureDay() {
 /** 异步落盘当日记账（不阻塞决策；失败 warn 容错，循环不停摆）。defendKey 一并落盘，跨扩展重载不重发同一笔击退。 */
 function persistStats() {
   storage.data
-    .set('radarTask.stats', { day: day.day, claimed: day.claimed, defendKey: defendHandledKey })
+    .set('radarTask.stats', {
+      day: day.day,
+      claimed: day.claimed,
+      defendKey: defendHandledKey,
+      accepted: [...accepted],
+    })
     .catch(function (e) {
       log.warn('persist stats failed. %s', e && e.message);
     });
@@ -448,6 +470,8 @@ function persistStats() {
 async function loadStats() {
   try {
     var saved = await storage.data.get('radarTask.stats');
+    // 行军可能跨日，资格由首拍全量账本核对，不随今日计数清零。
+    accepted = new Map(saved?.accepted);
     if (saved && saved.day === todayStr()) {
       day.day = saved.day;
       day.claimed = Number(saved.claimed) | 0;
@@ -506,7 +530,7 @@ function applyEventTo(map, e) {
   if (!e || e.id == null || e.taskId == null) return;
   var key = String(e.id);
   var cur = map.get(key);
-  if (!cur) {
+  if (!cur || cur.taskId !== (Number(e.taskId) | 0)) {
     cur = {
       id: key,
       taskId: Number(e.taskId) | 0,
@@ -666,6 +690,7 @@ async function fetchInfo() {
     return false;
   }
   applyPayload(parseData(ret.data));
+  pruneAccepted();
   synced = true;
   return true;
 }
@@ -898,6 +923,7 @@ async function startTask(t) {
   );
   if (ret.ok) {
     applyPayload(parseData(ret.data));
+    markAccepted(t);
     log.info('task started. taskId=%d id=%s x=%d y=%d', t.taskId, t.id, t.x, t.y);
     return SEND_OK;
   }
@@ -1033,6 +1059,7 @@ async function sendRally(t, plan) {
  */
 function afterMarchRet(ret, t, what) {
   if (ret && ret.ok) {
+    markAccepted(t);
     log.info('radar %s ok. taskId=%d id=%s x=%d y=%d', what, t.taskId, t.id, t.x, t.y);
     return SEND_OK;
   }
@@ -1056,21 +1083,24 @@ function afterMarchRet(ret, t, what) {
 // ── 领奖 ────────────────────────────────────────────────────────────
 /** 3508 拒绝文案：radar_key_106=雷达数据错误（服务器否认该事件存在，本地条目已陈旧） */
 const REASON_RADAR_DATA_ERROR = 'radar_key_106';
-/**
- * 领一串 state=4 任务（3508 串行 + 1.2s 间隔）。单飞锁持有的任务不领（其终态由推送认领）。
- * @returns {Promise<{claimed:number,left:number}>} claimed=本拍领取成功数；left=账本剩余待领数
- */
+function canClaim(t, mcfg, started, lockedId, opts) {
+  if (t.state !== ST_FINISH || t.id === lockedId) return false;
+  if (started.get(t.id) === t.taskId) return true;
+  const selected = rewardOptions.filter(({ key }) => mcfg[key] === true);
+  return !selected.length || matchesReward(t.id, selected, opts?.tableRow, opts?.getTools);
+}
+
+/** 过滤掉的任务不占领取配额，也不能触发短间隔续领而阻塞出兵。 */
 async function claimFinished() {
-  var list = [];
-  tasks.forEach(function (t) {
-    if (t.state === ST_FINISH && !(exec && exec.key === t.id)) list.push(t);
-  });
+  const eligible = (t) => canClaim(t, MCFG, accepted, exec?.key);
+  var list = [...tasks.values()].filter(eligible);
   list.sort(candCmp);
   var claimed = 0;
   var n = Math.min(list.length, cfg.claimMaxPerPass);
   for (var i = 0; i < n; i++) {
     if (!aliveFn()) break;
     var t = list[i];
+    if (tasks.get(t.id) !== t || !eligible(t)) continue;
     var ret = await net.sendGuarded(
       CMD_GET_REWARD,
       { id: Number(t.id) },
@@ -1082,7 +1112,10 @@ async function claimFinished() {
       },
     );
     if (ret.ok) {
-      tasks.delete(t.id);
+      if (tasks.get(t.id) === t) {
+        tasks.delete(t.id);
+        accepted.delete(t.id);
+      }
       claimed++;
       day.claimed++;
       persistStats();
@@ -1096,9 +1129,10 @@ async function claimFinished() {
         ret.code,
         ret.reason || '-',
       );
-      if (ret.reason === REASON_RADAR_DATA_ERROR) {
+      if (ret.reason === REASON_RADAR_DATA_ERROR && tasks.get(t.id) === t) {
         // 服务器否认该事件存在（雷达数据错误）：清掉本地陈旧条目，别每拍重领弹错刷屏
         tasks.delete(t.id);
+        if (accepted.delete(t.id)) persistStats();
         log.info('3508 dropped stale entry. taskId=%d id=%s', t.taskId, t.id);
       }
     } else {
@@ -1108,7 +1142,7 @@ async function claimFinished() {
   }
   var left = 0;
   tasks.forEach(function (t) {
-    if (t.state === ST_FINISH) left++;
+    if (eligible(t)) left++;
   });
   return { claimed: claimed, left: left };
 }
@@ -1658,6 +1692,7 @@ function onRadarPush(ev) {
   var d = parseData(ev && ev.data);
   if (!d) return;
   applyPushTo(tasks, ev && ev.cmd, d);
+  if (synced) pruneAccepted();
   pushWake();
 }
 
@@ -1715,6 +1750,7 @@ function configure(partial) {
 function run(ctx) {
   ctxRef = ctx;
   tasks = new Map();
+  accepted = new Map();
   scalars = { taskPoolSurplusNum: 0, scaned: 0, nexRefreshtTime: 0, sign: 0, deBeginTime: 0 };
   synced = false;
   exec = null;
@@ -1853,6 +1889,7 @@ export {
   actionFor,
   candCmp,
   pickCandidate,
+  canClaim,
   stallStep,
   staminaGate,
   energyWakeMs,

@@ -56,6 +56,7 @@ import { reactor } from '../../../core/reactor.js';
 import { l10n } from '../../../core/game-api.js';
 import { payloadOf } from '../../../core/net-payload.js';
 import { march } from '../../../core/march.js';
+import { accelOptions, nextAccelItem, normalizeAccelMode } from '../../../core/march-accel.js';
 import { item } from '../../../core/item.js';
 import { createDailyLedger } from '../../../core/daily-stats.js';
 
@@ -241,16 +242,16 @@ var actMarchs = null;
 /**
  * 行军加速目标（秒）：面板可让用户指定「把拾取行军加速到剩余 ≤ 多少秒」。
  * 0 = 不加速（缺省，行为与旧版一致）。由 reactor.configure 从面板配置注入。
- * 语义见 maybeAccelerate：剩余 ≤ 该目标即不消耗道具；否则用能达标的最温和一支（先普通 25%、不够再高级 50%）。
+ * 语义见 maybeAccelerate：剩余 ≤ 该目标即不消耗道具；否则按策略和库存选道具。
  * @type {number}
  */
 var accelTargetSec = 0;
 
 /**
- * 是否启用行军加速（面板勾选项 accelEnabled）。缺省 false=不启用；与 accelTargetSec>0 共同作为加速触发闸。
- * @type {boolean}
+ * 行军加速策略：0 不使用，1 优先大，2 优先小。
+ * @type {number}
  */
-var accelEnabled = false;
+var accelMode = 0;
 
 /** @type {object|null} reactor 注入的上下文；alive() 反映运行态，pause 后置否让堆事件与在飞流程自然收手 */
 var ctxRef = null;
@@ -1374,8 +1375,8 @@ async function onPickup(item) {
       log.warn('pickup resp shape unexpected. keys=%s;raw=%s', shape, peek);
       return;
     }
-    // 行军队列加速（勾选「启用行军加速」且配了目标剩余秒数才做）：对刚受理的拾取行军循环加速直到剩余 ≤ 目标（或道具耗尽/被拒），fire-and-forget
-    if (accelEnabled && accelTargetSec > 0) {
+    // 仅对刚受理的拾取行军按策略加速，不阻塞领取。
+    if (accelMode && accelTargetSec > 0) {
       var arriveSec = +mi.marchArrive;
       if (arriveSec > 0) {
         maybeAccelerate(String(mi.marchId), arriveSec, item.getType).catch(function (err) {
@@ -1680,7 +1681,7 @@ async function waitArriveDrop(marchIdStr, prevArrive) {
 /**
  * 对本 feat 刚派出的活动拾取行军**循环**使用加速道具，直到剩余行军时间 ≤ 面板目标秒数（省队列位/早拿箱），或道具耗尽/被拒/到达结算超时即停。
  * 语义（真机报文实证）：普通 520001 剩余时间缩短 25%（剩 75%）、高级 520002 缩短 50%（剩 50%）；削减对「当时剩余」逐次生效。
- * 每拍选物：先核对背包持有量——普通一发即可达标(remain×0.75 ≤ 目标)就优先普通（削减更小、更省），否则用高级尽快逼近；
+ * 每拍按策略和库存选物：优先小则先用完普通，优先大则普通一发可达标时才优先普通；
  *   首选缺货回退另一支，两支皆缺则停止。发一支后等 10019 把新到达并进快照再据剩余判下一支，绝不盲连发。
  * 收敛护栏：单次拾取最多连发 MAX_SHOTS 支；920 被拒 / 新到达未在窗口内确认提前 → 停（防无限烧道具）。
  * 加速把到达显著提前，而已排的 slotFree 仍按旧到达醒（10019 同态不触发重锚）：结束时清标记重排一次，让腾位读到更早的到达。
@@ -1690,7 +1691,6 @@ async function waitArriveDrop(marchIdStr, prevArrive) {
  * @param {number} [getType] 该拾取行军类型（用于加速后重排 slotFree 腾位打点）
  */
 async function maybeAccelerate(marchIdStr, arriveSec, getType) {
-  if (!accelEnabled) return; // 面板未勾选「启用行军加速」：不消耗任何道具
   var target = accelTargetSec | 0;
   if (target <= 0) return;
   var normal = march.ITEM_SPEED_UP_NORMAL,
@@ -1703,10 +1703,16 @@ async function maybeAccelerate(marchIdStr, arriveSec, getType) {
     if (!(arrive > 0)) break;
     var remain = arrive - serverTimeSec();
     if (!(remain > target)) break; // 已达标 / 时刻无效（NaN/非正）：停
-    var prefer = remain * 0.75 <= target ? normal : advanced; // 普通一发可达标就用普通（更省），否则高级逼近
-    var other = prefer === normal ? advanced : normal;
-    var itemId = item.amount(prefer) > 0 ? prefer : item.amount(other) > 0 ? other : 0;
-    if (!itemId) {
+    if (!accelMode) break;
+    var which = nextAccelItem(
+      remain,
+      target,
+      item.amount(normal) > 0,
+      item.amount(advanced) > 0,
+      accelMode,
+    );
+    var itemId = which === 'advanced' ? advanced : normal;
+    if (!which) {
       log.debug(
         'no speed-up item left, stop accel. marchId=%s;remain=%ds;target=%ds',
         marchIdStr,
@@ -1752,15 +1758,13 @@ async function maybeAccelerate(marchIdStr, arriveSec, getType) {
   }
 }
 /**
- * 注入面板配置：读行军加速开关与目标秒数（accelEnabled / accelTargetSec，0=不加速）。reactor.setConfig 每次推配置时调用。
- * @param {object} partial {enabled, accelEnabled, accelTargetSec}
- * @returns {object} 当前生效的加速开关与目标秒数（仅供日志/调试）
+ * reactor.setConfig 每次推配置时更新加速策略与目标秒数。
  */
 function configure(partial) {
-  accelEnabled = !!(partial && partial.accelEnabled);
+  accelMode = normalizeAccelMode(partial && partial.accelMode);
   var v = partial && +partial.accelTargetSec;
   accelTargetSec = v > 0 ? v | 0 : 0;
-  return { accelEnabled: accelEnabled, accelTargetSec: accelTargetSec };
+  return { accelMode: accelMode, accelTargetSec: accelTargetSec };
 }
 
 /**
@@ -1881,7 +1885,7 @@ reactor.register({
   places: ['base', 'world'],
   kinds: ['homeland'],
   offInCombat: true,
-  defaults: { enabled: false, accelEnabled: false, accelTargetSec: 0 },
+  defaults: { enabled: false, accelMode: 0, accelTargetSec: 0 },
   fields: [
     {
       // 今日统计列表化：一种一行、0 的行隐藏；分类型以成功到账为准（用户定稿），非派遣
@@ -1907,9 +1911,10 @@ reactor.register({
     },
     {
       // 花车空投已抽为独立 feature 卡片：卡片主体默认收起（点标题行展开），故「行军加速」段不再自带折叠，避免双层折叠
-      key: 'accelEnabled',
-      type: 'checkbox',
-      label: '启用行军加速',
+      key: 'accelMode',
+      type: 'select',
+      options: accelOptions,
+      label: '加速策略',
       section: '行军加速',
     },
     {
@@ -1919,13 +1924,13 @@ reactor.register({
       min: 0,
       step: 1,
       section: '行军加速',
-      // 行内轻提示：循环对拾取行军用加速道具直到剩余 ≤ N 秒（每支前先核背包、普通可达就优先普通）；0=不加速。
+      // 行内轻提示：按策略循环使用加速道具直到剩余 ≤ N 秒；0=不加速。
       placeholder: '0=不加速；>0 循环加速至剩余≤此秒',
     },
   ],
   toModuleCfg: function (c) {
     return {
-      accelEnabled: !!(c && c.accelEnabled),
+      accelMode: normalizeAccelMode(c && c.accelMode),
       accelTargetSec: (c && +c.accelTargetSec) > 0 ? +c.accelTargetSec | 0 : 0,
     };
   },

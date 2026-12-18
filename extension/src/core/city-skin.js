@@ -1,5 +1,5 @@
 /**
- * 快捷攻击 · 出征自动切城皮（feat 私有模块，单消费者）
+ * 城皮切换（core 公共模块：快捷攻击出征切皮 + 空投补给活动切皮共用）
  *
  * 原理链（实证）：城皮装备后把加成挂到 SKIN 表 equip_buff → 联盟 buff（报文里 10056 PUSH_ALLIANCE_BUFF
  * 的 960012 值随皮肤在 153↔158 之间跳）→ core/acl/battle-preset.js 的 getMaxCoutByPos 用它算「每格出征上限」
@@ -27,8 +27,8 @@
  *     录制里两次切换间隔 19.8s 均 ret:0（无法证伪更短间隔）。本模块刻意**不因 CD 猜测定时不切**：
  *     只留 MIN_SEND_GAP_MS（逐目标皮）兜同皮重发，被拒一律 info 一行后照常出征（切皮失败绝不影响打人与回切时机）。
  *
- * 只服务快捷攻击自身的出征/增援（902/1205 共用一条 attackFlow）。跨 feat 复用（自动打野/奉旨出征）时
- * 再按分层纪律把本文件下沉 core/city-skin.js——现在只有一个消费者，不下沉。
+ * 快捷攻击部分服务其自身的出征/增援（902/1205 共用一条 attackFlow）；空投补给复用 ensureSkin/ownedSkinIds
+ * 做活动期城皮切换。855 的全局节奏时钟与快捷攻击共用，切换目标皮前仍须按 ownedSkinIds 校验拥有。
  *
  * 真机对拍补的硬约束（报文实证 dashcam 20261126T025211 / 031109 / 034023 / 035440-城皮切换，uid 14179309129759）：
  *   - **相位 D 的账本主键是 `March.id`（字符串）**：10019 边沿事件交给订阅者的不是线上报文，而是
@@ -44,16 +44,16 @@
  *     `marchInfo.marchArrive`/`returnStartTime` 同刻（本地收包时钟与 epoch 有 ~3.5s 固定偏移），所以「服务器按到达时刻
  *     的皮肤结算」在切待机皮之前已经做完 —— 相位 D 挂在 3 上不抢结算，只把归位提前这 6–15s。
  */
-import { sleep, CODE_NOT_SENT } from '../../../core/util.js';
+import { sleep, CODE_NOT_SENT } from './util.js';
 import {
   markSkinSent,
   msSinceLastSkinSend as coreMsSinceLastSkinSend,
   resetMarchRhythm,
-} from '../../../core/march-rhythm.js';
-import { createLog } from '../../../core/log.js';
-import { gameData as realGameData } from '../../../core/game-api.js';
-import { Battle as RealBattle } from '../../../core/battle.js';
-import { march as realMarch } from '../../../core/march.js';
+} from './march-rhythm.js';
+import { createLog } from './log.js';
+import { gameData as realGameData } from './game-api.js';
+import { Battle as RealBattle } from './battle.js';
+import { march as realMarch } from './march.js';
 
 /** @type {number} RequestId.USE_CASTLE_FACE：切换本人城外观（写动作，本模块唯一的切皮发包口） */
 export const CMD_USE_CASTLE_FACE = 855;

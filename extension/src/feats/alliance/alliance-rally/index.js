@@ -74,7 +74,15 @@ import {
   CMD_ASSEMBLY_JOIN,
   CMD_GET_JION_ALL_RCTIME,
 } from './constants.js';
-import { parseServerCounts, mergeServerCounts } from './counts.js';
+import {
+  parseServerCounts,
+  mergeServerCounts,
+  REWARD_FIELDS,
+  REWARD_CAPS,
+  limitReached,
+  todayText,
+  finishedTeams,
+} from './counts.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=ALLIANCE_RALLY） */
 const log = createLog('ALLIANCE_RALLY');
@@ -820,9 +828,11 @@ var cfg = {
  * 当日参与计数持久态：{ date:'YYYY-MM-DD', counts:{ <key>:number } }。
  * 懒加载：首次 alive 时从 storage.get 读回；install 后的 push 处理会先确保已加载。
  * 跳日自动归零（今日 != state.date 时重置 counts）。
- * @type {{date:string, counts:Object<string,number>}}
+ * rewards 只取 1026；pending 按 teamId 保存，不能用加入数减奖励数推算（撤回也计加入）。
  */
-var dailyState = { date: '', counts: {} };
+var dailyState = { date: '', counts: {}, rewards: {}, pending: {} };
+const sending = {};
+let offMarchInfo = null;
 /** @type {boolean} 持久态是否已读回（未读回前计数按 0 处理，且不允许落盘，见 persistDaily） */
 var dailyStateLoaded = false;
 /** @type {boolean} 是否有一笔写入在飞（单飞合并，不叠加排队） */
@@ -1079,15 +1089,22 @@ function onAssemblyCreated(ev) {
   }
 
   // 每日参与上限闸门（dailyLimit=0 意味无限）
-  if (isDailyLimitReached(target.key)) {
+  // 有待结算或奖励尚未同步时，交给发送前的异步复核，避免撤回后永久卡在早期闸门。
+  if (
+    isDailyLimitReached(target.key) &&
+    !(
+      tcfg.dailyLimit <= REWARD_CAPS[target.key] &&
+      (dailyState.rewards[target.key] == null || dailyState.rewards[target.key] < tcfg.dailyLimit)
+    )
+  ) {
     // 已达上限是预期的空闲态：每目标每天只在首次命中时播报一行（生命周期），之后 push 静默返回，不刷日志
     var announceKey = dailyState.date + '|' + target.key;
     if (!limitAnnounced.has(announceKey)) {
       limitAnnounced.add(announceKey);
       log.info(
-        'daily limit reached, going idle today. target=%s;count=%d/%d (further skips muted)',
+        'daily limit reached. target=%s;today=%s;limit=%d (further skips muted)',
         target.label,
-        dailyState.counts[target.key] | 0,
+        todayText(dailyState, target.key),
         tcfg.dailyLimit,
       );
     }
@@ -1136,6 +1153,8 @@ function rollDateIfNeeded() {
   if (dailyState.date !== today) {
     dailyState.date = today;
     dailyState.counts = {};
+    dailyState.rewards = {};
+    dailyState.pending = {};
     countSyncAt = 0;
     persistDaily();
     // 跳日后异步补拉服务器当日计数；推迟到微任务避免在 refreshServerCounts 自身调用 roll 时重入发两笔
@@ -1152,11 +1171,24 @@ function rollDateIfNeeded() {
  * @param {string} [startDay] 请求发出时的日期；跨天迟到的应答直接丢弃
  * @returns {boolean} 是否取到了有效字段
  */
-function applyServerCounts(server, startDay) {
+function applyServerCounts(server, startDay, rewards, finished = []) {
   if (!server || !dailyStateLoaded) return false;
   rollDateIfNeeded();
   if (startDay && dailyState.date !== startDay) return false;
   var changed = mergeServerCounts(dailyState.counts, server);
+  for (const [key, value] of Object.entries(rewards || {})) {
+    if (dailyState.rewards[key] == null || value > dailyState.rewards[key]) {
+      dailyState.rewards[key] = value;
+      changed = true;
+    }
+  }
+  // 先对账再释放，不能在返程推送与 1026 之间用旧奖励数补派。
+  for (const [id, entry] of finished) {
+    if (dailyState.pending[id] === entry && rewards?.[entry.key] != null) {
+      delete dailyState.pending[id];
+      changed = true;
+    }
+  }
   var fields = Object.keys(server).length;
   if (fields)
     log.debug(
@@ -1180,7 +1212,7 @@ function applyServerCounts(server, startDay) {
 function onServerCountsResp(ev) {
   if (!ev || ev.status !== 0) return;
   var server = parseServerCounts(ev.data);
-  if (server) applyServerCounts(server);
+  if (server) applyServerCounts(server, undefined, parseServerCounts(ev.data, REWARD_FIELDS));
 }
 
 /**
@@ -1203,6 +1235,7 @@ function refreshServerCounts(force) {
   rollDateIfNeeded();
   countSyncAt = now;
   var startDay = dailyState.date;
+  var finished = Object.entries(dailyState.pending).filter(([, entry]) => entry.returned);
   var p = net
     .sendGuarded(
       CMD_GET_JION_ALL_RCTIME,
@@ -1215,8 +1248,9 @@ function refreshServerCounts(force) {
     )
     .then(function (ret) {
       if (!ret || !ret.ok) return false;
-      var server = parseServerCounts(parseData(ret.data));
-      return applyServerCounts(server, startDay);
+      const data = parseData(ret.data);
+      var server = parseServerCounts(data);
+      return applyServerCounts(server, startDay, parseServerCounts(data, REWARD_FIELDS), finished);
     })
     .catch(function (err) {
       log.warn('daily counts sync failed. %s', err && err.message);
@@ -1243,9 +1277,12 @@ function ensureDailyLoaded() {
   }
   Promise.resolve(storage.data.get(DAILY_STATE_NAME))
     .then(function (saved) {
+      if (dailyStateLoaded) return;
       dailyStateLoaded = true;
       if (saved && typeof saved === 'object' && typeof saved.date === 'string') {
         dailyState.date = saved.date;
+        dailyState.rewards = saved.rewards || {};
+        dailyState.pending = saved.pending || {};
         dailyState.counts = saved.counts && typeof saved.counts === 'object' ? saved.counts : {};
       }
       rollDateIfNeeded();
@@ -1268,12 +1305,37 @@ function isDailyLimitReached(key) {
   var limit = cfg.targets[key] && cfg.targets[key].dailyLimit;
   if (!limit || limit <= 0) return false;
   rollDateIfNeeded();
-  return (dailyState.counts[key] | 0) >= limit;
+  return limitReached(dailyState, key, limit, sending[key]);
+}
+
+function markReturned(id) {
+  const entry = dailyState.pending[id];
+  if (!entry || entry.returned) return;
+  dailyState.pending[id] = { ...entry, returned: true };
+  countSyncAt = 0;
+}
+
+// 关闭期间可能错过返程推送；仅在占位会挡住下一队时用本人全量行军核实。
+let lastProbe = 0;
+async function reconcilePending(key) {
+  const limit = cfg.targets[key]?.dailyLimit;
+  if (!(limit > 0 && limit <= REWARD_CAPS[key]) || !isDailyLimitReached(key)) return;
+  const pending = { ...dailyState.pending };
+  const now = Date.now();
+  if (
+    now - lastProbe < COUNT_SYNC_MIN_GAP_MS ||
+    !Object.values(pending).some((e) => e.key === key && !e.returned && now - e.at >= 5000)
+  )
+    return;
+  lastProbe = now;
+  const list = await march.confirmedList();
+  for (const [id, entry] of finishedTeams(pending, list, now)) {
+    if (entry === dailyState.pending[id]) markReturned(id);
+  }
 }
 
 /**
- * 当前面板展示的“今日已参与”纯计数：只返数字本体（无 / 上限后缀），与自动打野 huntlist「已打」格同口径，
- * 保持一列窄格内容不撑宽（上限信息已可由同一行的「每日上限」 input 直接看到）。
+ * 双计数目标显示今日奖励/加入，其余目标只显示加入次数。
  * 纯展示函数：不再调 rollDateIfNeeded——首次渲染（mountUI→get）早于异步读盘完成，
  * 旧实现在 UI 路径上触发日期改写+落盘尝试，弹出误报的 skip-save warn。
  * 未读回时借这次渲染补发一次加载，并显示占位符（计数读回后随面板下次刷新更新）。
@@ -1286,7 +1348,7 @@ function formatToday(key) {
     return '-';
   }
   if (aliveFn()) refreshServerCounts(); // 打开/重刷面板时节流补拉一次（5s 单飞），跨设备加入不必等本地推送
-  return String(dailyState.counts[key] | 0);
+  return todayText(dailyState, key);
 }
 
 /**
@@ -1317,7 +1379,12 @@ function persistDaily() {
   }
   dailyStateSaving = true;
   var seq = ++saveSeq;
-  var snapshot = { date: dailyState.date, counts: Object.assign({}, dailyState.counts) };
+  var snapshot = {
+    date: dailyState.date,
+    counts: { ...dailyState.counts },
+    rewards: { ...dailyState.rewards },
+    pending: { ...dailyState.pending },
+  };
   // 看门狗刻意不托管：一次性自清 latch 守卫，pause 后到点仅复位闸门无写动作；
   //   若托管被 pause 清掉、save Promise 又悬跨 pause，latch 反会卡死（同 auto-hunt 口径）。
   var watchdog = setTimeout(function () {
@@ -1399,8 +1466,10 @@ async function joinFlow(key, teamId, expireTime) {
   }
 
   // 发送前拉一次最新服务器 1026 计数（节流/单飞）：跨设备/手动加入也计入上限；失败时退回本地计数
-  await refreshServerCounts();
+  await reconcilePending(key);
   if (!aliveFn()) return;
+  await refreshServerCounts();
+  if (!aliveFn() || (!dailyStateLoaded && cfg.targets[key]?.dailyLimit)) return;
 
   // 发送前复查每日上限（延迟期间可能上一刚刚发成一条，同目标计数会变；服务器计数合并后也在此生效）
   if (isDailyLimitReached(key)) {
@@ -1408,8 +1477,18 @@ async function joinFlow(key, teamId, expireTime) {
     return;
   }
 
-  var ret = await sendJoin(teamId, marchData);
+  sending[key] = (sending[key] || 0) + 1;
+  let ret;
+  try {
+    ret = await sendJoin(teamId, marchData);
+  } finally {
+    sending[key]--;
+  }
   if (ret.ok) {
+    rollDateIfNeeded();
+    if (REWARD_CAPS[key] && !(dailyState.rewards[key] >= REWARD_CAPS[key])) {
+      dailyState.pending[teamId] = { key, at: Date.now() };
+    }
     bumpDailyCount(key);
     log.info(
       'join ok. target=%s;teamId=%s;preset=%d;armyId=%d;today=%d',
@@ -1504,6 +1583,14 @@ function run(ctx) {
   refreshServerCounts(); // 启动即校准服务器当日集结计数（已读回时立即发；未读回由加载回调补发）
   syncTargets(); // cfg.targets 以当前目录为准补齐（新行默认未勾选）
   ctx.on.push(CMD_PUSH_ASSEMBLY_CREATED, onAssemblyCreated);
+  offMarchInfo?.();
+  offMarchInfo = march.onInfo((m) => {
+    if (!aliveFn() || m.type !== MARCH_TYPE_JOIN || m.isOccupying) return;
+    const id = m.raw.teamId;
+    if (!dailyState.pending[id] || dailyState.pending[id].returned) return;
+    markReturned(id);
+    refreshServerCounts();
+  });
   ctx.on.resp(CMD_GET_JION_ALL_RCTIME, onServerCountsResp); // 复用游戏/其他功能发出的 1026 应答，跨设备计数即时落入面板
   log.info('started, listening push=%d.', CMD_PUSH_ASSEMBLY_CREATED);
 }
@@ -1535,7 +1622,9 @@ function buildRallyRows() {
         step: 1,
         zeroUnlimited: true,
         placeholder: '不限',
-        title: '每日上限；留空 / 0 = 不限',
+        title: REWARD_CAPS[r.key]
+          ? `每日上限：1～${REWARD_CAPS[r.key]} 按奖励，超过按加入（含撤回）；留空 / 0 = 不限`
+          : '每日上限；留空 / 0 = 不限',
       },
       count: {
         key: r.key + 'TodayCount',
@@ -1611,7 +1700,7 @@ reactor.register({
       //   控件身份钉在每格的 key（而非行下标）上，所以目录重排/增删不会把已存值写到别的怪行上。
       type: 'rallygrid',
       key: 'rallyGrid',
-      cols: ['', '编队', '延迟', '上限', '今日', ''],
+      cols: ['', '编队', '延迟', '上限', '奖励/加入', ''],
       get rows() {
         return buildRallyRows();
       },
@@ -1655,4 +1744,9 @@ reactor.register({
   install: install,
   configure: configure,
   run: run,
+  pause() {
+    offMarchInfo?.();
+    offMarchInfo = null;
+    lastProbe = 0;
+  },
 });

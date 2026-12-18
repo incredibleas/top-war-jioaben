@@ -18,6 +18,34 @@ export const SERVER_COUNT_FIELDS = {
   pengPeng: 'aprilBossRewardNum',
 };
 
+export const REWARD_FIELDS = {
+  warHammer: 'rallyRewardNum',
+  refugeeCamp: 'rewardNum',
+  fearStar: 'thorRallyRewardNum',
+};
+export const REWARD_CAPS = { warHammer: 50, refugeeCamp: 10, fearStar: 10 };
+
+export function limitReached(day, key, limit, sending = 0) {
+  if (!(limit > 0)) return false;
+  if (limit <= REWARD_CAPS[key]) {
+    const pending = Object.values(day.pending).filter((entry) => entry.key === key).length;
+    return day.rewards[key] == null || day.rewards[key] + pending + sending >= limit;
+  }
+  return (day.counts[key] || 0) + sending >= limit;
+}
+
+// 856/10019 参团行军去程 itemId 常为 0，必须按外层 teamId 关联。
+export function finishedTeams(pending, marches, now) {
+  if (!marches) return [];
+  const active = new Set(marches.filter((m) => m.isOccupying).map((m) => String(m.raw.teamId)));
+  return Object.entries(pending).filter(([id, entry]) => now - entry.at >= 5000 && !active.has(id));
+}
+
+export function todayText(day, key) {
+  const joined = day.counts[key] || 0;
+  return REWARD_CAPS[key] ? `${day.rewards[key] ?? '-'}/${joined}` : String(joined);
+}
+
 /**
  * 是否为可用的非负安全整数次数。
  * @param {*} v 原始字段值
@@ -38,11 +66,11 @@ function validCount(v) {
  * @param {*} data parseData 后的 1026 应答
  * @returns {Object<string,number>|null} null=应答不可解析
  */
-export function parseServerCounts(data) {
+export function parseServerCounts(data, fields = SERVER_COUNT_FIELDS) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
   var out = {};
-  Object.keys(SERVER_COUNT_FIELDS).forEach(function (key) {
-    var v = data[SERVER_COUNT_FIELDS[key]];
+  Object.keys(fields).forEach(function (key) {
+    var v = data[fields[key]];
     if (validCount(v)) out[key] = v;
   });
   return out;

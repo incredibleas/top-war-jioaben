@@ -9,16 +9,9 @@ const { isAllowedStorageKey } = await import('../../extension/src/core/storage-p
 const path = '../../extension/src/feats/activity/airdrop-supply/daily.js';
 const { dailyCounts } = await import(path);
 const pickPath = '../../extension/src/feats/activity/airdrop-supply/pick.js';
-const {
-  TIER_GOLD,
-  TIER_NORMAL,
-  tierOfItem,
-  tierRemaining,
-  pickTier,
-  candidates,
-  nearest,
-  nextAccelItem,
-} = await import(pickPath);
+const { TIER_GOLD, TIER_NORMAL, tierOfItem, tierRemaining, pickTier, candidates, nearest } =
+  await import(pickPath);
+const { nextAccelItem } = await import('../../extension/src/core/march-accel.js');
 
 test('空投补给：同日换轮和重载保留，换号隔离，服务器日切两档清零', async (t) => {
   let uid = '123';
@@ -66,15 +59,152 @@ test('空投补给：同日换轮和重载保留，换号隔离，服务器日�
   assert.equal(await reload(), null);
 });
 
+test('空投补给：闭窗复用 1024 的 next，到点立即刷新，暂停取消唤醒', async (t) => {
+  const { reactor } = await import('../../extension/src/core/reactor.js');
+  const { worldState } = await import('../../extension/src/core/world/state.js');
+  const { airDropApi } = await import('../../extension/src/feats/activity/airdrop-supply/api.js');
+  let spec;
+  t.mock.method(reactor, 'register', (s) => {
+    spec = s;
+  });
+  t.mock.method(reactor, 'registerGate', () => {});
+  await import('../../extension/src/feats/activity/airdrop-supply/index.js?next');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const closed = { next: 1797685200, round: 0, start: 0, end: 0 };
+  const active = {
+    start: closed.next,
+    end: closed.next + 3600,
+    infos: [],
+    next: closed.next + 86400,
+  };
+  t.mock.method(gameData, 'serverTime', () => closed.next - 123 + Date.now() / 1000);
+  t.mock.method(gameData, 'myUidStr', () => '');
+  t.mock.method(worldState, 'place', () => 'world');
+  t.mock.method(airDropApi, 'airDropInfo', () => null);
+  t.mock.method(airDropApi, 'eventName', () => null);
+  let poll, response;
+  let data = closed;
+  const calls = [];
+  const ctx = {
+    alive: () => !ctx.signal.aborted,
+    signal: new AbortController().signal,
+    on: {
+      resp(cmd, fn) {
+        if (cmd === 1024) response = fn;
+      },
+      push() {},
+    },
+    setInterval(fn) {
+      poll = fn;
+    },
+    setTimeout,
+    clearTimeout,
+    net: {
+      async send(cmd) {
+        calls.push([cmd, Date.now()]);
+        return { ok: true, code: 0, data: JSON.stringify(data) };
+      },
+    },
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  spec.install(ctx);
+  spec.configure(spec.toModuleCfg({ ...spec.defaults, enabled: true }));
+  spec.run(ctx);
+  await flush();
+  t.mock.timers.tick(120000);
+  poll();
+  await flush();
+  assert.deepEqual(calls, [[1024, 0]]);
+  response({ status: 0, data: closed }); // 游戏刚查过，开窗仍不能被 60s 间隔挡住
+  data = active;
+  t.mock.timers.tick(3000);
+  await flush();
+  poll();
+  await flush();
+  assert.deepEqual(calls, [
+    [1024, 0],
+    [1024, 123000],
+  ]);
+  t.mock.timers.tick(60000);
+  poll();
+  await flush();
+  assert.deepEqual(calls.at(-1), [1024, 183000]);
+  response({ status: 0, data: { ...closed, next: closed.next + 70 } });
+  spec.pause();
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.equal(calls.length, 3);
+  data = { ...closed, next: closed.next * 1000 };
+  spec.run(ctx);
+  await flush();
+  assert.equal(calls.length, 4);
+  t.mock.timers.tick(60000);
+  poll();
+  await flush();
+  assert.equal(calls.length, 5);
+  spec.pause();
+});
+
 test('空投补给：1024 全量、10181 增删、关闭重开后按蓝色限额进入地图复查', async (t) => {
   const { reactor } = await import('../../extension/src/core/reactor.js');
   const { march } = await import('../../extension/src/core/march.js');
+  const { worldState } = await import('../../extension/src/core/world/state.js');
+  t.mock.method(worldState, 'place', () => 'world');
   const { airDropApi } = await import('../../extension/src/feats/activity/airdrop-supply/api.js');
   let spec;
   t.mock.method(reactor, 'register', (s) => {
     spec = s;
   });
   await import('../../extension/src/feats/activity/airdrop-supply/index.js');
+  assert.equal(spec.defaults.autoWithdraw, false);
+  const air = spec;
+  await import('../../extension/src/feats/activity/floatcar/index.js');
+  const car = spec;
+  spec = air;
+  assert.notEqual(car, air);
+  for (const feature of [air, car]) {
+    assert.equal(feature.defaults.accelMode, 0);
+    const field = feature.fields.find((f) => f.key === 'accelMode');
+    assert.equal(field.type, 'select');
+    assert.deepEqual(
+      field.options().map((o) => o.label),
+      ['不使用加速', '优先大加速', '优先小加速'],
+    );
+    for (const mode of [2, 1, 0, 2]) {
+      const saved = JSON.parse(JSON.stringify({ ...feature.defaults, accelMode: String(mode) }));
+      assert.equal(feature.toModuleCfg(saved).accelMode, mode);
+    }
+  }
+  const legacy = air.toModuleCfg({ useAccel: true, goldSeconds: 13, normalSeconds: 7 });
+  assert.deepEqual([legacy.accelMode, legacy.goldSeconds, legacy.normalSeconds], [0, 13, 7]);
+  assert.deepEqual(car.toModuleCfg({ accelEnabled: true, accelTargetSec: 15 }), {
+    accelMode: 0,
+    accelTargetSec: 15,
+  });
+  assert.equal(spec.defaults.useSkinSwap, false);
+  assert.equal(spec.defaults.defaultSkin, -1);
+  assert.equal(spec.defaults.eventSkin, -1);
+  assert.equal(spec.defaults.autoClaim, false);
+  assert.equal(spec.defaults.autoExchange, false);
+  assert.equal(spec.defaults.exchangeOrder.length, 11);
+  for (const key of [
+    'autoWithdraw',
+    'accelMode',
+    'useSkinSwap',
+    'defaultSkin',
+    'eventSkin',
+    'autoClaim',
+    'autoExchange',
+    'exchangeOrder',
+  ]) {
+    assert.ok(
+      spec.fields.some((f) => f.key === key),
+      `missing field ${key}`,
+    );
+  }
+  const orderField = spec.fields.find((f) => f.key === 'exchangeOrder');
+  assert.equal(orderField.type, 'sortlist');
+  assert.deepEqual(orderField.all(), spec.defaults.exchangeOrder);
   const times = { start: 1797339600, end: 1797343200 };
   const blue = { id: 22100, item: 19, point: 408247, state: 0 };
   const snapshot = {
@@ -259,11 +389,12 @@ test('空投补给：1024 全量、10181 增删、关闭重开后按蓝色限额
   modules.AirDropPanel = {
     default: class {
       onFightClick() {
-        assert.equal(data.Type, -1);
+        const cur = modules.DataCenter.DATA.CurBattleData;
+        assert.equal(cur.Type, -1);
         steps.push(this._tileInfo.id);
-        data.Type = 1;
-        data.otherData = { marchType: 20, targetPos: point };
-        data.Attacker.armys = [{ ArmyData: { power: 3 } }, { ArmyData: { power: 1 } }];
+        cur.Type = 1;
+        cur.otherData = { marchType: 20, targetPos: point };
+        cur.Attacker.armys = [{ ArmyData: { power: 3 } }, { ArmyData: { power: 1 } }];
       }
     },
   };
@@ -317,6 +448,45 @@ test('空投补给：1024 全量、10181 增删、关闭重开后按蓝色限额
   assert.deepEqual(data, original);
   assert.equal(model.attackers, savedArmy);
   assert.equal(sent.length, 0);
+  // 兼容 NBattleModel 模块采用 default.instance 导出形态
+  const savedModelMod = modules.NBattleModel;
+  modules.NBattleModel = { default: { instance: model } };
+  assert.equal(
+    airDropApi.dispatch(point, -1, () => false),
+    'dispatch-cancelled',
+  );
+  assert.deepEqual(data, original);
+  // 首次进图 CurBattleData 尚未创建：临时建对象走原生初始化，结束后不残留属性
+  modules.NBattleModel = savedModelMod;
+  delete modules.DataCenter.DATA.CurBattleData;
+  assert.equal(
+    airDropApi.dispatch(point, -1, () => false),
+    'dispatch-cancelled',
+  );
+  assert.equal('CurBattleData' in modules.DataCenter.DATA, false);
+  // 原生 onFightClick 整体替换 CurBattleData 时，以当前对象继续校验并在结束后恢复原引用
+  const savedPanelMod = modules.AirDropPanel;
+  modules.DataCenter.DATA.CurBattleData = data;
+  modules.AirDropPanel = {
+    default: class {
+      onFightClick() {
+        modules.DataCenter.DATA.CurBattleData = {
+          Type: 1,
+          Attacker: { armys: [{ ArmyData: { power: 2 } }] },
+          otherData: { marchType: 20, targetPos: point },
+        };
+      }
+    },
+  };
+  assert.equal(
+    airDropApi.dispatch(point, -1, () => false),
+    'dispatch-cancelled',
+  );
+  assert.equal(modules.DataCenter.DATA.CurBattleData, data);
+  assert.deepEqual(data, original);
+  modules.AirDropPanel = savedPanelMod;
+  modules.DataCenter.DATA.CurBattleData = data;
+  assert.deepEqual(data, original);
   teams.length = 0;
   steps.length = 0;
   poll();
@@ -452,14 +622,19 @@ test('空投补给选点：只挑 state=0、未处理、同档，并按距离取
 });
 
 test('空投补给加速：只用道具，普通不达标就高级，缺货即停', () => {
-  // 剩余 40s、目标 10s：普通一发只能到 30s，用高级
-  assert.equal(nextAccelItem(40, 10, true, true), 'advanced');
-  // 剩余 12s、目标 10s：普通一发到 9s 即达标，优先普通
-  assert.equal(nextAccelItem(12, 10, true, true), 'normal');
-  // 高级缺货：即便普通不达标也只用普通逐步逼近，绝不回钻石通道
-  assert.equal(nextAccelItem(40, 10, true, false), 'normal');
-  // 两支都缺 / 已达标 / 不加速：0
-  assert.equal(nextAccelItem(40, 10, false, false), 0);
-  assert.equal(nextAccelItem(10, 10, true, true), 0);
-  assert.equal(nextAccelItem(10, 0, true, true), 0);
+  assert.equal(nextAccelItem(40, 10, true, true, 1), 'advanced');
+  assert.equal(nextAccelItem(12, 10, true, true, 1), 'normal');
+  assert.equal(nextAccelItem(40, 30, true, true, 1), 'normal');
+  assert.equal(nextAccelItem(40, 10, true, false, 1), 'normal');
+  assert.equal(nextAccelItem(40, 10, true, true, 2), 'normal');
+  assert.equal(nextAccelItem(30, 10, true, true, 2), 'normal');
+  assert.equal(nextAccelItem(23, 10, false, true, 2), 'advanced');
+  for (const mode of [1, 2]) {
+    assert.equal(nextAccelItem(40, 10, false, false, mode), 0);
+    assert.equal(nextAccelItem(10, 10, true, true, mode), 0);
+    assert.equal(nextAccelItem(10, 0, true, true, mode), 0);
+  }
+  for (const mode of [undefined, true, 0, 3]) {
+    assert.equal(nextAccelItem(40, 10, true, true, mode), 0);
+  }
 });

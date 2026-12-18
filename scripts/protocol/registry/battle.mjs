@@ -130,20 +130,6 @@ export default [
     ],
   },
   {
-    cmd: 855,
-    dir: 'C2S',
-    note: '切换本人城外观（USE_CASTLE_FACE，sendPBV2 {skinId,special}；special=UseSpecialCastleFace?1:0，普通穿戴传 0）。应答 {ret:0}，RT 49-128ms（7 样本中位 61）；同毫秒伴随 10905/10056 推送回写 UsingCastleFace 与联盟 buff',
-    src: '报文实证 dashcam 20261126T011550-城皮切换；游侧调用方 CastleSkinChangeView（另有 DataConfig 133310 客户端换皮 CD）',
-    fields: 'req {skinId,special} → resp {ret}',
-    usages: [
-      {
-        name: 'CMD_USE_CASTLE_FACE',
-        feat: 'quick-attack',
-        file: 'feats/battle/quick-attack/skin-swap.js',
-      },
-    ],
-  },
-  {
     cmd: 910,
     dir: 'C2S',
     note: '开护盾（背包道具 isPurchase:0；拒 status=3+war_fever_003/kingdom_077）',

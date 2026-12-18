@@ -18,25 +18,52 @@
  * 20261215T211944 已录到点位推送和手动出征；自动操作原生面板仍需活动期验证。
  */
 import { createLog } from '../../../core/log.js';
-import { sleep } from '../../../core/util.js';
+import { CODE_NOT_SENT, sleep } from '../../../core/util.js';
 import { reactor } from '../../../core/reactor.js';
 import { march } from '../../../core/march.js';
 import { item } from '../../../core/item.js';
 import { fetchWindow } from '../../../core/map.js';
-import { gameData } from '../../../core/game-api.js';
+import { gameData, l10n } from '../../../core/game-api.js';
+import { storage } from '../../../core/storage.js';
+import { activityHub } from '../../../core/activity-hub.js';
+import { createCycle } from '../../../core/cycle.js';
+import { worldState } from '../../../core/world/state.js';
 import { Battle } from '../../../core/battle.js';
 import { payloadOf } from '../../../core/net-payload.js';
 import { dailyCounts } from './daily.js';
-import { TIER_GOLD, candidates, nearest, nextAccelItem, pickTier } from './pick.js';
-import { airDropApi } from './api.js';
+import { TIER_GOLD, candidates, nearest, pickTier } from './pick.js';
+import { accelOptions, nextAccelItem, normalizeAccelMode } from '../../../core/march-accel.js';
 import {
+  shouldAccelerate,
+  shouldHoldModules,
+  shouldWithdrawMarch,
+  WITHHOLD_MODULE_IDS,
+} from './hold.js';
+import { airDropApi } from './api.js';
+import { ensureSkin, ownedSkinIds, SKIN_UNSET } from '../../../core/city-skin.js';
+import {
+  AIRDROP_CURRENCY_ITEM,
+  AIRDROP_EXCHANGE_IDS,
+  AIRDROP_EXCHANGE_META,
+  AIRDROP_UI_TYPE,
+  activeExchangeOrder,
+  exchangeStep,
+  parseAirdropActivity,
+  parseNeedList,
+  resolveRewardWindow,
+} from './reward.js';
+import {
+  CMD_CLAIM_AIRDROP_REWARD,
   CMD_GET_AIRDROP_INFO,
+  CMD_GET_CONVERT_REWARD,
   CMD_PUSH_AIRDROP_DROP_CHANGE,
   INFO_QUERY_GAP_MS,
   MARCH_ACK_TIMEOUT_MS,
   POLL_MS,
   RECHECK_HEIGHT,
   RECHECK_WIDTH,
+  REWARD_AFTER_END_DELAY_MS,
+  REWARD_POLL_MS,
   UNLIMITED,
 } from './constants.js';
 
@@ -58,6 +85,14 @@ var cfg = {
   goldStrict: false,
   goldCount: 1,
   goldSeconds: 10,
+  autoWithdraw: false,
+  accelMode: 0,
+  useSkinSwap: false,
+  defaultSkin: SKIN_UNSET,
+  eventSkin: SKIN_UNSET,
+  autoClaim: false,
+  autoExchange: false,
+  exchangeOrder: AIRDROP_EXCHANGE_IDS.slice(),
 };
 
 /** @type {object|null} reactor 注入上下文（pause 后 alive() 变 false，在飞流程自行退出） */
@@ -75,17 +110,81 @@ var busy = false;
 /** @type {{resolve:function}|null} 在等 902 应答的点击（同一时刻最多一条） */
 var pendingAck = null;
 
-/** @type {{start:number,end:number}} 1024 兜底读到的活动窗 */
+/** @type {{start:number,end:number,next?:number}} 1024 活动窗及闭窗时的下次开启秒 */
 var infoWindow = { start: 0, end: 0 };
 
 /** @type {number} 上次 1024 兜底查询时刻（ms） */
-var infoQueryAt = 0;
+var infoQueryAt = -Infinity;
+var nextWake = null;
 
 /** @type {{normal:number,gold:number}|null} 最近一次读到的今日计数（面板只读行用） */
 var lastCounts = null;
 
 /** @type {string} 最近一次跳过的原因（避免同一原因每 5s 刷日志） */
 var lastReason = '';
+
+/** @type {boolean} 是否已通过门控暂停下田/打野/集结（活动期自动撤队） */
+var moduleHold = false;
+
+/** @type {boolean} 活动期门控是否已注册（幂等） */
+var holdGateInstalled = false;
+
+/** @type {Set<string>} 本次会话已尝试过 904 撤回的行军 id（失败不反复刷） */
+var withdrawTried = new Set();
+
+/** @type {boolean} 本轮是否已拿到有效点位快照（防起跑首拍误判无点） */
+var snapshotReady = false;
+
+/** @type {number|null} 最近一次主动切皮目标 skinId；null=尚未主动切过 */
+var skinTarget = null;
+
+/** @type {string} 领奖/兑换持久态 key（storage.data 数据 blob，与配置隔离） */
+const REWARD_STATE_KEY = 'airdropSupply.reward';
+
+/** @type {{windowEnd:number,windowDay:number,claimDay:number,exchangeDay:number,rowsDay:number,localNums:Object<string,number>}} 领奖/兑换状态 */
+var rewardState = {
+  windowEnd: 0,
+  windowDay: 0,
+  claimDay: 0,
+  exchangeDay: 0,
+  rowsDay: 0,
+  localNums: {},
+};
+
+/** @type {boolean} 领奖/兑换状态是否已从 storage 读回 */
+var rewardLoaded = false;
+
+/** @type {Promise<boolean>|null} 在飞读状态（单飞） */
+var rewardLoading = null;
+
+/** @type {number} 本轮运行中观察到的当天空投窗结束秒（用于窗结束后触发领奖） */
+var obsWindowEnd = 0;
+
+/** @type {number} obsWindowEnd 归属服务器日键（serverDayStartMs） */
+var obsWindowDay = 0;
+
+/** @type {function():void|null} activityHub 句柄（退回/退订） */
+var rewardHubDetach = null;
+var rewardHubUnwatch = null;
+
+/** @type {object|null} 领奖/兑换循环驱动器 */
+var rewardCycle = null;
+
+/** @type {number} 同一窗口 1172 领奖连续业务拒绝次数 */
+var claimRejects = 0;
+
+/** @type {number} claimRejects 归属日键 */
+var claimRejectDay = 0;
+var claimRetryAt = 0;
+
+/** @type {number} 同一天同一商品 860 连续业务拒绝次数 */
+var exchangeRejects = {};
+
+/** @type {number} exchangeRejects 归属日键 */
+var exchangeRejectDay = 0;
+
+/** @type {boolean} CONVERT 表缺行告警去重（表未就绪时等待重试） */
+var exchangeMissingLogged = false;
 
 /**
  * 当前是否仍在运行（reactor pause 后在飞流程据此提前收手）
@@ -139,6 +238,671 @@ function clearNote() {
 }
 
 /**
+ * 城皮配置是否有效：勾选使用换城皮、默认/活动两张皮都已选择且不是同一张。
+ * @returns {boolean}
+ */
+function skinPairValid() {
+  return !!(
+    cfg.useSkinSwap &&
+    Number.isInteger(cfg.defaultSkin) &&
+    Number.isInteger(cfg.eventSkin) &&
+    cfg.defaultSkin >= 0 &&
+    cfg.eventSkin >= 0 &&
+    cfg.defaultSkin !== cfg.eventSkin
+  );
+}
+
+/**
+ * 城皮下拉选项：未选择哨兵 + 当前账号已拥有的城皮（与快捷攻击面板同源，零发包）。
+ * @returns {Array<{value:number,label:string}>}
+ */
+function skinOptions() {
+  var faces = gameData.castleFaces() || [];
+  if (!faces.length) return [{ value: SKIN_UNSET, label: '无有效城皮（不自动切皮）' }];
+  return [{ value: SKIN_UNSET, label: '未选择（不自动切皮）' }].concat(
+    faces.map(function (f) {
+      return { value: f.skinId, label: f.name };
+    }),
+  );
+}
+
+/**
+ * 发起一次 855 城皮切换（异步、不阻塞空投巡检；失败只记日志）。
+ * @param {number} skinId 目标城皮 id
+ * @param {string} role event / default（日志用）
+ */
+function switchSkin(skinId, role) {
+  var ctx = ctxRef;
+  if (!ctx || !alive()) return;
+  var owned = ownedSkinIds(gameData);
+  if (owned && owned.indexOf(skinId) < 0) {
+    log.info('airdrop skin skip. reason=not-owned;skin=%d;role=%s', skinId, role);
+    return;
+  }
+  ensureSkin(skinId, { net: ctx.net, signal: ctx.signal })
+    .then(function (ret) {
+      if (!ret || !ret.ok) {
+        log.info(
+          'airdrop skin switch failed. skin=%d;role=%s;code=%s',
+          skinId,
+          role,
+          ret && ret.code,
+        );
+      } else {
+        log.info(
+          'airdrop skin switched. skin=%d;role=%s;landed=%s;skipped=%s',
+          skinId,
+          role,
+          ret.landed,
+          ret.skipped,
+        );
+      }
+    })
+    .catch(function (err) {
+      log.warn('airdrop skin switch threw. skin=%d', skinId, err);
+    });
+}
+
+/**
+ * 按当前 hold 状态对齐活动城皮/默认城皮：hold 开始切活动皮，hold 结束切回默认皮。
+ * 只有配置有效且目标变化才发 855；不勾选或配置不完整时不碰城皮。
+ */
+function syncSkin() {
+  var desired = null;
+  var role = '';
+  if (skinPairValid()) {
+    if (moduleHold) {
+      desired = cfg.eventSkin;
+      role = 'event';
+    } else if (skinTarget === cfg.eventSkin) {
+      desired = cfg.defaultSkin;
+      role = 'default';
+    }
+  } else if (skinTarget === cfg.eventSkin && cfg.defaultSkin >= 0) {
+    // 运行中关闭开关/清空选择：若此前穿过活动皮，尽量换回默认皮
+    desired = cfg.defaultSkin;
+    role = 'default';
+  }
+  if (desired == null || desired === skinTarget) return;
+  skinTarget = desired;
+  switchSkin(desired, role);
+}
+
+/**
+ * 功能暂停/停用时恢复默认皮（不阻塞 pause 同步钩子）。
+ */
+function restoreSkinOnPause() {
+  if (skinTarget == null || skinTarget !== cfg.eventSkin) return;
+  var def = cfg.defaultSkin;
+  if (!(Number.isInteger(def) && def >= 0)) return;
+  var ctx = ctxRef;
+  if (!ctx || !ctx.net) return;
+  skinTarget = def;
+  ensureSkin(def, { net: ctx.net, signal: null })
+    .then(function (ret) {
+      log.info(
+        'airdrop skin restore on pause. skin=%d;ok=%s;code=%s',
+        def,
+        !!(ret && ret.ok),
+        ret && ret.code,
+      );
+    })
+    .catch(function (err) {
+      log.warn('airdrop skin restore threw. skin=%d', def, err);
+    });
+}
+
+/**
+ * 切换活动期模块暂停状态：关闭/恢复下田、打野、集结三模块，并同步活动城皮。
+ * @param {boolean} on true=暂停并撤队，false=恢复
+ */
+function updateHold(on) {
+  on = !!on;
+  if (moduleHold !== on) {
+    moduleHold = on;
+    log.info('airdrop modules %s. ids=%s', on ? 'held' : 'released', WITHHOLD_MODULE_IDS.join(','));
+    try {
+      reactor.refresh();
+    } catch (err) {
+      log.warn('airdrop refresh gates threw', err);
+    }
+  }
+  syncSkin();
+}
+
+/**
+ * 撤回合法的本人非 6 级采集/打野/集结队伍（904），逐条间隔 2s 规避限流。
+ * 904 失败只记录并加入 tried，避免每拍重复。
+ */
+async function withdrawTeams() {
+  if (!cfg.autoWithdraw || !moduleHold) return;
+  var ctx = ctxRef;
+  if (!ctx || !alive()) return;
+  var ms = await march.list();
+  if (!ctx || !alive() || !moduleHold || !cfg.autoWithdraw) return;
+  var targets = [];
+  for (var i = 0; i < ms.length; i++) {
+    var m = ms[i];
+    if (!shouldWithdrawMarch(m)) continue;
+    if (withdrawTried.has(m.id)) continue;
+    targets.push(m);
+  }
+  for (var j = 0; j < targets.length; j++) {
+    var one = targets[j];
+    withdrawTried.add(one.id);
+    var ret = await march.recall(one.id);
+    if (!ret || !ret.ok) {
+      log.info(
+        'airdrop withdraw failed. marchId=%s;type=%d;code=%s',
+        one.id,
+        one.type | 0,
+        ret && ret.code,
+      );
+    } else {
+      log.info(
+        'airdrop withdraw. marchId=%s;type=%d;x=%s;y=%s',
+        one.id,
+        one.type | 0,
+        one.target?.x,
+        one.target?.y,
+      );
+    }
+    if (!alive()) return;
+    if (j < targets.length - 1) await sleep(2000, ctxRef && ctxRef.signal);
+  }
+}
+
+// ── 空投活动结束后的领奖与兑换商城（1172 / 860） ─────────────────────────
+
+/**
+ * 当前服务器日键（毫秒）；不可用返回 0。
+ * @returns {number}
+ */
+function currentDayKey() {
+  try {
+    var d = Number(gameData.serverDayStartMs());
+    return d > 0 ? d : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+/**
+ * 读回领奖/兑换持久态（单飞；成功后缓存到内存 rewardState）。
+ * @returns {Promise<boolean>}
+ */
+async function ensureRewardState() {
+  if (rewardLoaded) return true;
+  if (!rewardLoading) {
+    rewardLoading = (async function () {
+      try {
+        var saved = await storage.data.get(REWARD_STATE_KEY);
+        if (saved && typeof saved === 'object') {
+          rewardState = {
+            windowEnd: Number(saved.windowEnd) || 0,
+            windowDay: Number(saved.windowDay) || 0,
+            claimDay: Number(saved.claimDay) || 0,
+            exchangeDay: Number(saved.exchangeDay) || 0,
+            rowsDay: Number(saved.rowsDay) || 0,
+            localNums:
+              saved.localNums && typeof saved.localNums === 'object' ? saved.localNums : {},
+          };
+        }
+        if (obsWindowEnd > 0 && obsWindowDay > 0) {
+          if (
+            obsWindowDay > rewardState.windowDay ||
+            (obsWindowDay === rewardState.windowDay && obsWindowEnd > rewardState.windowEnd)
+          ) {
+            rewardState.windowEnd = obsWindowEnd;
+            rewardState.windowDay = obsWindowDay;
+          }
+        }
+        rewardLoaded = true;
+        return true;
+      } catch (err) {
+        log.warn('airdrop reward state load failed. err=%s', (err && err.message) || err);
+        return false;
+      } finally {
+        rewardLoading = null;
+      }
+    })();
+  }
+  return rewardLoading;
+}
+
+/**
+ * 持久化领奖/兑换状态（storage.data 数据 blob，与配置隔离）。
+ * @returns {Promise<void>}
+ */
+async function persistRewardState() {
+  try {
+    await storage.data.set(REWARD_STATE_KEY, rewardState);
+  } catch (err) {
+    log.warn('airdrop reward state save failed. err=%s', (err && err.message) || err);
+  }
+}
+
+/**
+ * 记录“今天这轮空投窗的结束时间”（仅当窗口已开始且起始落在当前服务器日）。
+ * 窗口结束后 rewardCycle 以它为信号触发自动领奖。
+ * 注意：游戏本地 AirDropData 可能预置尚未开始的窗口，必须忽略未来窗口，避免把今日未来窗当作已观察窗而漏掉前一天窗口。
+ * @param {{start:number,end:number}|null} win 1024 / 本地 AirDropData 窗口
+ */
+function observeWindow(win) {
+  if (!win || !(win.end > win.start)) return;
+  var day = currentDayKey();
+  if (!day) return;
+  var now = Number(gameData.serverTime());
+  if (!(now > 0) || win.start > now) return; // 未开始的窗口不记录
+  if (win.start * 1000 < day) return; // 非今日窗口，避免拿昨日窗口误触发
+  if (obsWindowEnd === win.end && obsWindowDay === day) {
+    return;
+  }
+  obsWindowEnd = win.end;
+  obsWindowDay = day;
+  if (rewardLoaded && rewardState.windowDay !== day) {
+    rewardState.windowEnd = win.end;
+    rewardState.windowDay = day;
+    persistRewardState();
+  } else if (rewardLoaded && rewardState.windowEnd !== win.end) {
+    rewardState.windowEnd = win.end;
+    rewardState.windowDay = day;
+    persistRewardState();
+  }
+}
+
+/**
+ * 读 CONVERT 配置表行（主键=atarget 行 id；times=每日上限、needItem=消耗串）。
+ * @param {number} tid 兑换行 id
+ * @returns {object|null}
+ */
+function convertRow(tid) {
+  try {
+    return l10n.tableRow('CONVERT', String(tid)) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * 兑换排序面板标签解析：行 id → 奖励道具名 ×数量（每次兑换所需空投）。
+ * @param {number|string} tid 行 id
+ * @returns {Array<{id:number,name:string}>}
+ */
+function exchangeResolve(tid) {
+  var id = Number(tid);
+  var meta = AIRDROP_EXCHANGE_META[id];
+  if (!meta) return [{ id: id, name: '未知商品' }];
+  var label;
+  try {
+    var r = item.fromReward(meta.rewardId);
+    label = item.label(r.itemId || meta.item, r.rawName);
+  } catch (e) {
+    label = '';
+  }
+  if (!label) label = '未知道具';
+  var row = convertRow(id);
+  var cost = parseNeedList(row && row.needItem).find((n) => Number(n.id) === AIRDROP_CURRENCY_ITEM);
+  var price = cost ? '需' + cost.count + '个空投' : '价格未知';
+  return [{ id: id, name: label + ' ×' + meta.num + '（' + price + '）' }];
+}
+
+/**
+ * 发送一条 V1 JSON 领奖/兑换协议并归一化，异常返回 null。
+ * @param {number} cmd 命令号
+ * @param {object} body 载荷
+ * @returns {Promise<object|null>}
+ */
+async function sendRewardCmd(cmd, body) {
+  var ctx = ctxRef;
+  if (!ctx || !ctx.net || !alive()) return null;
+  try {
+    return await ctx.net.send(cmd, body);
+  } catch (err) {
+    log.warn('airdrop reward cmd %d threw. err=%s', cmd, (err && err.message) || err);
+    return null;
+  }
+}
+
+/**
+ * 领取空投活动奖励：1172 {id:0}（用户确认该协议即领奖，返回 4400019×2000）。
+ * @returns {Promise<object|null>}
+ */
+async function claimReward() {
+  return sendRewardCmd(CMD_CLAIM_AIRDROP_REWARD, { id: 0 });
+}
+
+/**
+ * 轮询等待某道具余额满足断言（服务端响应后背包/推送可能有数百毫秒延迟）。
+ * @param {number} itemId 道具 id
+ * @param {function(number):boolean} ok 余额断言
+ * @param {number} timeoutMs 超时
+ * @returns {Promise<boolean>} 是否在超时内满足
+ */
+async function waitItemAmount(itemId, ok, timeoutMs) {
+  var deadline = Date.now() + timeoutMs;
+  while (true) {
+    if (ok(item.amount(itemId))) return true;
+    if (Date.now() >= deadline) return false;
+    if (!alive()) return false;
+    await sleep(200, ctxRef && ctxRef.signal);
+  }
+}
+
+/**
+ * 按背包和商城余量兑换。服务器日键只用于限购缓存，不决定是否执行。
+ */
+async function exchangeSelected() {
+  var ctx = ctxRef;
+  var order = cfg.exchangeOrder;
+  if (!order.length || !(item.amount(AIRDROP_CURRENCY_ITEM) > 0)) return;
+  var parsed = parseAirdropActivity(activityHub.getByUiType(AIRDROP_UI_TYPE));
+  if (!parsed || !parsed.rows.length || parsed.currency !== AIRDROP_CURRENCY_ITEM) return;
+  var cycleDay = currentDayKey() || rewardState.rowsDay;
+  if (rewardState.rowsDay !== cycleDay) {
+    rewardState.rowsDay = cycleDay;
+    rewardState.localNums = {};
+    exchangeRejects = {};
+    exchangeRejectDay = cycleDay;
+    await persistRewardState();
+  }
+  if (exchangeRejectDay !== cycleDay) {
+    exchangeRejectDay = cycleDay;
+    exchangeRejects = {};
+  }
+  var rowByTid = {};
+  for (var i = 0; i < parsed.rows.length; i++) rowByTid[parsed.rows[i].tid] = parsed.rows[i];
+  var missingTable = false;
+  for (var oi = 0; oi < order.length; oi++) {
+    if (!alive() || ctx !== ctxRef || !cfg.autoExchange || order !== cfg.exchangeOrder) return;
+    var tid = Number(order[oi]);
+    var row = rowByTid[tid];
+    if (!row) continue;
+    var cfgRow = convertRow(tid);
+    if (!cfgRow) {
+      missingTable = true;
+      if (!exchangeMissingLogged) {
+        exchangeMissingLogged = true;
+        log.warn('airdrop exchange CONVERT row missing. tid=%d', tid);
+      }
+      continue;
+    }
+    var needList = parseNeedList(cfgRow.needItem);
+    var amounts = {};
+    for (var ni = 0; ni < needList.length; ni++) {
+      amounts[needList[ni].id] = item.amount(Number(needList[ni].id));
+    }
+    var plan = exchangeStep(row, cfgRow, amounts, rewardState.localNums[tid] || 0);
+    if (!plan) continue;
+    if (plan.num <= 0) {
+      log.debug(
+        'airdrop exchange skip: insufficient currency. tid=%d;exchanged=%d/%d;need=%s',
+        tid,
+        plan.exchanged,
+        plan.limit,
+        cfgRow.needItem,
+      );
+      continue;
+    }
+    log.info(
+      'airdrop exchange attempt. aid=%d;tid=%d;num=%d;exchanged=%d/%d',
+      parsed.aid,
+      tid,
+      plan.num,
+      plan.exchanged,
+      plan.limit,
+    );
+    var beforeAmounts = {};
+    for (var bi = 0; bi < plan.needList.length; bi++) {
+      beforeAmounts[plan.needList[bi].id] = item.amount(Number(plan.needList[bi].id));
+    }
+    var ret = await sendRewardCmd(CMD_GET_CONVERT_REWARD, {
+      aid: parsed.aid,
+      tid: tid,
+      convertNum: plan.num,
+    });
+    if (!alive() || ctx !== ctxRef || !ret || ret.code === CODE_NOT_SENT) return;
+    if (!ret.ok) {
+      exchangeRejects[tid] = (exchangeRejects[tid] || 0) + 1;
+      log.warn(
+        'airdrop exchange rejected. tid=%d;num=%d;code=%s;try=%d',
+        tid,
+        plan.num,
+        ret.code,
+        exchangeRejects[tid],
+      );
+      if (exchangeRejects[tid] < 2) return;
+      continue;
+    }
+    exchangeRejects[tid] = 0;
+    var d = payloadOf(ret);
+    var authoritative = d && typeof d === 'object' ? Number(d.num) : NaN;
+    var nowNum =
+      Number.isFinite(authoritative) && authoritative >= 0
+        ? authoritative
+        : plan.exchanged + plan.num;
+    rewardState.localNums[tid] = nowNum;
+    await persistRewardState();
+    log.info('airdrop exchange ok. tid=%d;num=%d;now=%d/%d', tid, plan.num, nowNum, plan.limit);
+    // 等货币扣减推送落地再处理下一优先级，避免 10401 延迟导致多兑
+    for (var wi = 0; wi < plan.needList.length; wi++) {
+      var need = plan.needList[wi];
+      var beforeVal = Number(beforeAmounts[need.id]) || 0;
+      var expectMax = beforeVal - need.count * plan.num;
+      var landed = await waitItemAmount(
+        Number(need.id),
+        (function (cap) {
+          return function (v) {
+            return v <= cap;
+          };
+        })(expectMax),
+        2000,
+      );
+      if (!alive()) return;
+      if (!landed) {
+        log.warn(
+          'airdrop exchange inventory settle timeout. tid=%d;need=%s;expect<=%d;now=%d',
+          tid,
+          need.id,
+          expectMax,
+          item.amount(Number(need.id)),
+        );
+        return;
+      }
+    }
+    await sleep(200, ctx.signal);
+  }
+  if (!missingTable) exchangeMissingLogged = false;
+}
+
+/** 领奖的窗口、重试和防重条件均不限制兑换。 */
+async function rewardCycleRun() {
+  var cycle = rewardCycle;
+  if (!alive() || !(await ensureRewardState()) || !alive() || cycle !== rewardCycle)
+    return REWARD_POLL_MS;
+  if (cfg.autoClaim) await claimForWindow();
+  if (alive() && cycle === rewardCycle && cfg.autoExchange) await exchangeSelected();
+  return REWARD_POLL_MS;
+}
+
+async function claimForWindow() {
+  var now = gameData.serverTime();
+  if (!(now > 0)) return REWARD_POLL_MS;
+  var today = currentDayKey();
+  if (!(today > 0)) return REWARD_POLL_MS;
+
+  // 观察当前/本地持有的空投窗（observeWindow 只接受已开始且归属当前日的窗口）
+  var w = infoWindow && infoWindow.end > infoWindow.start ? infoWindow : null;
+  if (!w) {
+    var local = airDropApi.airDropInfo();
+    if (local && local.end > local.start) w = { start: local.start, end: local.end };
+  }
+  if (w && now >= w.start) observeWindow(w);
+  // 合并本次观测到的窗口（重载后由 obs 带入持久态；不拿旧观测覆盖更新的窗口记录）
+  if (
+    obsWindowEnd > 0 &&
+    obsWindowDay > 0 &&
+    obsWindowDay >= rewardState.windowDay &&
+    (rewardState.windowDay !== obsWindowDay || rewardState.windowEnd !== obsWindowEnd)
+  ) {
+    rewardState.windowDay = obsWindowDay;
+    rewardState.windowEnd = obsWindowEnd;
+    await persistRewardState();
+    if (!alive()) return REWARD_POLL_MS;
+  }
+
+  // 选当前最近已结束窗口：今天窗已结束优先今天，否则在今天 21:00 窗开始前补处理前一天窗口
+  var actSnap = parseAirdropActivity(activityHub.getByUiType(AIRDROP_UI_TYPE));
+  var target = resolveRewardWindow({
+    now: now,
+    today: today,
+    obsDay: obsWindowDay,
+    obsEnd: obsWindowEnd,
+    stateDay: rewardState.windowDay,
+    stateEnd: rewardState.windowEnd,
+    actStart: actSnap ? actSnap.start : 0,
+    actEnd: actSnap ? actSnap.end : 0,
+  });
+  if (!target) return REWARD_POLL_MS;
+  if (rewardState.windowDay !== target.day || rewardState.windowEnd !== target.end) {
+    rewardState.windowDay = target.day;
+    rewardState.windowEnd = target.end;
+    await persistRewardState();
+    if (!alive()) return REWARD_POLL_MS;
+    log.info(
+      'airdrop reward window selected. day=%d;end=%d;source=%s',
+      target.day,
+      target.end,
+      target.source,
+    );
+  }
+  if (now < target.end + REWARD_AFTER_END_DELAY_MS / 1000) return REWARD_POLL_MS;
+
+  var cycleDay = target.day;
+  if (claimRejectDay === cycleDay && Date.now() < claimRetryAt) return;
+  if (cfg.autoClaim && rewardState.claimDay !== cycleDay) {
+    var currencyBefore = item.amount(AIRDROP_CURRENCY_ITEM);
+    var ret = await claimReward();
+    if (!alive()) return REWARD_POLL_MS;
+    if (!ret || ret.code === CODE_NOT_SENT) return REWARD_POLL_MS;
+    if (ret.ok) {
+      rewardState.claimDay = cycleDay;
+      await persistRewardState();
+      if (!alive()) return REWARD_POLL_MS;
+      var d = payloadOf(ret);
+      var summary = '-';
+      var gain = 0;
+      try {
+        if (d && Array.isArray(d.items)) {
+          d.items.forEach(function (x) {
+            if (Number(x.itemId) === AIRDROP_CURRENCY_ITEM) {
+              gain += Number(x.itemCount) || 0;
+            }
+          });
+          summary =
+            d.items
+              .map(function (x) {
+                return String(x.itemId) + '×' + String(x.itemCount);
+              })
+              .join(',') || '-';
+        }
+      } catch (e) {}
+      log.info('airdrop reward claimed. day=%d;items=%s', cycleDay, summary);
+      if (gain > 0) {
+        var expect = currencyBefore + gain;
+        var landed = await waitItemAmount(
+          AIRDROP_CURRENCY_ITEM,
+          function (v) {
+            return v >= expect;
+          },
+          5000,
+        );
+        if (!alive()) return REWARD_POLL_MS;
+        if (!landed) {
+          log.warn(
+            'airdrop reward inventory settle timeout. before=%d;expect=%d;now=%d',
+            currencyBefore,
+            expect,
+            item.amount(AIRDROP_CURRENCY_ITEM),
+          );
+        }
+      }
+    } else {
+      if (claimRejectDay !== cycleDay) {
+        claimRejectDay = cycleDay;
+        claimRejects = 0;
+      }
+      claimRejects++;
+      log.info(
+        'airdrop reward claim rejected. day=%d;code=%s;try=%d',
+        cycleDay,
+        ret.code,
+        claimRejects,
+      );
+      claimRetryAt = Date.now() + REWARD_POLL_MS;
+    }
+  }
+}
+
+/**
+ * 挂载活动 hub（活动配置/10904 推送更新），用于拿 ActivityAirDrop 的 atarget 商城快照。
+ * 仅 autoClaim/autoExchange 任一开启时懒建循环并挂载；都关时释放，避免多一份 841 周期与看门狗。
+ */
+function attachRewardHub() {
+  if (!rewardCycle) {
+    rewardCycle = createCycle({
+      log: log,
+      alive: function () {
+        return alive() && (cfg.autoClaim || cfg.autoExchange);
+      },
+      run: rewardCycleRun,
+      fallback: REWARD_POLL_MS,
+      label: 'airdropReward',
+    });
+  }
+  if (rewardHubDetach) return;
+  rewardHubDetach = activityHub.attach({ label: 'airdropSupply', scanIntervalMs: 300000 });
+  rewardHubUnwatch = activityHub.watch(
+    function (a) {
+      return !!a && a.showUiType === AIRDROP_UI_TYPE;
+    },
+    function () {
+      if (alive() && rewardCycle) rewardCycle.kick();
+    },
+    { label: 'airdropSupply' },
+  );
+  if (alive() && rewardCycle) rewardCycle.kick();
+}
+
+/** 卸载活动 hub 订阅（pause / 两个开关都关）。 */
+function detachRewardHub() {
+  if (rewardHubUnwatch) {
+    rewardHubUnwatch();
+    rewardHubUnwatch = null;
+  }
+  if (rewardHubDetach) {
+    rewardHubDetach();
+    rewardHubDetach = null;
+  }
+  if (rewardCycle) {
+    rewardCycle.dispose();
+    rewardCycle = null;
+  }
+}
+
+/** 按配置同步领奖/兑换 hub 订阅；已有 hub 时配置热更也立即唤醒一轮，避免干等下一个 60s 轮询。 */
+function syncRewardHub() {
+  if (!alive()) return;
+  if (cfg.autoClaim || cfg.autoExchange) {
+    var hadHub = !!rewardHubDetach;
+    attachRewardHub();
+    if (hadHub && rewardCycle) rewardCycle.kick();
+  } else {
+    detachRewardHub();
+  }
+}
+
+/**
  * 接收点位（AirDropData 种子/901 复查/推送共用）。
  * @param {object} p 归一点位
  */
@@ -179,23 +943,64 @@ function posOf(p) {
 
 /** 1024 的 infos 是全量快照；空数组清空，缺字段时不覆盖同一活动的推送。 */
 function applySnapshot(data) {
-  if (!data || data.start == null || !(+data.end > +data.start)) return;
+  if (!data || data.start == null || data.end == null) return;
   var start = +data.start;
   var end = +data.end;
+  if (!(end > start) && !(start === 0 && end === 0)) return;
+  clearNextWake();
+  infoQueryAt = Date.now();
+  if (start === 0 && end === 0) {
+    pointMap.clear();
+    snapshotReady = false;
+    infoWindow = { start, end };
+    var now = gameData.serverTime();
+    var next = Number(data.next);
+    if (now > 0 && Number.isSafeInteger(next) && next > now && next < 1e10) {
+      infoWindow.next = next;
+      scheduleNextWake(now);
+    }
+    return;
+  }
   if (start !== infoWindow.start || end !== infoWindow.end || Array.isArray(data.infos))
     pointMap.clear();
   infoWindow = { start, end };
+  snapshotReady = true;
   if (!Array.isArray(data.infos)) return;
   for (var row of data.infos) {
     if (row && row.state != null) putPoint(airDropApi.normalizePoint(row));
   }
-  infoQueryAt = Date.now();
   log.info('airdrop snapshot. start=%d;end=%d;points=%d', start, end, pointMap.size);
+}
+
+function clearNextWake() {
+  if (nextWake !== null) ctxRef.clearTimeout(nextWake);
+  nextWake = null;
+}
+
+/** 按服务器秒唤醒；定时器提前触发时由巡检重新校时。 */
+function scheduleNextWake(now) {
+  if (nextWake !== null) return;
+  var delay = Math.min((infoWindow.next - now) * 1000, 2147483647);
+  nextWake = ctxRef.setTimeout(() => {
+    nextWake = null;
+    tick();
+  }, delay);
 }
 
 /** 每次激活主动同步一次，之后复用游戏自身查询和推送。 */
 async function activityWindow() {
   var now = Date.now();
+  if (infoWindow.next) {
+    var serverNow = gameData.serverTime();
+    if (!(serverNow > 0)) return infoWindow;
+    if (serverNow < infoWindow.next) {
+      scheduleNextWake(serverNow);
+      return infoWindow;
+    }
+    infoQueryAt = -Infinity;
+    clearNextWake();
+    delete infoWindow.next;
+  }
   if (now - infoQueryAt < INFO_QUERY_GAP_MS) return infoWindow;
   infoQueryAt = now;
   var signal = ctxRef.signal;
@@ -350,7 +1155,13 @@ async function accelerate(marchIdStr, arriveSec, target) {
     if (!alive()) break;
     if (!(arrive > 0)) break;
     var remain = arrive - gameData.serverTime();
-    var which = nextAccelItem(remain, target, item.amount(normal) > 0, item.amount(advanced) > 0);
+    var which = nextAccelItem(
+      remain,
+      target,
+      item.amount(normal) > 0,
+      item.amount(advanced) > 0,
+      cfg.accelMode,
+    );
     if (!which) {
       log.debug(
         'airdrop accel stop. marchId=%s;remain=%ds;target=%ds',
@@ -420,7 +1231,7 @@ async function dispatch(p, tier) {
       uid === gameData.myUidStr() &&
       day === gameData.serverDayStartMs() &&
       server === airDropApi.serverId() &&
-      infoWindow.start < now &&
+      infoWindow.start <= now &&
       now < infoWindow.end &&
       current?.state === 0 &&
       current.point === p.point &&
@@ -484,7 +1295,7 @@ async function dispatch(p, tier) {
     mi.marchArrive != null ? mi.marchArrive : '-',
   );
   var arriveSec = +mi.marchArrive;
-  if (s.seconds > 0 && arriveSec > 0) {
+  if (shouldAccelerate(cfg, s.seconds, arriveSec)) {
     accelerate(String(mi.marchId), arriveSec, s.seconds).catch(function (err) {
       log.warn('airdrop accel threw. marchId=%s', mi.marchId, err);
     });
@@ -500,10 +1311,12 @@ async function round() {
   var win = await activityWindow();
   if (!alive()) return;
   var now = gameData.serverTime();
-  if (!win || !(now > 0) || !(win.start < now && now < win.end)) {
+  if (!win || !(now > 0) || !(win.start <= now && now < win.end)) {
+    updateHold(false);
     note('outside-window');
     return;
   }
+  observeWindow(win);
   var signal = ctxRef.signal;
   var counts = await dailyCounts();
   if (signal.aborted || !alive()) return;
@@ -521,12 +1334,27 @@ async function round() {
   }
   if (lastCounts && lastCounts.day !== counts.day) handledIds.clear();
   lastCounts = counts;
+  var points = Array.from(pointMap.values());
+  var holdWanted = shouldHoldModules({
+    autoWithdraw: cfg.autoWithdraw,
+    windowActive: true,
+    snapshotReady: snapshotReady,
+    settings: settings(),
+    counts: counts,
+    points: points,
+    handledIds: handledIds,
+  });
+  updateHold(holdWanted);
+  if (holdWanted) {
+    await withdrawTeams();
+    if (signal.aborted || !alive()) return;
+  }
   var tier = pickTier(settings(), [counts.normal, counts.gold]);
   if (tier < 0) {
     note('daily-limit-reached');
     return;
   }
-  var list = candidates(Array.from(pointMap.values()), handledIds, tier);
+  var list = candidates(points, handledIds, tier);
   if (!list.length) {
     note(tier === TIER_GOLD ? 'no-gold-point' : 'no-normal-point');
     return;
@@ -552,6 +1380,11 @@ async function round() {
  */
 async function tick() {
   if (!alive() || busy) return;
+  // 基地/大厅等非大世界场景只跑领奖兑换循环（rewardCycle 自驱），不拉空投点也不派兵/暂停模块
+  if (worldState.place() !== 'world') {
+    if (moduleHold) updateHold(false);
+    return;
+  }
   busy = true;
   var signal = ctxRef.signal;
   try {
@@ -575,6 +1408,7 @@ function onPointPush(e) {
     var old = pointMap.get(p.id);
     if (old && old.state === p.state && old.item === p.item && old.point === p.point) return;
     putPoint(p);
+    snapshotReady = true;
     tick();
   } catch (err) {
     log.warn('airdrop push handler threw', err);
@@ -616,6 +1450,10 @@ function toModuleCfg(c) {
     var n = Number(v);
     return n >= 0 ? n | 0 : -1;
   };
+  var normSkin = function (v) {
+    var n = Number(v);
+    return Number.isInteger(n) && n >= 0 ? n : SKIN_UNSET;
+  };
   return {
     normalActive: !!src.normalActive,
     normalPreset: norm(src.normalPreset),
@@ -627,6 +1465,17 @@ function toModuleCfg(c) {
     goldStrict: !!src.goldStrict,
     goldCount: src.goldCount == null ? 1 : +src.goldCount | 0,
     goldSeconds: src.goldSeconds == null ? 10 : +src.goldSeconds | 0,
+    autoWithdraw: !!src.autoWithdraw,
+    accelMode: normalizeAccelMode(src.accelMode),
+    useSkinSwap: !!src.useSkinSwap,
+    defaultSkin: normSkin(src.defaultSkin),
+    eventSkin: normSkin(src.eventSkin),
+    autoClaim: !!src.autoClaim,
+    autoExchange: !!src.autoExchange,
+    exchangeOrder: activeExchangeOrder(
+      Array.isArray(src.exchangeOrder) ? src.exchangeOrder : AIRDROP_EXCHANGE_IDS,
+      Array.isArray(src.exchangeOff) ? src.exchangeOff : [],
+    ),
   };
 }
 
@@ -637,7 +1486,7 @@ function toModuleCfg(c) {
 function configure(c) {
   if (c) cfg = c;
   log.info(
-    'airdrop cfg. normal=%s/%d/%d/%ds gold=%s/%d/%d/%ds',
+    'airdrop cfg. normal=%s/%d/%d/%ds gold=%s/%d/%d/%ds withdraw=%s accel=%s skin=%s/%d/%d claim=%s exchange=%s/%s',
     cfg.normalActive,
     cfg.normalPreset,
     cfg.normalCount,
@@ -646,7 +1495,17 @@ function configure(c) {
     cfg.goldPreset,
     cfg.goldCount,
     cfg.goldSeconds,
+    cfg.autoWithdraw,
+    cfg.accelMode,
+    cfg.useSkinSwap,
+    cfg.defaultSkin,
+    cfg.eventSkin,
+    cfg.autoClaim,
+    cfg.autoExchange,
+    (cfg.exchangeOrder || []).join(','),
   );
+  syncSkin();
+  syncRewardHub();
 }
 
 /**
@@ -661,9 +1520,46 @@ function install(ctx) {
   busy = false;
   pendingAck = null;
   infoWindow = { start: 0, end: 0 };
-  infoQueryAt = 0;
+  infoQueryAt = -Infinity;
   lastCounts = null;
   lastReason = '';
+  moduleHold = false;
+  withdrawTried = new Set();
+  snapshotReady = false;
+  skinTarget = null;
+  rewardState = {
+    windowEnd: 0,
+    windowDay: 0,
+    claimDay: 0,
+    exchangeDay: 0,
+    rowsDay: 0,
+    localNums: {},
+  };
+  rewardLoaded = false;
+  rewardLoading = null;
+  obsWindowEnd = 0;
+  obsWindowDay = 0;
+  claimRejects = 0;
+  claimRejectDay = 0;
+  claimRetryAt = 0;
+  exchangeRejects = {};
+  exchangeRejectDay = 0;
+  exchangeMissingLogged = false;
+  rewardHubDetach = null;
+  rewardHubUnwatch = null;
+  if (rewardCycle) {
+    rewardCycle.dispose();
+    rewardCycle = null;
+  }
+  if (!holdGateInstalled) {
+    holdGateInstalled = true;
+    reactor.registerGate({
+      id: 'airdropHold',
+      ok: function (spec) {
+        return !(moduleHold && WITHHOLD_MODULE_IDS.indexOf(spec.id) >= 0);
+      },
+    });
+  }
   return true;
 }
 
@@ -674,10 +1570,19 @@ function install(ctx) {
 function run(ctx) {
   ctxRef = ctx;
   pointMap.clear();
-  infoQueryAt = 0;
+  infoQueryAt = -Infinity;
+  moduleHold = false;
+  withdrawTried.clear();
+  snapshotReady = false;
   var local = airDropApi.airDropInfo();
   infoWindow = { start: local ? local.start : 0, end: local ? local.end : 0 };
-  if (local) local.points.forEach(putPoint);
+  if (local) {
+    local.points.forEach(putPoint);
+    snapshotReady = true;
+    if (local.start > 0 && local.end > local.start) {
+      observeWindow({ start: local.start, end: local.end });
+    }
+  }
   ctx.on.resp(CMD_GET_AIRDROP_INFO, function (ev) {
     if (ev.status === 0) applySnapshot(payloadOf(ev.data));
   });
@@ -694,6 +1599,7 @@ function run(ctx) {
   ctx.setInterval(function () {
     tick();
   }, POLL_MS);
+  syncRewardHub();
   tick();
 }
 
@@ -701,20 +1607,33 @@ function run(ctx) {
  * 暂停：清在等应答的点击（避免挂到下次激活），台账保留到下次激活（同一会话继续）。
  */
 function pause() {
+  clearNextWake();
   if (pendingAck) pendingAck.resolve(null);
   pendingAck = null;
   busy = false;
+  if (moduleHold) {
+    moduleHold = false;
+    log.info('airdrop modules released. reason=pause');
+    try {
+      reactor.refresh();
+    } catch (err) {
+      log.warn('airdrop refresh gates threw', err);
+    }
+  }
+  detachRewardHub();
+  restoreSkinOnPause();
 }
 
 /**
- * 向 reactor 注册：世界图 + 本服（homeland）内生效；派行军，故战斗演出模式下暂停。
+ * 向 reactor 注册：基地/大世界都激活以支持活动结束后的领奖与兑换；只有 world 场景 tick 才处理空投点/派兵。
+ * 派行军，故战斗演出模式下暂停。
  */
 reactor.register({
   id: 'airdropSupply',
   label: '空投补给',
   storageKey: 'pocketcc.feat.airdropSupply',
   symbols: ['dataCenter?', 'gameTools?', 'eventIds?'],
-  places: ['world'],
+  places: ['base', 'world'],
   kinds: ['homeland'],
   offInCombat: true,
   defaults: {
@@ -729,6 +1648,15 @@ reactor.register({
     goldStrict: false,
     goldCount: 1,
     goldSeconds: 10,
+    autoWithdraw: false,
+    accelMode: 0,
+    useSkinSwap: false,
+    defaultSkin: SKIN_UNSET,
+    eventSkin: SKIN_UNSET,
+    autoClaim: false,
+    autoExchange: false,
+    exchangeOrder: AIRDROP_EXCHANGE_IDS.slice(),
+    exchangeOff: [],
   },
   fields: [
     {
@@ -743,6 +1671,57 @@ reactor.register({
       emptyText: function () {
         return '—';
       },
+    },
+    {
+      key: 'autoWithdraw',
+      type: 'checkbox',
+      label: '自动撤队',
+      section: '自动撤队',
+    },
+    {
+      key: '_autoWithdrawNote',
+      type: 'note',
+      section: '自动撤队',
+      text: '勾选后：空投活动内有可拉空投时，暂停自动下田、自动打野、联盟集结，并撤回非6级采集、打野、集结队伍；次数打满、地图无可拉空投或活动结束自动恢复。',
+    },
+    {
+      key: 'accelMode',
+      type: 'select',
+      options: accelOptions,
+      label: '加速策略',
+      section: '加速设置',
+    },
+    {
+      key: '_accelModeNote',
+      type: 'note',
+      section: '加速设置',
+      text: '普通和金色空投共用策略，各自设置目标秒数。优先大加速时，小加速一次就能达标则用小；优先小加速时，小加速用完才用大。',
+    },
+    {
+      key: 'useSkinSwap',
+      type: 'checkbox',
+      label: '使用换城皮',
+      section: '城皮切换',
+    },
+    {
+      key: 'defaultSkin',
+      type: 'select',
+      label: '默认城皮',
+      section: '城皮切换',
+      options: skinOptions,
+    },
+    {
+      key: 'eventSkin',
+      type: 'select',
+      label: '活动城皮',
+      section: '城皮切换',
+      options: skinOptions,
+    },
+    {
+      key: '_airdropSkinNote',
+      type: 'note',
+      section: '城皮切换',
+      text: '勾选且两张城皮都已选择并不同才生效：空投活动有可拉空投时换到活动城皮，次数打满或地图已无可拉空投时换回默认城皮。',
     },
     {
       key: 'goldActive',
@@ -807,6 +1786,39 @@ reactor.register({
       step: 1,
       section: '普通空投',
       placeholder: '0=不加速（只耗加速道具，不用钻石）',
+    },
+    {
+      key: 'autoClaim',
+      type: 'checkbox',
+      label: '自动领奖',
+      section: '领奖与兑换',
+      secCollapsible: true,
+      secCollapsed: true,
+    },
+    {
+      key: 'autoExchange',
+      type: 'checkbox',
+      label: '自动兑换',
+      section: '领奖与兑换',
+    },
+    {
+      key: 'exchangeOrder',
+      type: 'sortlist',
+      label: '兑换优先级',
+      section: '领奖与兑换',
+      checkable: true,
+      offKey: 'exchangeOff',
+      all: function () {
+        return AIRDROP_EXCHANGE_IDS.slice();
+      },
+      resolve: exchangeResolve,
+      hint: '只兑换勾选的商品，拖拽可调整优先级。余额不足时跳过该商品，补充空投币后可继续兑换。',
+    },
+    {
+      key: '_airdropRewardNote',
+      type: 'note',
+      section: '领奖与兑换',
+      text: '自动领奖：空投结束后领取，成功后不重复领取。自动兑换：只要背包空投币足够且商城有可兑额度就兑换，不限时段，无需参与活动或先领奖。',
     },
   ],
   toModuleCfg: toModuleCfg,

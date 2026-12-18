@@ -132,6 +132,13 @@ function recomputeAll() {
   for (const entry of entries.values()) recompute(entry);
 }
 
+/**
+ * 立即按当前门控状态重算全部条目。供 feat 自行切换运行时门控（如活动期临时暂停某些模块）后调用。
+ */
+function refresh() {
+  recomputeAll();
+}
+
 // 战斗模式切换 → 重算所有功能门控（mode 门控读最新 combat 态）
 bus.on(EVT.MODE_CHANGE, recomputeAll);
 // 世界态翻转（Kind/Place/Phase/gen/crossMap 任一）→ 重算所有功能门控（world 门控读 world-state 快照，含秘境 kind===pab 隔离）。
@@ -291,4 +298,4 @@ function list() {
 /**
  * 调度中枢对外接口面（唯一导出）
  */
-export const reactor = { register, setConfig, registerGate, isRunning, isEnabled, list };
+export const reactor = { register, setConfig, registerGate, refresh, isRunning, isEnabled, list };

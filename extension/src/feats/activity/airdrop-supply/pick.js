@@ -99,22 +99,3 @@ export function nearest(list, posOf, origin) {
   }
   return best;
 }
-
-/**
- * 下一支加速道具：普通 520001 缩短剩余 25%（剩 75%），高级 520002 缩短 50%（剩 50%）。
- * 普通一发可达标就用普通（更省），否则用高级逼近；都无货返回 0（停手，绝不走钻石）。
- * @param {number} remainSec 当前剩余秒
- * @param {number} targetSec 目标剩余秒（<=0 表示不加速）
- * @param {boolean} hasNormal 背包有普通加速
- * @param {boolean} hasAdvanced 背包有高级加速
- * @returns {'normal'|'advanced'|0}
- */
-export function nextAccelItem(remainSec, targetSec, hasNormal, hasAdvanced) {
-  var target = Number(targetSec) || 0;
-  var remain = Number(remainSec) || 0;
-  if (!(target > 0) || !(remain > target)) return 0;
-  if (hasNormal && remain * 0.75 <= target) return 'normal';
-  if (hasAdvanced) return 'advanced';
-  if (hasNormal) return 'normal';
-  return 0;
-}

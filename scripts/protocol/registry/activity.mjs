@@ -27,6 +27,11 @@ export default [
     usages: [
       {
         name: 'CMD_GET_CONVERT_REWARD',
+        feat: 'airdrop-supply',
+        file: 'feats/activity/airdrop-supply/constants.js',
+      },
+      {
+        name: 'CMD_GET_CONVERT_REWARD',
         feat: 'bargain-shop',
         file: 'feats/activity/bargain-shop/constants.js',
       },
@@ -85,6 +90,20 @@ export default [
         name: 'CMD_GET_GUN_FIGHT_USER_REWARD',
         feat: 'launch-silo',
         file: 'feats/activity/launch-silo/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1172,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_CLAIM_AIRDROP_REWARD',
+        feat: 'airdrop-supply',
+        file: 'feats/activity/airdrop-supply/constants.js',
       },
     ],
   },
