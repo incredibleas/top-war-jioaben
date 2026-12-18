@@ -115,6 +115,30 @@ test('雷达包含奖励：按实例预览，元素宝箱精确匹配，多选�
   assert.ok(pick({ preset: 1, reward_type_16: true }));
 });
 
+test('雷达直领：不匹配保留，清空筛选恢复；已执行实例改筛选后仍领，替换后不继承', () => {
+  const started = new Map();
+  const task = { id: '100', taskId: 4178, state: ST_FINISH };
+  const opts = {
+    tableRow: (table) => (table === 'radar_event' ? { reward_v2: 1 } : {}),
+    getTools: () => ({ default: { ParseRewardToRewardItemList: () => [{ ItemId: 324001 }] } }),
+  };
+  const chest = normalize({ reward_id_99910101: true });
+  const crystal = normalize({ reward_id_324001: true });
+  const eligible = (t) => mod.canClaim(t, chest, started, null, opts);
+  assert.equal(eligible(task), false);
+  assert.equal(mod.canClaim(task, crystal, started, null, opts), true);
+  assert.equal(mod.canClaim(task, crystal, started, null, { tableRow: () => null }), false);
+  assert.equal(mod.canClaim(task, normalize({}), started, null, opts), true);
+  started.set(task.id, task.taskId);
+  assert.equal(eligible(task), true);
+  assert.equal(mod.canClaim(task, chest, started, task.id, opts), false);
+  assert.equal(eligible({ ...task, state: 2 }), false);
+  assert.equal(eligible({ ...task, taskId: 4180 }), false);
+  assert.equal(eligible({ ...task, id: '101' }), false);
+  started.delete(task.id);
+  assert.equal(eligible(task), false);
+});
+
 test('normalize：产出 {preset, minStamina, darkAction}（四类任务恒定开启、旧存档开关字段一律忽略），preset 取整钳 [0,8]、非法值归 0=不派兵；minStamina 取整钳非负并钳上界；darkAction 仅认 attack、其余含缺省归 rally', () => {
   assert.deepEqual(normalize({}), { preset: 0, minStamina: 0, darkAction: 'rally' });
 
