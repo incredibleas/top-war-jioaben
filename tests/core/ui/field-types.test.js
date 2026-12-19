@@ -509,8 +509,8 @@ const FR_FD = {
     { value: 16, label: '雷神', short: '雷' },
   ],
   presetOptions: [
-    { value: 1, label: '预设1' },
-    { value: 2, label: '预设2' },
+    { value: 1, label: '战斗1' },
+    { value: 2, label: '战斗2' },
   ],
 };
 /** farmrules ctx stub：c 带 enabled/intentEnabled，box.closest('.pc-sec')→sec→enCb，commit/refresh/syncChecks 计数 spy */
@@ -1289,6 +1289,30 @@ test('T4 buildFieldsHTML：显式 type:number + zeroUnlimited（0 → 留空 + �
   assert.match(html, /value=""/);
 });
 
+test('T4 buildFieldsHTML：number prefix/suffix 端点常显（完整地址包住可编辑端口）', () => {
+  configs['ft-affix'] = { p: 7391 };
+  const f = {
+    fields: [
+      {
+        key: 'p',
+        type: 'number',
+        label: '本机端口',
+        prefix: 'http://127.0.0.1:',
+        suffix: '/log',
+        min: 1,
+        max: 65535,
+        step: 1,
+      },
+    ],
+  };
+  const html = buildFieldsHTML('ft-affix', f);
+  assert.match(html, /class="pc-row pc-affixrow"/);
+  assert.match(html, /class="pc-affixwrap"/);
+  assert.match(html, />http:\/\/127\.0\.0\.1:</);
+  assert.match(html, />\/log</);
+  assert.match(html, /input type="number" data-id="ft-affix" data-key="p"[^>]*value="7391"/);
+});
+
 // checkbox 事件级
 function cbCtx(checked) {
   const calls = { commit: 0, refresh: 0 };
@@ -1388,7 +1412,7 @@ test('number：百分比显示上下界，保存时同步说明，重新渲染�
   const { ctx, calls } = numCtx(fd, { n: 80 }, { n: 80 });
   assert.match(
     numberType.render(80, fd, ctx.c, 'refill'),
-    /min="1" max="100" step="1".*value="80"> %.*下限为 80%/,
+    /min="1" max="100" step="1".*value="80"><span class="pc-affix">%<\/span>.*下限为 80%/,
   );
   for (const [value, expected] of [
     ['101', 100],
@@ -1591,6 +1615,61 @@ test('button click：onClick 同步抛错 → catch 复原', () => {
   btnEv().run({ target: btn, stopPropagation: () => {} }, { c: {}, fd });
   assert.equal(btn.disabled, false);
   assert.equal(btn.textContent, '刷新');
+});
+
+test('button confirmLabel：首点只武装不触发 onClick，再点一次才执行', async () => {
+  const btn = btnStub('清空全部');
+  let clicked = 0;
+  const fd = {
+    key: 'clear',
+    label: '清空全部',
+    confirmLabel: '再点一次确认',
+    confirmMs: 3000,
+    busyText: '清理中',
+    onClick: () => {
+      clicked++;
+      return Promise.resolve();
+    },
+  };
+  const ev = { target: btn, stopPropagation: () => {} };
+  btnEv().run(ev, { c: {}, fd });
+  assert.equal(clicked, 0);
+  assert.equal(btn.disabled, false);
+  assert.equal(btn.textContent, '再点一次确认');
+  btnEv().run(ev, { c: {}, fd });
+  assert.equal(clicked, 1);
+  assert.equal(btn.disabled, true);
+  assert.equal(btn.textContent, '清理中');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(btn.disabled, false);
+  assert.equal(btn.textContent, '清空全部');
+});
+
+test('button confirmLabel：武装后超时自动回退原标签且不执行，重新点击需再次确认', async () => {
+  const btn = btnStub('清空全部');
+  let clicked = 0;
+  const fd = {
+    key: 'clear',
+    label: '清空全部',
+    confirmLabel: '再点一次确认',
+    confirmMs: 20,
+    onClick: () => {
+      clicked++;
+    },
+  };
+  const ev = { target: btn, stopPropagation: () => {} };
+  btnEv().run(ev, { c: {}, fd });
+  assert.equal(clicked, 0);
+  assert.equal(btn.textContent, '再点一次确认');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(btn.textContent, '清空全部');
+  assert.equal(clicked, 0);
+  btnEv().run(ev, { c: {}, fd });
+  assert.equal(clicked, 0);
+  assert.equal(btn.textContent, '再点一次确认');
+  btnEv().run(ev, { c: {}, fd });
+  assert.equal(clicked, 1);
 });
 
 // text refreshText 钩子 + note 静态
@@ -2339,7 +2418,7 @@ test('queueskillsType：展开时才 fd.get 现算渲染（分节 + 等级角标
   assert.ok(head.isOpen && head.attrs['aria-expanded'] === 'true');
   const html = body.innerHTML;
   assert.ok(html.includes('pc-fqsec'));
-  assert.ok(html.includes('预设5 · 金'));
+  assert.ok(html.includes('战斗5 · 金'));
   assert.ok(html.includes('pc-fqlv">120</span>')); // 英雄等级移为头像右下角标
   assert.ok(html.includes('pc-fqavwrap s5')); // 5 星头像金边框
   assert.ok(html.includes('pc-fqavwrap s4')); // 4 星头像紫边框
@@ -2402,7 +2481,7 @@ test('queueskillsType：展开态跨 rebuild 恢复（assemble 直接展开+重�
   queueskillsType.assemble(rebuilt.box, ctxOpen);
   assert.equal(rebuilt.body.hidden, false); // 直接恢复展开
   assert.equal(reads, 2); // 恢复时重渲（新鲜数据）
-  assert.ok(rebuilt.body.innerHTML.includes('预设5 · 金'));
+  assert.ok(rebuilt.body.innerHTML.includes('战斗5 · 金'));
 
   // 图标失败回退：桩环境 loadManager 缺失 → heroIcon.load 回 '' → img 保持 hidden 露文字占位
   const imgs = rebuilt.body.querySelectorAll('img[data-iconload]');

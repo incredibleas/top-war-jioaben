@@ -43,6 +43,12 @@ import {
   pickShipEntries,
   int64String,
 } from './ship-model.js';
+import {
+  SHIP_ENTRY_TTL_MS,
+  MARCH139_TTL_MS,
+  snapshotShipLedgers,
+  mergeShipLedgerSnapshot,
+} from './ship-ledger.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=GLOBALMAP） */
 const log = createLog('GLOBALMAP');
@@ -51,15 +57,15 @@ const log = createLog('GLOBALMAP');
 const GEOM_KEY = 'pocketcc.map.geom';
 /** @type {string} 横竖屏列宽比例存储键（UID 命名空间下） */
 const COL_WIDTH_KEY = 'pocketcc.map.colWidths';
+/** @type {string} 轮次账本存储键（UID 命名空间下独立键）：页面刷新后回灌 21380/139 锚点 */
+const SLOT_SHIP_LEDGER = 'map.world.shipLedger';
+/** 账本变更后的落盘去抖：扫描期间 901 marchList 高频入账，合并成一次写 */
+const LEDGER_PERSIST_DEBOUNCE_MS = 1000;
+/** 139 条目 seenMs 续写落盘的最小间隔：避免同一批行军反复刷同一份快照 */
+const LEDGER_SEEN_RENEW_MS = 30 * 1000;
 
 /** 夺宝船在 901 快照里消失超该时长即移出列表（活动结束的残留点位不再展示/查询）。 */
 const SHIP_STALE_MS = 5 * 60 * 1000;
-
-/** 21380 进入账本保留时长：覆盖 t0→进入 max 442s + 往返余量。 */
-const SHIP_ENTRY_TTL_MS = 10 * 60 * 1000;
-
-/** 139 行军账本保留时长：覆盖单船全生命周期（实测 9~13 分钟）。 */
-const MARCH139_TTL_MS = 15 * 60 * 1000;
 
 /** @type {object|null} reactor 上下文 */
 var ctxRef = null;
@@ -75,6 +81,12 @@ var lastVk = 0;
 var shipEntryLedger = new Map();
 /** @type {Map<string,{arriveMs:number,seenMs:number}>} 139 行军账本：marchId → 到达宝藏点时刻（与 133 飞船 marchId 同源）。 */
 var march139Ledger = new Map();
+/** @type {?number} 账本落盘去抖定时器（pause 时立即 flush 并清掉） */
+var ledgerPersistTimer = null;
+/** @type {boolean} 账本是否有未落盘变更 */
+var ledgerDirty = false;
+/** @type {boolean} 是否已从盘上回灌账本（读取失败复位，下次 activate 重试） */
+var ledgerLoaded = false;
 /** @type {?number} 可见期视角轮询定时器（ctx 托管句柄；兜底：SERVER_VIEW_CHANGE 常量取不到/事件漏收） */
 var pollTimer = null;
 /** @type {?number} 护盾过滤激活期的实体重建定时器（ctx 托管句柄；每分钟重判跨档） */
@@ -158,17 +170,46 @@ function targetVk() {
 /**
  * 按桶刷新进度/状态文案（数据时间/新鲜度均为当前区口径）。
  * @param {number} vk 视角桶
+ * @param {number} [stampOverride] 显式更新时间戳（落盘异步，onDone/停扫当刻用 Date.now() 取准）
  */
-function refreshBucket(vk) {
+function refreshBucket(vk, stampOverride) {
   if (!overlay) return;
-  const total = scanner.progress().total;
+  const key = vk || 0;
+  const p = scanner.progress();
+  const curK = scanner.currentK();
   const running = scanner.isRunning();
-  const bm = mapStore.bucketMeta(vk || 0);
-  const n = mapStore.size(vk || 0);
-  overlay.setProgress(
-    { done: bm.done ? total || 0 : 0, total: total || 0, running },
-    `已存 ${n} 点`,
-  );
+  const sameBucket = !curK || curK === key;
+  const fallbackTotal = SCAN_GRID.nx * SCAN_GRID.ny;
+  const total = p.total > 0 ? p.total : fallbackTotal;
+  const bm = mapStore.bucketMeta(key);
+  const n = mapStore.size(key);
+  const bmTs = Number(bm.ts) || 0;
+  const stamp = Number(stampOverride) > 0 ? Number(stampOverride) : bmTs;
+  let done = 0;
+  let stopped = false;
+  let runningView = false;
+  if (running && sameBucket) {
+    runningView = true;
+    done = p.done || 0;
+  } else if (sameBucket && p.total > 0 && p.done > 0 && p.done < p.total) {
+    // 半途停止（含重扫停在完成前）：保留本轮已推进块数，标「已停止」
+    done = p.done;
+    stopped = true;
+  } else if (bm.done) {
+    // 完成过的桶（含重扫停在 0 块时回退到上次完成态）
+    done = total;
+  } else if (n > 0) {
+    done = sameBucket ? p.done || 0 : 0;
+    stopped = true;
+  }
+  overlay.setProgress({
+    done,
+    total,
+    running: runningView,
+    count: n,
+    updatedAt: stamp,
+    stopped,
+  });
 }
 
 /**
@@ -176,8 +217,11 @@ function refreshBucket(vk) {
  * @param {number} vk 视角桶服号（0=不过滤降级）
  */
 function applyView(vk) {
-  lastVk = vk | 0;
+  const next = vk | 0;
+  const changed = next !== lastVk;
+  lastVk = next;
   if (!overlay) return;
+  if (changed && overlay.clearPointState) overlay.clearPointState();
   if (overlay.view) {
     overlay.view.setActiveVk(lastVk || null);
     overlay.view.setClassifyCtx(classifyCtx());
@@ -199,10 +243,7 @@ function onViewChange(k) {
   if (nk <= 0 || nk === lastVk) return;
   if (scanner.isRunning() && scanner.currentK() !== nk) {
     scanner.stop();
-    if (overlay) {
-      overlay.setProgress(scanner.progress(), `已存 ${mapStore.size(nk)} 点`);
-      overlay.toast('已切区，扫描停止');
-    }
+    if (overlay) overlay.toast('已切区，扫描停止');
   }
   applyView(nk);
   if (overlay) overlay.toast('视角切到 区 ' + nk);
@@ -376,16 +417,24 @@ function ingestMarchList(data) {
   const list = data && Array.isArray(data.marchList) ? data.marchList : null;
   if (!list || !list.length) return;
   const now = Date.now();
+  let changed = false;
   for (const m of list) {
     if (!m || Number(m.marchType) !== 139) continue;
     const id = int64String(m.marchId);
     const arrive = Number(m.marchArrive) || 0;
     if (!id || !arrive) continue;
-    march139Ledger.set(id, { arriveMs: arrive * 1000, seenMs: now });
+    const prev = march139Ledger.get(id);
+    const arriveMs = arrive * 1000;
+    if (!prev || prev.arriveMs !== arriveMs || now - prev.seenMs >= LEDGER_SEEN_RENEW_MS)
+      changed = true;
+    march139Ledger.set(id, { arriveMs, seenMs: now });
   }
+  const before = march139Ledger.size;
   for (const [id, v] of march139Ledger) {
     if (now - v.seenMs > MARCH139_TTL_MS) march139Ledger.delete(id);
   }
+  if (march139Ledger.size !== before) changed = true;
+  if (changed) scheduleShipLedgerPersist();
 }
 
 /**
@@ -406,7 +455,48 @@ function recordShipEntry(sid, ts) {
   list.push(at);
   const floor = at - SHIP_ENTRY_TTL_MS;
   while (list.length && list[0] < floor) list.shift();
+  scheduleShipLedgerPersist();
   return true;
+}
+
+/** 记脏并去抖落盘（变更高频时合并写；pause 时立即 flush）。 */
+function scheduleShipLedgerPersist() {
+  ledgerDirty = true;
+  if (ledgerPersistTimer) return;
+  ledgerPersistTimer = setTimeout(() => {
+    ledgerPersistTimer = null;
+    flushShipLedger();
+  }, LEDGER_PERSIST_DEBOUNCE_MS);
+}
+
+/** 立即落盘账本快照（无变更不写；失败只告警，内存账本不受影响）。 */
+function flushShipLedger() {
+  if (ledgerPersistTimer) {
+    clearTimeout(ledgerPersistTimer);
+    ledgerPersistTimer = null;
+  }
+  if (!ledgerDirty) return;
+  ledgerDirty = false;
+  const snap = snapshotShipLedgers(shipEntryLedger, march139Ledger, Date.now());
+  Promise.resolve(storage.slot.set(SLOT_SHIP_LEDGER, snap)).catch((err) =>
+    log.warn('ship ledger persist failed: %s', err && err.message),
+  );
+}
+
+/** 页面刷新/扩展重载后首次 activate 从盘上回灌账本；并入新条目后重绑当前行并刷新列表。 */
+function loadShipLedger() {
+  if (ledgerLoaded) return;
+  ledgerLoaded = true;
+  Promise.resolve(storage.slot.get(SLOT_SHIP_LEDGER))
+    .then((d) => {
+      if (!mergeShipLedgerSnapshot(shipEntryLedger, march139Ledger, d, Date.now())) return;
+      for (const row of listShips.values()) applyShipEntry(row);
+      if (overlay && overlay.isListOpen()) refreshListThrottled();
+    })
+    .catch((err) => {
+      ledgerLoaded = false; // UID 命名空间未就绪等：下次 activate 再试，别把「读不到」当「盘上没数据」
+      log.debug('ship ledger load failed: %s', err && err.message);
+    });
 }
 
 function shipRow(e, env) {
@@ -651,6 +741,7 @@ async function clearAllBuckets() {
   if (scanner.isRunning()) scanner.stop();
   // 停扫只阻止下一块；等最后一块 901 完成归并/清扫，否则迟到应答会在清盘后重新写回。
   await scanner.whenIdle();
+  scanner.resetProgress();
   if (listRefreshTimer) {
     clearTimeout(listRefreshTimer);
     listRefreshTimer = null;
@@ -664,6 +755,7 @@ async function clearAllBuckets() {
   log.info('cleared all. zones=%d points=%d', zones, total);
   if (!overlay) return; // 浮层未建（功能未启用）：盘已清，无需重铺视图
   if (overlay.view) overlay.view.markEntitiesDirty();
+  if (overlay.clearPointState) overlay.clearPointState();
   overlay.toast(`已清空全部区数据（${zones} 区 · ${total} 点）`);
   ensureBucket(targetVk());
 }
@@ -695,20 +787,18 @@ function startScan() {
       onBlock: (b, _added) => {
         if (!overlay) return;
         const view = overlay.view;
-        const n = mapStore.size(scanner.currentK());
         // 注意：不在此处 markEntitiesDirty——数据已入库但由扫波前跨块边线时才释放显示（render 内部驱动），避免波还没扫到数据就现身
         if (view) view.setCurrentBlock(b.cx0, b.cy0, b.cw, b.ch, b.i, b.j);
-        overlay.setProgress(scanner.progress(), `已存 ${n} 点`);
+        refreshBucket(scanner.currentK() || vk);
         refreshListBlock(b);
       },
       onProgress: () => {
-        if (overlay)
-          overlay.setProgress(scanner.progress(), `已存 ${mapStore.size(scanner.currentK())} 点`);
+        refreshBucket(scanner.currentK() || lastVk);
       },
       onDone: () => {
         if (!overlay) return;
         cancelListRefresh();
-        refreshBucket(scanner.currentK() || lastVk);
+        refreshBucket(scanner.currentK() || lastVk, Date.now());
         overlay.toast('全图扫描完成');
         refreshList();
       },
@@ -720,8 +810,53 @@ function startScan() {
       overlay.view.setDwell(cfg.dwellMs + Math.floor((cfg.jitterMs | 0) / 2));
     // 主网格同步为定标固定格（与队列同一几何源 SCAN_GRID）
     if (overlay && overlay.view) overlay.view.setGrid(SCAN_GRID);
-    overlay && overlay.setProgress(scanner.progress(), '扫描中…');
+    refreshBucket(scanner.currentK() || vk);
   }
+}
+
+/** 起扫块生效：同步地图虚线框与左上角徽标，并提示生效时机。 */
+function applyStartBlock(i, j) {
+  startBlock = { i: i | 0, j: j | 0 };
+  if (overlay && overlay.setStartBlock) overlay.setStartBlock(startBlock);
+  else if (overlay && overlay.view) overlay.view.setStartBlock(startBlock);
+  if (overlay)
+    overlay.toast(
+      scanner.isRunning()
+        ? `起扫块 (${startBlock.i},${startBlock.j}) · 下次扫描生效`
+        : `起扫块 (${startBlock.i},${startBlock.j}) · 将从此块向外环扩扫描`,
+    );
+}
+
+/** 取消起扫块。 */
+function clearStartBlock() {
+  startBlock = null;
+  if (overlay && overlay.setStartBlock) overlay.setStartBlock(null);
+  else if (overlay && overlay.view) overlay.view.setStartBlock(null);
+  if (overlay) overlay.toast('已取消起扫块');
+}
+
+/** 清空当前区点位：停扫并等在飞块收手后清内存/落盘，复位扫描进度与界面选中态。 */
+function clearCurrentBucket() {
+  const vk = lastVk || 0;
+  const finish = () => {
+    const n = mapStore.clearBucket(vk);
+    scanner.resetProgress();
+    scanReqLog.length = 0;
+    if (listRefreshTimer) {
+      clearTimeout(listRefreshTimer);
+      listRefreshTimer = null;
+    }
+    Promise.resolve(mapStore.persist(true)).catch(() => {});
+    if (overlay && overlay.view) overlay.view.markEntitiesDirty();
+    if (overlay) {
+      if (overlay.clearPointState) overlay.clearPointState();
+      overlay.toast('已清空本区点位（' + n + '）');
+      applyView(vk);
+    }
+  };
+  if (scanner.isRunning()) scanner.stop();
+  if (scanner.isBusy()) scanner.whenIdle().then(finish);
+  else finish();
 }
 
 /**
@@ -763,10 +898,10 @@ function makeHandlers() {
     onStartScan: startScan,
     onStopScan: () => {
       scanner.stop();
-      if (overlay) {
-        const n = mapStore.size(scanner.currentK() || lastVk);
-        overlay.setProgress(scanner.progress(), `已存 ${n} 点`);
-      }
+      const k = scanner.currentK() || lastVk;
+      const p = scanner.progress();
+      const partial = p.total > 0 && p.done > 0 && p.done < p.total;
+      refreshBucket(k, partial && mapStore.size(k) > 0 ? Date.now() : 0);
     },
     onFilterChange: (f) => {
       if (!overlay || !overlay.view || !f) return;
@@ -796,16 +931,7 @@ function makeHandlers() {
       // 网格按 level 1 回点窗定标（SCAN_GRID），切档会破坏对齐：锁定不再生效
       if (overlay) overlay.toast('高度已固定为 1（网格按该档定标），切档已禁用');
     },
-    onClearPoints: () => {
-      const vk = lastVk || 0;
-      const n = mapStore.clearBucket(vk);
-      Promise.resolve(mapStore.persist(true)).catch(() => {});
-      if (overlay && overlay.view) overlay.view.markEntitiesDirty();
-      if (overlay) {
-        overlay.toast('已清空本区点位（' + n + '）');
-        applyView(vk);
-      }
-    },
+    onClearPoints: clearCurrentBucket,
     onPick: (cx, cy) => {
       if (!overlay || !overlay.view) return;
       // 跳转 z 参：优先点自身服号（跨区城坐标以它家原点计），无则用当前视角桶
@@ -816,21 +942,14 @@ function makeHandlers() {
     },
     onCellContext: (i, j) => {
       // 再右键同一块 = 取消选择；选中只影响下一次 startScan（在飞队列不变）
-      if (startBlock && startBlock.i === i && startBlock.j === j) {
-        startBlock = null;
-        if (overlay && overlay.view) overlay.view.setStartBlock(null);
-        if (overlay) overlay.toast('已取消起扫块');
-        return;
-      }
-      startBlock = { i, j };
-      if (overlay && overlay.view) overlay.view.setStartBlock(startBlock);
-      if (overlay)
-        overlay.toast(
-          scanner.isRunning()
-            ? `起扫块 (${i},${j}) · 下次扫描生效`
-            : `起扫块 (${i},${j}) · 将从此块向外环扩扫描`,
-        );
+      if (startBlock && startBlock.i === i && startBlock.j === j) clearStartBlock();
+      else applyStartBlock(i, j);
     },
+    onCellPick: (i, j) => {
+      // 触屏/地图「起扫点」拾取模式：点图直接选中该起扫块
+      applyStartBlock(i, j);
+    },
+    onStartBlockClear: clearStartBlock,
     onListPick: (cx, cy, k) => {
       locateCell(cx, cy, k || null, true);
     },
@@ -962,6 +1081,7 @@ function configure(partial) {
  */
 function run(ctx) {
   ctxRef = ctx;
+  loadShipLedger();
   buildTerrainBase();
   ctx.on.req(CMD_GET_WORLD_INFO, (ev) => {
     if (!scanner.isBusy() || !ev || typeof ev.ts !== 'number') return;
@@ -1000,14 +1120,15 @@ function run(ctx) {
  * 暂停：复位两个托管定时器的模块句柄。定时器本体已由 reactor 代清（ctx.clearInterval 对已清句柄 no-op），
  * 这里必须置 null——否则 startVkPoll/startShieldTimer 的幂等守卫会拿陈旧句柄挡住 resume 后重启。
  * 可见性驱动的 start/stop 语义不变，托管只是 pause 兜底（离开世界态时 onVisibleChange 未必触发）。
+ * 轮次账本不随 pause 清空：切区/回城会重建 NWorldMap 触发 pause→activate，清掉会让切回后的船
+ * 失去 arrive/entry 锚点（轮次退化雪花粗估）；过期由 TTL 老化负责，这里只把未落盘变更立即落盘。
  */
 function pause() {
   stopVkPoll();
   stopShieldTimer();
   cancelListRefresh();
   scanReqLog.length = 0;
-  shipEntryLedger = new Map();
-  march139Ledger = new Map();
+  flushShipLedger();
   if (intel) intel.reset();
 }
 
@@ -1037,6 +1158,8 @@ reactor.register({
       type: 'button',
       section: '持久化',
       label: '清空全部区数据（内存 + 磁盘）',
+      confirmLabel: '再点一次确认清空全部区',
+      confirmMs: 3000,
       busyText: '清理中…',
       onClick: clearAllBuckets,
     },
