@@ -2,18 +2,19 @@
 // 从 core/ui.js 迁出。CSS 见 panel-css，坐标原语见 icon-pos，面板骨架见 panel，事件绑定见 wire。
 // 卡片来自 core/menu.js：组卡片（主闸门 + 展开子项 checkbox）/ 功能卡片（启用 checkbox + 可展开详细字段）。
 // 换号（UID 变化）由 player.js 走整页 reload，无需 in-place 刷新；仅登录卡死降级补载时监听 player.configs-reloaded 回写控件。
-import { storage } from '../storage.js';
+import { storage, isStorageContextInvalidated } from '../storage.js';
 import { bus, EVT } from '../bus.js';
 import { getUid } from '../player.js';
 import { configs, findFeature, applyFeature } from '../registry.js';
-import { gameData, l10n } from '../game-api.js';
+import { gameData } from '../game-api.js';
 import { shouldBadge } from '../update.js';
 import { fetchSnapshot, runSource, updateSnapshot } from '../update-client.js';
 import { iconSVG } from './icon-svg.js';
 import { isCombat, setCombatMode } from '../mode.js';
-import { iconSize, POS_KEY, LOG_MAX_ROWS, LOG_AUTO_EXPORT_KEY } from './consts.js';
+import { iconSize, POS_KEY } from './consts.js';
 import { PANEL_CSS } from './panel-css.js';
-import { clampPos, rescuePos, readIconPos } from './icon-pos.js';
+import { clampPos, rescuePos, readIconPos, clampPanelPos } from './icon-pos.js';
+import { installPanelDrag } from './panel-drag.js';
 import {
   buildPanelHTML,
   buildUpdateBanner,
@@ -25,21 +26,20 @@ import {
   rerenderFeatureCard,
   rerenderUpdateSys,
   syncControls,
-  buildWorldStatus,
   buildDiamondStatus,
-  findMenuNode,
 } from './panel.js';
-import { formatPanelLog } from './log-i18n.js';
-import { buildLogExportNdjson, buildLogSource, logExportFileName } from './log-export.js';
 import { wirePanel, wireControls } from './wire.js';
 import { mountTheme } from './theme.js';
-import { worldState } from '../world/state.js';
-import { hostKind } from '../host.js';
-import { addLogListener, createLog } from '../log.js';
-import { normalizePort } from '../dashcam-endpoint.js';
-import { saveLogToDashcam } from '../dashcam-log-export.js';
+import { mountRunLogOverlay } from './run-log-overlay.js';
+import { dashcamAvailable, hostKind, isMobileTouchExtHost } from '../host.js';
+import { installMobileTouchUI } from '../mobile-touch.js';
+import { installSelectDropdown } from '../select-menu.js';
 
-const logUI = createLog('UI', { quiet: true });
+/** 扩展重载后旧页面的存储桥已断：面板顶部只读警告（不自动刷新、不打断游戏进程） */
+const CTX_LOST_BANNER_HTML =
+  '<div class="pc-upd" data-tone="warn" role="alert">' +
+  '<div class="pc-upd-msg">扩展已重载，请刷新页面</div>' +
+  '</div>';
 
 /**
  * 挂载浮动图标与面板（Shadow DOM 隔离）。幂等：已挂载则直接返回。
@@ -102,22 +102,39 @@ export async function mountUI() {
   renderIcon();
   bus.on(EVT.MODE_CHANGE, renderIcon);
 
+  // 行为日志浮窗与全局 Ctrl+L 先挂好：面板卡片「唤出」在 buildPanelHTML 时按 feature.panelOpen 是否存在渲染按钮。
+  // 行为日志独立于运行日志（dashcam）开关与系统日志等级，面板停用不再关闭浮窗。
+  const runLog = mountRunLogOverlay();
+  const dashcamFeature = findFeature('dashcam');
+  if (dashcamFeature) {
+    dashcamFeature.panelOpen = () => {
+      runLog.toggle();
+      bus.emit(EVT.PANEL_CLOSE);
+    };
+  }
   const panel = document.createElement('div');
   panel.id = 'pc-panel';
-  // 手机端完全保持旧版样式：安卓 App / 粗指针触屏 / 窄视口初始挂载时走旧版 TAB + 分区卡片布局（自动高度、横向 TAB 条）；
-  // 桌面浏览器扩展走新版固定窗口（1000×700、固定居中不可拖动、左两级树 + 右功能设置区）。
-  const legacyUI =
+  // 共享 TAB 骨架和容器宽度档位；桌面保持本地固定居中，移动端继续锚定浮动图标。
+  const anchoredPanel =
     hostKind() === 'android' ||
+    isMobileTouchExtHost() ||
     (typeof window.matchMedia === 'function' &&
       (window.matchMedia('(pointer: coarse)').matches ||
         window.matchMedia('(max-width: 560px)').matches));
-  panel.className = legacyUI ? 'pc-panel pc-legacy' : 'pc-panel';
+  panel.className = anchoredPanel ? 'pc-panel' : 'pc-panel pc-centered';
+  panel.dataset.host = dashcamAvailable() ? 'desktop' : 'ios';
   panel.hidden = true;
-  panel.innerHTML = buildPanelHTML(legacyUI);
+  panel.innerHTML = buildPanelHTML();
 
   root.appendChild(icon);
   root.appendChild(panel);
   document.body.appendChild(host);
+  // 三端统一：面板内 <select> 一律改走自绘下拉（配色跟随 .pc-panel 主题 token，系统原生弹层不再出现）。
+  // 移动触控层安装时会用自身缩放系数再次调用（幂等，更新 --u 来源）。
+  installSelectDropdown(root);
+  // 移动触控扩展宿主（iOS Orion 等）复用与 Android 一致的触控交互层：缩放/图标收敛，并为自绘下拉注入缩放档。
+  // Android App 由 mobile-ui.js 安装同一份共享模块，并保留返回键/长按原生菜单等壳专有行为。
+  if (isMobileTouchExtHost()) installMobileTouchUI();
 
   // 不支持键盘覆盖模式的浏览器会在软键盘弹出时触发 resize。输入期间锁住面板高度并跳过重排，
   // 防止 placePanel 重新测量高度、移动窗口或让输入框失焦；键盘收起后再恢复正常自适应。
@@ -134,7 +151,7 @@ export async function mountUI() {
     if (editingUnlockTimer) clearTimeout(editingUnlockTimer);
     editingUnlockTimer = null;
     if (editingLayoutLocked) return;
-    panel.style.maxHeight = `${panel.getBoundingClientRect().height}px`;
+    panel.style.maxHeight = `${panel.offsetHeight}px`;
     editingLayoutLocked = true;
   });
   panel.addEventListener('focusout', () => {
@@ -149,350 +166,6 @@ export async function mountUI() {
 
   wirePanel(panel);
 
-  // 桌面端右侧底部运行日志区：订阅 core/log 本地日志流，经 log-i18n 转成中文任务描述后滚动展示
-  // （英文模板/代码标识符不进界面，debug 调度细节不收）。手机端旧版布局没有日志区，不注册监听。
-  // 监听回调只做极薄入队：面板可见时按帧合并 flush（一帧只落一次 DOM + 一次滚动），收起期间只入有界缓冲、
-  // 展开时一次补渲染——不在业务 log.info 的同步调用栈里做格式化/DOM 构造/强制回流。
-  // 重复日志合并计数，已达上限/已全部完成等终态当天只播报一次。
-  const logList = legacyUI ? null : panel.querySelector('#pc-loglist');
-  /** @type {null|(() => void)} 把积压日志立即渲染到日志区（展开面板时补渲染收起期间的记录） */
-  let flushPanelLogs = null;
-  if (logList) {
-    const pad2 = (n) => String(n).padStart(2, '0');
-    const logResolve = {
-      featureLabel: (id) => {
-        const f = findFeature(id);
-        return f && f.label;
-      },
-      groupLabel: (id) => {
-        const n = findMenuNode(id);
-        return n && n.label;
-      },
-      // 宝箱/道具 id → 游戏字典中文名（如假面舞会的藏宝图/机甲/复合资源）；取不到由 log-i18n 静态兜底
-      itemLabel: (id) => {
-        const k = String(id == null ? '' : id);
-        if (!/^\d+$/.test(k)) return '';
-        try {
-          const row = l10n.tableRow('item', k);
-          const key = row && (row.name || row.itemName);
-          if (key) {
-            const t = l10n.text(String(key));
-            if (t && t !== String(key)) return t;
-          }
-          const t2 = l10n.text('item_name_' + k);
-          return t2 && t2 !== 'item_name_' + k ? t2 : '';
-        } catch (e) {
-          return '';
-        }
-      },
-    };
-    /** @type {Map<string,{row:Element,time:Element,msg:Element,count:number}>} 已展示日志行（同键合并，跨交错行也不重复） */
-    const logRows = new Map();
-    /** @type {WeakMap<Element,string>} 行节点 → 合并键：超限裁剪时 O(1) 反查同步删表项，免全表扫描 */
-    const rowKeys = new WeakMap();
-    /** @type {WeakMap<Element,{ts:number,mod:string,msg:string,count:number,sources:Set<string>}>} 行节点 → 导出元数据 */
-    const rowMeta = new WeakMap();
-    /** @type {Map<string,Element>} 终态行节点（跨日同键再次播报时移除旧行；终态不参与重复合并） */
-    const onceRows = new Map();
-    /** @type {Set<string>} 当日已播报过的终态日志键（已达上限/已全部完成只展示一次，防刷屏） */
-    const onceShown = new Set();
-    /** @type {string} onceShown 所属本地日期（跨日自动清空，次日重新播报） */
-    let onceDay = '';
-    const dayOf = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-    /** @type {?Element} 「暂无运行日志」占位节点：首行落地时移除一次，之后不再每行 querySelector */
-    let logEmptyEl = logList.querySelector('.pc-logempty');
-    /** @type {Array<{ts:number,lvl:string,mod:string,msg:string}>} 待渲染日志队列（收起期间只入队，上限同展示行数） */
-    const pendingLogs = [];
-    let logFlushScheduled = false;
-    let autoExport = false;
-    const scheduleFrame =
-      typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame
-        : (fn) => setTimeout(fn, 30);
-
-    /**
-     * 收集日志区当前全部行（按显示顺序旧→新）的导出数据与对应 DOM 节点
-     * @returns {{rows:Array<{ts:number,mod:string,msg:string,count:number,sources:string[]}>, elements:Element[]}}
-     */
-    const snapshotLogRows = () => {
-      const rows = [];
-      const elements = [];
-      for (const row of logList.querySelectorAll('.pc-logrow')) {
-        const meta = rowMeta.get(row);
-        if (!meta) continue;
-        rows.push({
-          ts: meta.ts,
-          mod: meta.mod,
-          msg: meta.msg,
-          count: meta.count,
-          sources: Array.from(meta.sources),
-        });
-        elements.push(row);
-      }
-      return { rows, elements };
-    };
-
-    const LOG_EMPTY_HTML = '<div class="pc-logempty">暂无运行日志</div>';
-    const warnExportFail = (e) => {
-      logUI.warn('log export failed: %s', e instanceof Error ? e.message : String(e));
-    };
-
-    /** 浏览器下载后备落点（dashcam 服务未运行时） */
-    const saveViaBrowserDownload = (ndjson, name) => {
-      const url = URL.createObjectURL(
-        new Blob([ndjson], { type: 'application/x-ndjson;charset=utf-8' }),
-      );
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = name;
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-    };
-
-    /**
-     * 保存导出 NDJSON：默认交本机 dashcam 写入 pocketcc/dashcam/store；服务不可用时退化到浏览器下载。
-     * @returns {Promise<boolean>} 是否已保存
-     */
-    const saveExportLog = async (ndjson, name) => {
-      const lc = configs.logRecord;
-      const nc = configs.netRecord;
-      const port = normalizePort(lc && lc.port != null ? lc.port : nc ? nc.port : undefined);
-      try {
-        await saveLogToDashcam({ name, ndjson, port });
-        return true;
-      } catch (e) {
-        logUI.warn(
-          'dashcam export unavailable (%s), fallback to browser download.',
-          e instanceof Error ? e.message : String(e),
-        );
-        try {
-          saveViaBrowserDownload(ndjson, name);
-          return true;
-        } catch (e2) {
-          warnExportFail(e2);
-          return false;
-        }
-      }
-    };
-
-    /** 清空日志区 DOM 与内存索引（手动清空用） */
-    const clearLogArea = () => {
-      logList.innerHTML = LOG_EMPTY_HTML;
-      logEmptyEl = logList.querySelector('.pc-logempty');
-      pendingLogs.length = 0;
-      logRows.clear();
-      onceRows.clear();
-      onceShown.clear();
-    };
-
-    /** 手动导出：导出当前日志区全部行，不清空 */
-    const exportLogs = async () => {
-      const snap = snapshotLogRows();
-      if (!snap.rows.length) return 0;
-      try {
-        const ndjson = buildLogExportNdjson(snap.rows);
-        return (await saveExportLog(ndjson, logExportFileName(getUid()))) ? snap.rows.length : 0;
-      } catch (e) {
-        warnExportFail(e);
-        return 0;
-      }
-    };
-
-    /** 只移除已导出的那批行节点（等待落盘期间新到的日志保留，pendingLogs 不清） */
-    const removeExportedRows = (elements) => {
-      for (const el of elements) {
-        if (!el || !el.isConnected) continue;
-        el.remove();
-        const k = rowKeys.get(el);
-        if (k == null) continue;
-        const entry = logRows.get(k);
-        if (entry && entry.row === el) logRows.delete(k);
-        if (onceRows.get(k) === el) onceRows.delete(k);
-      }
-      if (!logList.querySelector('.pc-logrow')) {
-        logList.innerHTML = LOG_EMPTY_HTML;
-        logEmptyEl = logList.querySelector('.pc-logempty');
-        logRows.clear();
-        onceRows.clear();
-        onceShown.clear();
-      }
-    };
-
-    let autoExportBusy = false;
-    /**
-     * 自动导出：日志区达到 300 行即导出整批；成功后只移除这批节点，导出期间新到的行保留。
-     * 失败保留日志，等后续新行再次触发；成功后若等待期间又攒满 300 行则继续下一批。
-     */
-    const autoExportIfFull = () => {
-      if (!autoExport || autoExportBusy || logList.children.length < LOG_MAX_ROWS) return;
-      const snap = snapshotLogRows();
-      if (!snap.rows.length) return;
-      let ndjson;
-      try {
-        ndjson = buildLogExportNdjson(snap.rows);
-      } catch (e) {
-        warnExportFail(e);
-        return;
-      }
-      autoExportBusy = true;
-      saveExportLog(ndjson, logExportFileName(getUid())).then(
-        (ok) => {
-          if (ok) removeExportedRows(snap.elements);
-          autoExportBusy = false;
-          if (ok) autoExportIfFull();
-        },
-        (e) => {
-          autoExportBusy = false;
-          warnExportFail(e);
-        },
-      );
-    };
-
-    /** 把一条格式化结果落到日志区 DOM（重复合并 / 终态去重 / 超限裁剪） */
-    const renderLogView = (rec, view) => {
-      const ts = (rec && rec.ts) || Date.now();
-      const d = new Date(ts);
-      const timeText = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
-      const day = dayOf(d);
-      if (day !== onceDay) {
-        onceDay = day;
-        onceShown.clear();
-      }
-      const key = `${view.lvl}|${view.mod}|${view.msg}`;
-      // 已完成/已达上限的终态日志：同一天同一条只展示一次，后续重复直接忽略
-      if (view.once) {
-        if (onceShown.has(key)) return;
-        onceShown.add(key);
-      }
-      if (logEmptyEl) {
-        logEmptyEl.remove();
-        logEmptyEl = null;
-      }
-      // 相同日志合并为一行并累计次数：不要求连续，交错出现的周期跳过/上限提示也不新增行
-      // （once 终态不参与合并：跨日再次出现时应独立成行，不继承昨日的计数）
-      const prev = logRows.get(key);
-      const source = rec && rec.source ? rec.source : buildLogSource(rec);
-      if (!view.once && prev && prev.row.isConnected) {
-        prev.count++;
-        prev.time.textContent = timeText;
-        prev.msg.textContent = `${view.msg}（重复 ${prev.count} 次）`;
-        const meta = rowMeta.get(prev.row);
-        if (meta) {
-          meta.ts = ts;
-          meta.count = prev.count;
-          if (source) meta.sources.add(source);
-        }
-        logList.appendChild(prev.row); // 移到末尾，保持最新一条在底部
-        return;
-      }
-      if (view.once) {
-        const old = onceRows.get(key);
-        if (old && old.isConnected) old.remove();
-      }
-      const row = document.createElement('div');
-      row.className = `pc-logrow lvl-${view.lvl}`;
-      const time = document.createElement('span');
-      time.className = 'pc-logtime';
-      time.textContent = timeText;
-      const mod = document.createElement('span');
-      mod.className = 'pc-logmod';
-      mod.textContent = view.mod;
-      const msg = document.createElement('span');
-      msg.className = 'pc-logmsg';
-      msg.textContent = view.msg;
-      row.append(time, mod, msg);
-      logList.appendChild(row);
-      rowKeys.set(row, key);
-      rowMeta.set(row, {
-        ts,
-        mod: view.mod,
-        msg: view.msg,
-        count: 1,
-        sources: new Set(source ? [source] : []),
-      });
-      if (view.once) {
-        onceRows.set(key, row);
-      } else {
-        logRows.set(key, { row, time, msg, count: 1 });
-      }
-      while (logList.children.length > LOG_MAX_ROWS) {
-        const first = logList.firstElementChild;
-        if (!first) break;
-        logList.removeChild(first);
-        const k = rowKeys.get(first);
-        if (k == null) continue;
-        const entry = logRows.get(k);
-        if (entry && entry.row === first) logRows.delete(k);
-        if (onceRows.get(k) === first) onceRows.delete(k);
-      }
-      autoExportIfFull();
-    };
-
-    /** 渲染积压日志：逐条格式化落 DOM，末尾只做一次滚动到底（避免每行写后读强制回流） */
-    const flushLogsNow = () => {
-      if (!pendingLogs.length) return;
-      const batch = pendingLogs.splice(0, pendingLogs.length);
-      for (const rec of batch) {
-        const view = formatPanelLog(rec, logResolve);
-        if (view) renderLogView(rec, view);
-      }
-      logList.scrollTop = logList.scrollHeight;
-    };
-    flushPanelLogs = flushLogsNow;
-
-    addLogListener((rec) => {
-      if (!rec || rec.lvl === 'debug') return;
-      // 只拷贝渲染所需字段：msg 已由 printf 串化；完整代码源在同步栈内串好尾参，不保留可能被池化复用的 rest 引用
-      pendingLogs.push({
-        ts: rec.ts,
-        lvl: rec.lvl,
-        mod: rec.mod,
-        msg: rec.msg,
-        source: buildLogSource(rec),
-      });
-      if (pendingLogs.length > LOG_MAX_ROWS)
-        pendingLogs.splice(0, pendingLogs.length - LOG_MAX_ROWS);
-      // 收起期间只入队；自动导出开启时仍按帧落 DOM，满 300 行可即时导出而不必等展开
-      if ((panel.hidden && !autoExport) || logFlushScheduled) return;
-      logFlushScheduled = true;
-      scheduleFrame(() => {
-        logFlushScheduled = false;
-        if (!panel.hidden || autoExport) flushLogsNow();
-      });
-    });
-    const logClear = panel.querySelector('#pc-logclear');
-    if (logClear) logClear.addEventListener('click', clearLogArea);
-    const logExport = panel.querySelector('#pc-logexport');
-    if (logExport)
-      logExport.addEventListener('click', () => {
-        void exportLogs();
-      });
-    const logAuto = panel.querySelector('#pc-logauto');
-    if (logAuto) {
-      let autoTouched = false;
-      storage
-        .getRaw(LOG_AUTO_EXPORT_KEY)
-        .then((saved) => {
-          if (autoTouched) return;
-          autoExport = saved === true;
-          logAuto.checked = autoExport;
-          if (autoExport) flushLogsNow();
-          autoExportIfFull();
-        })
-        .catch(() => {});
-      logAuto.addEventListener('change', () => {
-        autoTouched = true;
-        autoExport = !!logAuto.checked;
-        storage.setRaw(LOG_AUTO_EXPORT_KEY, autoExport).catch(() => {});
-        if (autoExport) flushLogsNow();
-        autoExportIfFull();
-      });
-    }
-  }
-
   // 标题栏「收起」按钮（×）：与 Esc/再点图标等价；焦点归还图标，键盘用户不从文档顶重新 Tab
   const winClose = panel.querySelector('#pc-winclose');
   if (winClose)
@@ -505,67 +178,114 @@ export async function mountUI() {
   // 不 await：先按默认深色跑，读档回来再 apply，不因为一次存储往返阻塞图标/面板事件绑定。
   mountTheme(panel, panel.querySelector('#pc-theme')).catch(() => {});
 
-  /** @type {number} 手机端 placePanel 之后抑制 ResizeObserver 重锚的截止时刻（hidden 切换会二次触发观察） */
+  /** @type {number} placePanel 之后抑制 ResizeObserver 重锚的截止时刻（hidden 切换会二次触发观察） */
   let roSuppressUntil = 0;
-  /** @type {?{x:number,y:number}} 手机端旧版面板视觉左上角（锚定浮动图标）；桌面新版 CSS 固定居中，不使用该坐标。null=尚未摆过。 */
+  /** @type {?{x:number,y:number}} 移动面板视觉左上角（初始锚定浮动图标，标题栏拖动后为手动位置）；null=尚未摆过。 */
   let panelAnchor = null;
 
-  // 手机端旧版：面板内容高度变化（切页签/展开卡片/动态字段）后把越界边钳回视口；
-  // 桌面新版是固定尺寸窗口 + CSS 居中，内容在内部滚动，面板尺寸不变，无需监听。
-  if (typeof ResizeObserver === 'function' && legacyUI) {
+  /** 可视视口（软键盘弹出/缩放时 visualViewport 比布局视口更准确；不可用时退回 window 尺寸） */
+  function viewportBox() {
+    const vv = window.visualViewport;
+    if (vv && vv.width > 0 && vv.height > 0) {
+      return { x: vv.offsetLeft, y: vv.offsetTop, w: vv.width, h: vv.height };
+    }
+    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+  }
+
+  /** 把可视视口高度同步给 CSS（--pc-vvh），供面板/弹窗 max-height 在软键盘弹出时同步收缩 */
+  function syncVisualViewport() {
+    const vv = window.visualViewport;
+    if (!vv || !(vv.height > 0)) return;
+    panel.style.setProperty('--pc-vvh', `${Math.round(vv.height)}px`);
+  }
+
+  /** 容器宽度档位写到 panel[data-size]：面板 CSS 以它为准做响应式重排，不依赖视口媒体查询 */
+  function syncPanelSize() {
+    if (panel.hidden) return;
+    const w = panel.offsetWidth;
+    if (!w) return;
+    // 按面板实际宽度分档：570 设计宽（lg ≥481 走左 TAB，窄屏横滑 TAB）
+    const size = w < 340 ? 'xs' : w <= 430 ? 'sm' : w <= 480 ? 'md' : 'lg';
+    if (panel.dataset.size !== size) panel.dataset.size = size;
+  }
+
+  // 移动端标题栏可手动拖动；桌面保持不可拖动的固定居中窗口。
+  const panelDrag = anchoredPanel
+    ? installPanelDrag(panel, {
+        viewport: viewportBox,
+        anchor: {
+          read: () => panelAnchor,
+          write: (p) => {
+            panelAnchor = { x: p.x, y: p.y };
+            applyPanelAnchor();
+            applyPanelHeightLimit();
+          },
+          zoom: panelZoom,
+        },
+      })
+    : null;
+
+  // 窄屏 TAB 条是单行横滑，两端淡蓝小箭头提示哪边还有未露出的类别（纯视觉，不拦截触摸）。
+  // 面板 hidden 时布局为零量不到溢出，故除 scroll 事件外，开面板/resize 后还要主动重算一次。
+  const tabScroll = panel.querySelector('.pc-tabscroll');
+  const tabbar = panel.querySelector('.pc-tabbar');
+  let syncTabMore = () => {
+    if (!tabScroll || !tabbar) return;
+    const max = tabbar.scrollWidth - tabbar.clientWidth;
+    const x = tabbar.scrollLeft;
+    tabScroll.classList.toggle('pc-more-l', max > 1 && x > 1);
+    tabScroll.classList.toggle('pc-more-r', max > 1 && x < max - 1);
+  };
+  if (tabbar) tabbar.addEventListener('scroll', syncTabMore, { passive: true });
+
+  // 内容高度变化（切页签/展开卡片/动态字段）不重新锚定移动面板；高度上限保持滚动在面板内。
+  if (typeof ResizeObserver === 'function') {
     new ResizeObserver(() => {
-      if (panel.hidden || Date.now() < roSuppressUntil) return;
-      clampPanelAnchor();
+      if (panel.hidden || editingLayoutLocked || Date.now() < roSuppressUntil) return;
+      syncPanelSize();
+      syncTabMore();
     }).observe(panel);
   }
 
-  // 手机端旧版：窄屏 TAB 条是单行横滑，两端淡蓝小箭头提示哪边还有未露出的类别（纯视觉，不拦截触摸）。
-  // 面板 hidden 时布局为零量不到溢出，故除 scroll 事件外，开面板/resize 后还要主动重算一次；桌面新版无此条。
-  let syncTabMore = () => {};
-  if (legacyUI) {
-    const tabScroll = panel.querySelector('.pc-tabscroll');
-    const tabbar = panel.querySelector('.pc-tabbar');
-    syncTabMore = () => {
-      if (!tabScroll || !tabbar) return;
-      const max = tabbar.scrollWidth - tabbar.clientWidth;
-      const x = tabbar.scrollLeft;
-      tabScroll.classList.toggle('pc-more-l', max > 1 && x > 1);
-      tabScroll.classList.toggle('pc-more-r', max > 1 && x < max - 1);
+  // 可视视口变化（移动端软键盘弹出/收起、地址栏伸缩、捏合缩放）：同步高度上限并钳回越界边；
+  // 桌面端窗口缩放仍走下面的 resize 监听与 ResizeObserver。
+  syncVisualViewport();
+  if (window.visualViewport) {
+    let vvRaf = 0;
+    const onViewportChange = () => {
+      syncVisualViewport();
+      if (vvRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(vvRaf);
+      vvRaf = requestAnimationFrame(() => {
+        vvRaf = 0;
+        if (panel.hidden || editingLayoutLocked) return;
+        syncPanelSize();
+        if (anchoredPanel) clampPanelAnchor();
+        syncTabMore();
+      });
     };
-    if (tabbar) tabbar.addEventListener('scroll', syncTabMore, { passive: true });
+    window.visualViewport.addEventListener('resize', onViewportChange);
+    window.visualViewport.addEventListener('scroll', onViewportChange, { passive: true });
   }
 
   refreshFieldVisibility(panel); // 条件字段（fd.showIf）初始态：按当前配置把不该出现的行收起
   refreshTreeGates(panel); // 活动型类别（CQ26印石）初始可点态；游戏符号未就绪时下面开面板还会再核一次
   refreshFeatureAvailability(panel); // 功能卡片/子项的可用性（场景/战斗模式/活动闸）初始置灰态
-  refreshTreeCounts(panel); // 左树类别小计/组子项小计/叶子状态灯（旧版为 TAB 计数）初始态
+  refreshTreeCounts(panel); // 类别 TAB 与组卡片头启用计数（on/total）初始态
 
   // 战斗模式复选框随模式广播同步（含下面的 F8 热键切换，避免图标翻了但面板未跟着变）
   bus.on(EVT.MODE_CHANGE, () => {
     const cb = panel.querySelector('#pc-combat');
     if (cb) cb.checked = isCombat();
-    refreshTreeCounts(panel); // 左树「战斗模式」叶子状态灯同步
+    refreshTreeCounts(panel); // 类别/组启用计数同步
     if (!panel.hidden) refreshFeatureAvailability(panel); // 战斗态翻转会暂停 offInCombat 功能，卡片跟着置灰
   });
 
-  // 世界态胶囊：展示当前 Kind(场景)·Place(地图)。world.change 只在四维翻转才广播（常驻 2s 兜底轮询本就在跑，
-  // 不新增轮询），故订阅它刷新即可；面板未展开时元素仍在 DOM，更新照常生效。
-  function renderWorldStatus() {
-    const el = panel.querySelector('#pc-world');
-    if (!el) return;
-    const s = buildWorldStatus(worldState.current());
-    el.innerHTML = s.inner;
-    el.classList.toggle('warn', s.warn);
-    el.title = s.title;
-  }
-  renderWorldStatus();
-  bus.on(EVT.WORLD_CHANGE, renderWorldStatus);
-  // 世界态翻转同时改变 feat 的可用性（场景/地图不匹配即被 world 门控暂停），面板开着就地重算置灰态
+  // 世界态翻转改变 feat 的可用性（场景/地图不匹配即被 world 门控暂停），面板开着就地重算置灰态
   bus.on(EVT.WORLD_CHANGE, () => {
     if (!panel.hidden) refreshFeatureAvailability(panel);
   });
 
-  // 钻石胶囊：纯本地读（余额 + 背包钻石道具货值），零网络请求。数值变化无广播源，
+  // 钻石胶囊（标题栏）：纯本地读（余额 + 背包钻石道具货值），零网络请求。数值变化无广播源，
   // 故展开期间 2s 轻刷（与世界态兜底轮询同频），收起零轮询；展开/世界态翻转时立即现读兜底。
   let gemTimer = null;
   function renderDiamonds() {
@@ -586,12 +306,14 @@ export async function mountUI() {
     const src = runSource();
     // 「本次跑了哪份、是不是降级跑的基线」只有壳知道（后台只知道本地最优），故这一维从交接信息补口径
     const note = src.degraded && src.ver ? `；本次已回退到本地版本 v${src.ver}` : '';
-    if (slot) slot.innerHTML = buildUpdateBanner(updateSnapshot(), { note });
+    const ctxLost = isStorageContextInvalidated() ? CTX_LOST_BANNER_HTML : '';
+    if (slot) slot.innerHTML = ctxLost + buildUpdateBanner(updateSnapshot(), { note });
     rerenderUpdateSys(panel);
     renderIcon();
   }
   renderUpdateUI();
   bus.on(EVT.UPDATE_STATE, renderUpdateUI);
+  bus.on(EVT.STORAGE_CONTEXT_INVALIDATED, renderUpdateUI);
 
   // F8 热键：战斗 / 日常 切换（setCombatMode 广播 mode.change → 图标/复选框/reactor 门控重算自动跟进）。
   // 必须用 window 捕获阶段（capture:true）：游戏自己也会处理 keydown 并在冒泡阶段 stopPropagation，
@@ -679,10 +401,14 @@ export async function mountUI() {
       pos = clampPos({ x: nvw - rightGap - iconPx, y: pos.y }); // 新视口过窄时贴左/右缘兜底
       lastVW = nvw;
       applyPos(rescuePos(pos));
-      // 桌面新版 CSS 固定居中，视口变化无需 JS 介入；手机端旧版保持本地固顶行为：只修正横向位置/可用高度并重算 TAB 横滑箭头。
-      if (!panel.hidden && legacyUI) {
-        placePanel(false); // 面板已展开时只修正横向位置和可用高度，顶部锚点保持不变
-        syncTabMore(); // 视口宽变→TAB 条溢出状态/箭头跟着变
+      // 桌面仅同步宽度档位，移动端已展开时保持顶部，除非视口已无法容纳。
+      if (!panel.hidden && !editingLayoutLocked) {
+        syncPanelSize();
+        if (anchoredPanel) {
+          if (!panelDrag.moved()) placePanel(false);
+          clampPanelAnchor();
+        }
+        syncTabMore();
       }
       storage.set(POS_KEY, pos); // x 语义已随视口平移，同步存档
     }, 120);
@@ -705,12 +431,18 @@ export async function mountUI() {
 
   /** 按当前固定顶部限制面板可用高度；模块内容更长时只在面板内部滚动。 */
   function applyPanelHeightLimit() {
-    const top = Number.parseFloat(panel.style.top) || 8;
-    panel.style.maxHeight = `${Math.max(80, window.innerHeight - top - 8)}px`;
+    if (editingLayoutLocked) return;
+    if (!anchoredPanel || !panelAnchor) {
+      panel.style.removeProperty('max-height');
+      return;
+    }
+    const vp = viewportBox();
+    const height = (vp.y + vp.h - panelAnchor.y - 8) / panelZoom();
+    panel.style.maxHeight = `${Math.max(80, height)}px`;
   }
 
   /**
-   * 手机端旧版：把面板摆到图标上方（放不下则往下），右缘对齐图标右缘，先量高再定位。
+   * 把面板摆到图标上方（放不下则往下），右缘对齐图标右缘，先量高再定位。
    * 移动壳会给面板加 transform:scale（transform-origin:top right），此时 getBoundingClientRect
    * 与图标 rect 都是视觉坐标，而 style.left/top 是布局坐标：按矩阵 a 分量还原视觉尺寸，
    * 算完再换回布局坐标（origin 为 top right 时视觉右缘/顶边与布局一致）。zoom=1 时与旧逻辑等价。
@@ -732,19 +464,20 @@ export async function mountUI() {
     panel.hidden = wasHidden;
     panel.style.visibility = prevVis;
     const zoom = m ? Math.abs(parseFloat(m[1])) || 1 : 1;
+    const vp = viewportBox();
     const vw = pw * zoom; // 视觉宽
     const vh = ph * zoom; // 视觉高
     // 水平：面板视觉右缘对齐图标右缘，夹在屏内
-    const vLeft = Math.max(8, Math.min(rect.right - vw, window.innerWidth - vw - 8));
+    const vLeft = Math.max(vp.x + 8, Math.min(rect.right - vw, vp.x + vp.w - vw - 8));
     panel.style.left = `${vLeft + vw - pw}px`;
-    if (updateTop) {
+    if (updateTop || !panelAnchor) {
       // 垂直：优先图标上方 12px，放不下改下方 12px，再钉回可见区
       let vTop = rect.top - vh - 12;
-      if (vTop < 8) vTop = rect.bottom + 12;
-      vTop = Math.max(8, Math.min(vTop, window.innerHeight - vh - 8));
+      if (vTop < vp.y + 8) vTop = rect.bottom + 12;
+      vTop = Math.max(vp.y + 8, Math.min(vTop, vp.y + vp.h - vh - 8));
       panelAnchor = { x: vLeft, y: vTop };
       panel.style.top = `${vTop}px`;
-    } else if (panelAnchor) {
+    } else {
       panelAnchor.x = vLeft; // 仅横向修正，顶部锚点保持不变
     }
     applyPanelHeightLimit();
@@ -765,60 +498,57 @@ export async function mountUI() {
     panel.style.top = `${panelAnchor.y}px`;
   }
 
-  /** 手机端旧版视口钳制：只把越界边推回屏内，绝不回锚图标（切页签/展开卡片/视口缩放后调用） */
+  /** 视口钳制：只把越界边推回屏内，绝不回锚图标（手动拖动/视口缩放/软键盘后调用） */
   function clampPanelAnchor() {
     if (!panelAnchor || panel.hidden) return;
+    applyPanelHeightLimit();
     const zoom = panelZoom();
-    const vw = panel.offsetWidth * zoom;
-    const vh = panel.offsetHeight * zoom;
-    panelAnchor.x = Math.max(8, Math.min(panelAnchor.x, window.innerWidth - vw - 8));
-    panelAnchor.y = Math.max(8, Math.min(panelAnchor.y, window.innerHeight - vh - 8));
+    const next = clampPanelPos(
+      panelAnchor,
+      { w: panel.offsetWidth * zoom, h: panel.offsetHeight * zoom },
+      viewportBox(),
+    );
+    panelAnchor.x = next.x;
+    panelAnchor.y = next.y;
     applyPanelAnchor();
+    applyPanelHeightLimit();
   }
 
-  /**
-   * 展开面板并刷一次只读字段：桌面固定窗口由 CSS（inset:0 + margin:auto）居中显示，无需 JS 量尺寸定位；
-   * 手机端旧版沿用原锚定图标/钳制逻辑。
-   */
+  /** 展开后刷新只读字段；桌面由 CSS 居中，移动端首次锚定图标，重开只将原锚点限制在视口内。 */
   function openPanel() {
-    if (legacyUI) {
-      if (panelAnchor) {
-        panel.hidden = false; // 钳制需要可量尺寸
-        clampPanelAnchor();
-      } else placePanel();
-    }
     panel.hidden = false;
-    if (legacyUI) applyPanelHeightLimit();
-    if (flushPanelLogs) flushPanelLogs(); // 补渲染收起期间积压的运行日志
+    syncPanelSize();
+    if (anchoredPanel) {
+      if (panelAnchor) clampPanelAnchor();
+      else placePanel();
+    }
     icon.setAttribute('aria-expanded', 'true');
     flushRebuild(); // 收起期间播报过的行集变化，此时才真能重渲染（展开本身不动 DOM 结构）
     refreshTexts(panel);
     refreshTreeGates(panel); // 活动开/退常在面板收起期间发生，展开时按实时判据回算左树类别可点态
     refreshFeatureAvailability(panel); // 同上：收起期间场景/战斗态/活动闸可能已翻，展开时补核卡片置灰态
-    renderWorldStatus(); // 展开时再核一次世界态（订阅已常驻，此处兜住极早期 world.change 先于挂订阅的窗口）
     renderDiamonds();
     // 升级读数向后台现要一次（4h 一轮的 alarms 之间面板可能已开着）；回执经镜像广播 → renderUpdateUI 自动跟上
     fetchSnapshot();
     if (gemTimer == null) gemTimer = setInterval(renderDiamonds, 2000);
     // 焦点移入面板首个可见可聚焦控件（键盘用户不必从图标一路 Tab 进来）；
-    // 漫游 tabindex 的树节点（-1）与隐藏 pane 里的控件都跳过，preventScroll 免得带动游戏页滚动。
-    // 标题栏 × 不计入首个焦点：右键呼出后按 Enter 不该直接收面板。
+    // 隐藏 pane 里的控件跳过（closest('[hidden]')），preventScroll 免得带动游戏页滚动。
+    // 标题栏 × 不计入首个焦点：刚展开面板按 Enter 不该直接收面板。
     for (const el of panel.querySelectorAll('button, input, select, textarea, [tabindex]')) {
       if (el.classList && el.classList.contains('pc-tbclose')) continue;
       if (el.disabled || el.tabIndex < 0 || el.hidden || el.closest('[hidden]')) continue;
       el.focus({ preventScroll: true });
       break;
     }
-    if (legacyUI) syncTabMore(); // 旧版面板由 hidden 转可见后才有布局宽度，此时才能判断 TAB 条是否溢出
-    if (logList) logList.scrollTop = logList.scrollHeight; // 展开时滚到最新一条运行日志
+    syncTabMore(); // 面板由 hidden 转可见后才有布局宽度，此时才能判断 TAB 条是否溢出
   }
   /** 收起面板 */
   function closePanel() {
-    // 系统弹窗（更新 / 备份）在 top layer 独立于面板显隐：收面板时一并收起，避免弹窗悬空留在页面上
-    const sysDlg = panel.querySelector('#pc-sysdlg[open]');
-    if (sysDlg && typeof sysDlg.close === 'function') sysDlg.close();
     panel.hidden = true;
-    panel.style.maxHeight = '';
+    if (editingUnlockTimer) clearTimeout(editingUnlockTimer);
+    editingUnlockTimer = null;
+    editingLayoutLocked = false;
+    panel.style.removeProperty('max-height');
     icon.setAttribute('aria-expanded', 'false');
     if (gemTimer != null) {
       clearInterval(gemTimer);
@@ -833,8 +563,6 @@ export async function mountUI() {
   // 再按一次 Esc 才收面板，避免一键连收两层。
   root.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || panel.hidden) return;
-    // 系统弹窗（更新 / 备份）打开时，Esc 归原生 dialog 收起（取消语义）；不让同一次 Esc 连面板一起收掉
-    if (panel.querySelector('#pc-sysdlg[open]')) return;
     let popOpen = false;
     try {
       popOpen = !!panel.querySelector('.pc-frkpop:popover-open');
@@ -858,7 +586,7 @@ export async function mountUI() {
   let originY = 0;
 
   icon.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return; // 右键不进入拖拽序列（开合交给 contextmenu），中键同理
+    if (e.button !== 0) return; // 仅左键进入拖拽序列，右键/中键忽略
     dragging = true;
     moved = false;
     startX = e.clientX;
@@ -876,7 +604,7 @@ export async function mountUI() {
     moved = true;
     pos = clampPos({ x: originX + dx, y: originY + dy });
     applyPos(pos);
-    if (!panel.hidden && legacyUI) placePanel();
+    if (!panel.hidden && anchoredPanel && !editingLayoutLocked && !panelDrag.moved()) placePanel();
   });
 
   icon.addEventListener('pointerup', (e) => {
@@ -917,29 +645,4 @@ export async function mountUI() {
   document.addEventListener('mousedown', closeIfOutside, true);
   document.addEventListener('touchstart', closeIfOutside, { capture: true, passive: true });
   document.addEventListener('click', closeIfOutside, true);
-
-  // 右键呼出（桌面鼠标）：页面任意处右键 → 面板固定居中打开；在图标上右键 = 开合。
-  // 仅细指针宿主启用：手机/触屏的长按会合成 contextmenu，绑了会与原生 UI 的长按手势打架（安卓长按图标=原生菜单）。
-  const finePointer =
-    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
-  if (finePointer) {
-    icon.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      if (panel.hidden) openPanel();
-      else closePanel();
-    });
-    // 事件路径穿过 Shadow 边界 = 发生在扩展自己的浮层里（图标/面板/聊天/地图/欢迎页…）：
-    // 各浮层自理（原生右键菜单/自定义动作），此处的页面级呼出不抢
-    document.addEventListener('contextmenu', (e) => {
-      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-      for (const n of path) {
-        if (typeof ShadowRoot !== 'undefined' && n instanceof ShadowRoot) return;
-      }
-      // 游戏自己的输入框（聊天输入等）保留原生右键菜单（粘贴/选择），不劫持
-      const t = /** @type {HTMLElement} */ (e.target);
-      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA)$/.test(t.tagName || ''))) return;
-      e.preventDefault();
-      openPanel();
-    });
-  }
 }

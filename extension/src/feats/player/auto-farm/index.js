@@ -359,6 +359,18 @@ function presetArgs(p) {
   return { index: Math.max(1, n), type: 0 };
 }
 
+/**
+ * 行军载荷实发兵数：armyListNew 各项 armyNum 之和（机械田剩余容量闸的 needTroops）。
+ * @param {{armyListNew?:Array<{armyNum?:number}>}} plan Battle 投影结果（MarchData；缺字段按空算）
+ * @returns {number}
+ */
+function marchTroops(plan) {
+  var list = (plan && plan.armyListNew) || [];
+  var sum = 0;
+  for (var i = 0; i < list.length; i++) sum += list[i].armyNum | 0;
+  return sum;
+}
+
 // ── 下田时段归一与判定 ──────────────────────────────────────────────
 /** @param {string} str 面板 time 控件值 @returns {number|null} "HH:MM" → 当日分钟数 */
 function normMinutes(str) {
@@ -1221,6 +1233,7 @@ async function dispatchRows(rows, allow, taken) {
       backlogActive = true;
       break;
     }
+    var needTroops = marchTroops(plan); // 本次实发兵数：机械田剩余容量闸（余量不足的塔不发 902）
 
     // 6 级田优先消费「本拍预分配」或「撤田时预排」目标：
     //   - passRelicPlans：allocateRelicTargets 按预设号升序分配并已在 taken 预留，直接派；
@@ -1258,7 +1271,10 @@ async function dispatchRows(rows, allow, taken) {
       var cand =
         att === 0 && planned
           ? planned
-          : await pickBest(row.families, kinds, taken, { familyBudget: cfg.normalFamilyMax });
+          : await pickBest(row.families, kinds, taken, {
+              familyBudget: cfg.normalFamilyMax,
+              needTroops: needTroops,
+            });
       if (!aliveFn()) return dispatched;
       if (!cand) {
         if (!att)
@@ -1505,9 +1521,13 @@ async function upgradePass(allow, taken) {
         persistLedger();
       } else log.debug('row=%d 906 upgrade probe throttled.', idx);
     }
+    // 撤田重派的兵数估算：部队尚在外，adjust().build() 会把该格剔空，故取预设原始投影（不校准不过滤）
+    var pa = presetArgs(row.preset);
+    var needTroops = marchTroops(new Battle().plan().preset(pa.index, pa.type).build());
     var better = await findUpgrade(cur, row.families, upKinds, taken, {
       normalProbe: mayProbe,
       familyBudget: cfg.normalFamilyMax,
+      needTroops: needTroops,
     });
     if (!aliveFn()) return passUpgrades;
     if (!better) {
@@ -2239,8 +2259,9 @@ reactor.register({
     },
     {
       key: '_bountyFarmInfo',
-      label: '采集进度',
+      label: '今日悬赏采集',
       type: 'text',
+      status: true,
       showIf: function (c) {
         return !!c.bountyFarmEnabled;
       },
@@ -2268,8 +2289,7 @@ reactor.register({
       key: '_skillInfo',
       label: '队列技能',
       type: 'queueskills',
-      // 面板分段：与「下田时段」再分一刀
-      section: '队列技能',
+      status: true,
       hint: '每支队伍出发瞬间实际装配的技能书；出发后书自动归还背包（不影响已生效收益），下一轮出发前自动重新装配',
       get: function (c) {
         return queueSkillData(c.rules);

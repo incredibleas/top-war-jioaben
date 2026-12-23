@@ -396,6 +396,104 @@
             white-space: nowrap;
             font-weight: 600;
         }
+
+        /* 横向滚动容器：宽表在窄屏内部滚动，不撑破卡片/页面 */
+        .tbl-wrap {
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+            max-width: 100%;
+        }
+
+        @media (max-width: 560px) {
+            header {
+                padding: 6px 10px;
+                gap: 5px;
+            }
+
+            header h1 {
+                font-size: 15px;
+                margin-right: 0;
+            }
+
+            main {
+                padding: 8px 10px;
+            }
+
+            .card {
+                padding: 8px;
+            }
+
+            .tabs {
+                flex-wrap: nowrap;
+                overflow-x: auto;
+                max-width: 100%;
+                padding-bottom: 2px;
+            }
+
+            .tabs button {
+                white-space: nowrap;
+                flex: 0 0 auto;
+            }
+
+            .grid-set {
+                grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+                gap: 4px 10px;
+            }
+
+            #sessMaxMains {
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                gap: 4px 6px;
+            }
+
+            .grid-set label {
+                white-space: normal;
+                flex-wrap: wrap;
+                row-gap: 2px;
+            }
+
+            .dlg-sess {
+                grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+            }
+
+            table {
+                font-size: 12.5px;
+            }
+
+            .c-flag .flag {
+                max-width: 180px;
+            }
+
+            .toast {
+                left: 12px;
+                right: 12px;
+                bottom: 12px;
+                text-align: center;
+            }
+        }
+
+        @media (pointer: coarse) {
+            input,
+            select,
+            textarea {
+                font-size: 16px;
+            }
+
+            button,
+            button.act,
+            .tabs button {
+                min-height: 44px;
+            }
+
+            input:not([type="checkbox"]),
+            select {
+                min-height: 40px;
+            }
+
+            input[type="checkbox"] {
+                width: 22px;
+                height: 22px;
+            }
+        }
     </style>
 </head>
 
@@ -438,7 +536,7 @@
                     <button class="act" id="btnDelTeam">删除选中队伍（连带删成员）</button>
                 </div>
                 <div class="bar" id="teamSummary"></div>
-                <div style="overflow-x: auto">
+                <div class="tbl-wrap">
                     <table id="memberTable">
                         <thead>
                             <tr>
@@ -510,6 +608,7 @@
         <section id="tab-rules">
             <div class="card">
                 <h2>硬约束（违反即为红色告警）</h2>
+                <div class="tbl-wrap">
                 <table class="wide">
                     <thead>
                         <tr>
@@ -549,6 +648,7 @@
                         </tr>
                     </tbody>
                 </table>
+                </div>
             </div>
             <div class="card">
                 <h2>生成器优先级（软规则）</h2>
@@ -1888,19 +1988,31 @@
             renderLedger();
         }
 
-        /* 生成按时间片异步执行：搜索内部定期 await 让出主线程，界面在生成期间仍可响应点击/输入；
-           新请求或用户改动会递增 regenSeq，旧任务在下一个检查点自行退出且不写 state。 */
-        function regenAll(generate) {
-            if (!generate) {
-                regenSeq++; // 作废在飞生成，避免旧结果覆盖刚发生的手改
-                renderAll();
-                return Promise.resolve(true);
-            }
+        /* 递增序号并清掉待触发的去抖定时器：在飞任务到下一个检查点自行退出 */
+        function supersedeRegen() {
+            regenSeq++;
             if (regenTimer) {
                 clearTimeout(regenTimer);
                 regenTimer = null;
             }
-            var seq = ++regenSeq;
+            return regenSeq;
+        }
+        /* 作废在飞生成与待触发的去抖重算：任何手改/清空都先走这里，避免异步结果或旧定时器回写覆盖 */
+        function cancelRegen() {
+            supersedeRegen();
+            var msgEl = document.getElementById("planMsg");
+            if (msgEl && /^正在/.test(msgEl.textContent)) setPlanMsg("已停止生成，保留当前计划");
+        }
+
+        /* 生成按时间片异步执行：搜索内部定期 await 让出主线程，界面在生成期间仍可响应点击/输入；
+           新请求或用户改动会递增 regenSeq，旧任务在下一个检查点自行退出且不写 state。 */
+        function regenAll(generate) {
+            if (!generate) {
+                cancelRegen(); // 作废在飞生成与待触发去抖，避免旧结果覆盖刚发生的手改
+                renderAll();
+                return Promise.resolve(true);
+            }
+            var seq = supersedeRegen();
             var ts = teams();
             var out = {};
             var ctx = {
@@ -1926,11 +2038,13 @@
 
         /* 数值输入框连续改值：去抖后再重算，避免每敲一键都把全部队伍重新搜索一遍 */
         function queueRegen() {
-            regenSeq++;
-            if (regenTimer) clearTimeout(regenTimer);
+            cancelRegen();
             regenTimer = setTimeout(function () {
                 regenTimer = null;
-                regenAll(true);
+                setPlanMsg("正在按规则重新生成…");
+                regenAll(true).then(function (ok) {
+                    if (ok) setPlanMsg("已按规则重新生成（手改已被覆盖）");
+                });
             }, 260);
         }
 
@@ -2022,7 +2136,7 @@
                     '<span class="tag dim">期末结转票 ' + a.totals.carryNatural + "</span>";
                 return (
                     '<div class="card" data-team="' + esc(t) + '"><h2>' + esc(t) + " 排班</h2><div class=\"bar\">" + bar + "</div>" +
-                    '<div style="overflow-x:auto"><table class="wide"><thead><tr><th class="c-sess">场次</th><th>主跑</th><th class="num">自然票</th><th class="num">信标</th><th class="c-note">备注</th><th class="num">合计</th><th></th></tr></thead><tbody>' +
+                    '<div class="tbl-wrap"><table class="wide"><thead><tr><th class="c-sess">场次</th><th>主跑</th><th class="num">自然票</th><th class="num">信标</th><th class="c-note">备注</th><th class="num">合计</th><th></th></tr></thead><tbody>' +
                     r.html +
                     "</tbody></table></div></div>"
                 );
@@ -2039,10 +2153,13 @@
                     if (!plan) return;
                     if (el.dataset.add) {
                         if (!el.value) return;
+                        cancelRegen();
                         plan[si].push({ id: el.value, natural: 0, beacon: 0, note: "" });
                     } else {
                         var m = plan[si][Number(el.dataset.i)];
-                        if (m) m.id = el.value;
+                        if (!m) return;
+                        cancelRegen();
+                        m.id = el.value;
                     }
                     save();
                     renderPlan();
@@ -2054,6 +2171,7 @@
                     var t = el.dataset.t;
                     var m = ((state.plans[t] || [])[Number(el.dataset.si)] || [])[Number(el.dataset.i)];
                     if (!m) return;
+                    cancelRegen();
                     m[el.dataset.f] = el.dataset.f === "note" ? el.value : num(el.value);
                     save();
                     renderLedger();
@@ -2064,7 +2182,10 @@
                 el.addEventListener("click", function () {
                     var t = el.dataset.t;
                     var ab = el.dataset.delMain.split(":");
-                    state.plans[t][Number(ab[0])].splice(Number(ab[1]), 1);
+                    var plan = state.plans[t];
+                    if (!plan || !plan[Number(ab[0])]) return;
+                    cancelRegen();
+                    plan[Number(ab[0])].splice(Number(ab[1]), 1);
                     save();
                     renderPlan();
                     renderLedger();
@@ -2201,13 +2322,13 @@
                     '<div class="card"><h2>' +
                     esc(t) +
                     " 自然票台账</h2>" +
-                    '<div style="overflow-x:auto"><table><thead><tr><th>成员</th><th class="c-sess">场次</th><th class="num">期初</th><th class="num">回票</th><th class="num">溢出</th><th class="num">可用</th><th class="num">自然票</th><th class="num">信标</th><th class="num">期末票</th><th class="num">剩标</th><th class="c-flag">提示</th></tr></thead><tbody>' +
+                    '<div class="tbl-wrap"><table><thead><tr><th>成员</th><th class="c-sess">场次</th><th class="num">期初</th><th class="num">回票</th><th class="num">溢出</th><th class="num">可用</th><th class="num">自然票</th><th class="num">信标</th><th class="num">期末票</th><th class="num">剩标</th><th class="c-flag">提示</th></tr></thead><tbody>' +
                     body +
                     "</tbody></table></div>" +
                     '<div class="row" style="margin-top:12px"><b>告警清单</b><span class="hint">红＝违反硬约束，需改次数或换人；黄＝可接受但有风险；灰＝信息提示</span></div>' +
-                    '<table class="wide"><thead><tr><th style="width:64px">级别</th><th style="width:120px">场次</th><th style="width:100px">成员</th><th>内容</th></tr></thead><tbody>' +
+                    '<div class="tbl-wrap"><table class="wide"><thead><tr><th style="width:64px">级别</th><th style="width:120px">场次</th><th style="width:100px">成员</th><th>内容</th></tr></thead><tbody>' +
                     warnHtml +
-                    "</tbody></table></div>"
+                    "</tbody></table></div></div>"
                 );
             });
             host.innerHTML = blocks.join("");
@@ -2329,9 +2450,9 @@
                     return (
                         '<div class="card"><h2>' +
                         esc(t) +
-                        " 个人计划</h2><table class=\"wide\"><thead><tr><th>成员</th><th class=\"num\">场次</th><th>负责场次与任务</th></tr></thead><tbody>" +
+                        " 个人计划</h2><div class=\"tbl-wrap\"><table class=\"wide\"><thead><tr><th>成员</th><th class=\"num\">场次</th><th>负责场次与任务</th></tr></thead><tbody>" +
                         rows +
-                        "</tbody></table></div>"
+                        "</tbody></table></div></div>"
                     );
                 })
                 .join("");
@@ -2375,6 +2496,7 @@
                 });
             });
             document.getElementById("btnClearPlan").addEventListener("click", function () {
+                cancelRegen();
                 // 写空槽而不是直接删 key：保留「计划结构」，否则 renderPlan 会立即重新生成，清空看上去无效
                 teams().forEach(function (t) {
                     state.plans[t] = SESSIONS.map(function () {

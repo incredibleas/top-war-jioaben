@@ -252,7 +252,7 @@ export class AttackFlow {
   }
 
   /**
-   * 面板展示的「今日已攻打」：N / 上限。纯展示函数，未读回时显示占位符。
+   * 面板展示「今日已打」次数 / 上限；次数未知时显示占位符。
    * @returns {string}
    */
   formatToday() {

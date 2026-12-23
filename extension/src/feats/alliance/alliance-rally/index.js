@@ -60,6 +60,7 @@
  */
 import { todayStr, rejectText, parseData } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
+import { createBehaviorLog } from '../../../core/behavior-log.js';
 import { game } from '../../../core/game.js';
 import { gameConf, gameData, l10n } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
@@ -87,6 +88,9 @@ import {
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=ALLIANCE_RALLY） */
 const log = createLog('ALLIANCE_RALLY');
+
+/** @type {ReturnType<createBehaviorLog>} 行为日志器 */
+const behavior = createBehaviorLog('allianceRally');
 
 /** @type {number} MarchType.ALLIANCE_RALLY_BATTLE，集结主行军类型（普通集结） */
 const MARCH_TYPE_RALLY = 8;
@@ -1335,11 +1339,19 @@ function announceDailyLimit(key, label) {
   if (limitAnnounced.has(announceKey)) return;
   limitAnnounced.add(announceKey);
   var tcfg = cfg.targets[key];
+  var limit = (tcfg && tcfg.dailyLimit) | 0;
+  var usesRewards = limit <= REWARD_CAPS[key];
+  var count = usesRewards ? dailyState.rewards[key] : dailyState.counts[key] || 0;
   log.info(
     'daily limit reached, going idle today. target=%s;today=%s;limit=%d (further skips muted)',
     label || key,
     todayText(dailyState, key),
-    (tcfg && tcfg.dailyLimit) | 0,
+    limit,
+  );
+  behavior.notice(
+    '「' + (label || key) + '」集结' +
+      (count >= limit ? '已达今日上限' : '暂缓加入') +
+      '（' + (usesRewards ? '奖励 ' : '加入 ') + (count ?? '-') + '/' + limit + '）',
   );
 }
 
@@ -1516,6 +1528,15 @@ async function joinFlow(key, teamId, expireTime, label) {
       dailyState.counts[key] | 0,
       dailyLimit,
     );
+    behavior.ok(
+      '已加入「' +
+        targetName +
+        '」集结（今日 ' +
+        (dailyState.counts[key] | 0) +
+        '/' +
+        (dailyLimit > 0 ? dailyLimit : '不限') +
+        '）',
+    );
   } else {
     // 加入被拒（目标已满/已过期/不可加入等 code=3）属预期业务态，非错误：降为 info（真实网络失败另由 sendJoin 的 join send error warn 兜底）
     log.info(
@@ -1527,6 +1548,7 @@ async function joinFlow(key, teamId, expireTime, label) {
       dailyState.counts[key] | 0,
       dailyLimit,
     );
+    behavior.fail('加入「' + targetName + '」集结失败');
   }
 }
 

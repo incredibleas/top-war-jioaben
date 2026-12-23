@@ -58,9 +58,9 @@ export function refreshFieldBox(box) {
 }
 
 /**
- * descriptor fields -> 行 HTML（checkbox / text 只读惰性求值 / 数字输入 / 下拉 / 一行多控件 / 区间规则）。
- * fd.section 变化时插入分组小标题（如联盟集结按战锤/惧星/难民营分段），容器带 data-id=功能 id。
- * fd.showIf(cfg) 为假时该行不占位（只在行根打 data-dep，真实显隐由 refreshFieldVisibility 切 hidden）。
+ * 展开设置面板的字段分区：fd.status 为 true 的只读状态字段集中输出到顶部 .pc-statuszone（逐项独立成行，
+ * 不输出任何「状态/设置」标题，也不受 section 分组影响）；其余字段按原 section/collapsible 规则输出设置区。
+ * 条件字段（fd.showIf(cfg)）状态区与设置区共用同一 data-dep 就地显隐机制。
  * @param {string} fid 功能 id
  * @param {object} f descriptor
  * @returns {string}
@@ -77,22 +77,36 @@ export function buildFieldsHTML(fid, f) {
     }
     return getTypeModule('number').render(c[fd.key], fd, c, fid); // 无 type 顶层字段兜底（number module，T4）
   };
+  // 条件字段（fd.showIf(cfg)）：不改 fieldHTML 各分支，只在行根补一个 data-dep 标记（值=字段 key，
+  //   data-depfid=功能 id），显隐交 refreshFieldVisibility 就地切 hidden —— 不重建 DOM，已绑好的控件事件全部存活
+  const withDep = (html, fd) =>
+    fd.showIf
+      ? html.replace(/<([a-zA-Z][\w-]*)/, `<$1 data-dep="${escAttr(fd.key)}" data-depfid="${fid}"`)
+      : html;
+  const out = [];
+  const bodyFields = (f.fields || []).filter((fd) => !fd.cardStatus);
+  const statusFields = bodyFields.filter((fd) => fd.status);
+  const settingFields = bodyFields.filter((fd) => !fd.status);
+  if (statusFields.length) {
+    out.push('<div class="pc-statuszone">');
+    for (const fd of statusFields) out.push(withDep(fieldHTML(fd), fd));
+    out.push('</div>');
+  }
   let lastSection;
   let gridColumns;
   let bodyOpen = false; // 当前是否有一个可折叠子分组的 body 处于打开（待闭合）状态
-  const out = [];
-  for (const fd of f.fields) {
-    if (fd.cardStatus) continue;
+  for (const fd of settingFields) {
     const section = fd.section || null;
     // 同一分组内连续的等列数字字段共用网格，折叠体和输入事件仍走原来的路径。
+    const sectionChanged = section !== lastSection;
     const nextGrid = fd.gridColumns;
-    const gridChanged = section !== lastSection || nextGrid !== gridColumns;
+    const gridChanged = sectionChanged || nextGrid !== gridColumns;
     if (gridChanged && gridColumns) out.push('</div>');
-    if (fd.section && fd.section !== lastSection) {
-      if (bodyOpen) {
-        out.push('</div>');
-        bodyOpen = false;
-      } // 闭合上一个折叠体
+    if (sectionChanged && bodyOpen) {
+      out.push('</div>');
+      bodyOpen = false;
+    }
+    if (section && sectionChanged) {
       if (fd.secCollapsible) {
         // 可折叠子分组（如卡车拦截「拦截判定」）：标题行带箭头可点，其后字段包进 .pc-fsec-body（secCollapsed 默认收起）
         const collapsed = !!fd.secCollapsed;
@@ -115,17 +129,7 @@ export function buildFieldsHTML(fid, f) {
     }
     lastSection = section;
     gridColumns = nextGrid;
-    const html = fieldHTML(fd);
-    // 条件字段（fd.showIf(cfg)）：不改 fieldHTML 各分支，只在行根补一个 data-dep 标记（值=字段 key，
-    //   data-depfid=功能 id），显隐交 refreshFieldVisibility 就地切 hidden —— 不重建 DOM，已绑好的控件事件全部存活
-    out.push(
-      fd.showIf
-        ? html.replace(
-            /<([a-zA-Z][\w-]*)/,
-            `<$1 data-dep="${escAttr(fd.key)}" data-depfid="${fid}"`,
-          )
-        : html,
-    );
+    out.push(withDep(fieldHTML(fd), fd));
   }
   if (gridColumns) out.push('</div>');
   if (bodyOpen) out.push('</div>');
