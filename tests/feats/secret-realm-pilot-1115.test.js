@@ -437,14 +437,19 @@ test('C1 配置契约：本场目标与宠物策略取代旧字段，保留最�
   );
   await import('../../extension/src/feats/activity/secret-realm/index.js');
   const { reactor } = await import('../../extension/src/core/reactor.js');
-  const { fields, defaults, version, migrate, toModuleCfg } = reactor.list().find((spec) => spec.id === 'secretRealm');
+  const { fields, defaults, version, migrate, toModuleCfg } = reactor
+    .list()
+    .find((spec) => spec.id === 'secretRealm');
   const field = (key) => fields.find((f) => f.key === key);
   for (const [key, values] of [
     ['drivePetPolicy', ['auto', 'priority', 'off']],
     ['driveGoal', ['low', 'rank', 'full']],
     ['driveMarchPolicy', ['avoid', 'share']],
   ]) {
-    assert.deepEqual(field(key).options.map((o) => o.value), values);
+    assert.deepEqual(
+      field(key).options.map((o) => o.value),
+      values,
+    );
     assert.equal(field(key).showIf({ teamMode: 'leader', driveEnabled: false }), false);
     assert.equal(field(key).showIf({ teamMode: 'leader', driveEnabled: true }), true);
     assert.equal(field(key).showIf({ teamMode: 'member', driveEnabled: true }), false);
@@ -459,7 +464,10 @@ test('C1 配置契约：本场目标与宠物策略取代旧字段，保留最�
   assert.equal(current.petPolicy, 'auto');
   assert.equal(current.marchPolicy, 'avoid');
   assert.equal(current.resourceDwellMs, 8000);
-  assert.equal(toModuleCfg({ ...defaults, driveHopSec: 7, driveResourceDwell: 5 }).drive.hopMaxSec, 7);
+  assert.equal(
+    toModuleCfg({ ...defaults, driveHopSec: 7, driveResourceDwell: 5 }).drive.hopMaxSec,
+    7,
+  );
   assert.equal(toModuleCfg({ ...defaults, driveResourceDwell: 5 }).drive.resourceDwellMs, 5000);
   for (const old of [0, 1, 2, 3, 4]) {
     const saved = migrate({ ...defaults, drivePetLevel: old, driveWildEngage: 'stand' }, 4);
@@ -573,13 +581,13 @@ test('警告验真 fail-safe：无快照/快照超龄 → 证据不足保守置�
   assert.equal(stale.eng.debugState().phase.threat, false, 'num=0 转移即消警');
 });
 
-test('迎敌档分域：pilot 按脚下点型读 drive.wildEngage/bossEngage（硬刚全点位不逃 / 避战唯商店 161 安全），warn.js 已删', () => {
+test('迎敌档分域：pilot 按脚下点型读 drive.wildEngage/bossEngage（硬刚全点位不逃 / 避战区分平台中转与普通驻留），warn.js 已删', () => {
   const src = readFileSync(path.join(featDir, 'pilot.js'), 'utf8');
   assert.ok(
-    src.includes("const stand = bossHere ? engage !== 'evade' : engage === 'stand';"),
+    src.includes("const stand = bossHere || transit ? engage !== 'evade' : engage === 'stand';"),
     'pilot 分域读迎敌档（BOSS 缺省硬刚/野外缺省避战）',
   );
-  const safeExpr = 'const safeHere = stand ? true : curPt === PAB_SHOP;';
+  const safeExpr = 'stand || transitSafe || curPt === PAB_SHOP;';
   assert.equal(src.split(safeExpr).length - 1, 2, '威胁块与 TO 到点 evade-first 两处同式');
   assert.ok(src.includes('quiet = !stand;'), '硬刚档照常干活含 BOSS 档；避战档让路');
   assert.ok(
@@ -595,21 +603,18 @@ test('迎敌档分域：pilot 按脚下点型读 drive.wildEngage/bossEngage（�
   assert.ok(idx.includes("driveBossEngage: 'stand'"), 'BOSS 缺省硬刚到底');
 });
 
-test('硬刚到底 stand 档：井位 173/捕获平台 172 也不逃；避战档唯商店 161 安全（safeHere + flee 不落野怪点）', () => {
+test('硬刚到底 stand 档：井位 173/捕获平台 172 也不逃', () => {
   const src = readFileSync(path.join(featDir, 'pilot.js'), 'utf8');
-  // 用户拍板：全游戏唯一不会被揍的停泊点只有商店 161（营帐/普通平台都会被拉线）→ 避战档只认商店
-  assert.equal(
-    src.split('stand ? true : curPt === PAB_SHOP').length - 1,
-    2,
-    'stand 全点位不逃；避战档唯商店安全（两处同式）',
-  );
-  assert.ok(!/stand \? true : [^;]*isBossish/.test(src), 'stand 判定不得掺点型特判');
-  assert.ok(!/stand \? true : [^;]*PAB_RESOURCE/.test(src), 'stand 判定不得掺井位特判');
-  assert.ok(!/stand \? true : [^;]*PAB_TENT/.test(src), '营帐/普通平台不再豁免（会被拉线）');
+  const checks = src.match(/const safeHere =[^;]+;/g);
+  assert.equal(checks.length, 2);
+  for (const check of checks) {
+    assert.match(check, /const safeHere =\s*stand \|\| transitSafe \|\|/, 'stand 无条件安全');
+    assert.doesNotMatch(check, /isBossish|PAB_RESOURCE/, '不得掺点型或井位特判');
+  }
   assert.match(
     src,
-    /#pickFleeTarget\(curKey, cur\) \{[\s\S]*?return pickHopTile\([^\n]*\{[^}]*noMonster: true,/,
-    '避战选点禁止选择野怪点，不限制其他选点共用此规则',
+    /#pickFleeTarget\(curKey, cur, platform = false\) \{[\s\S]*?const ctx = \{[^}]*noMonster: true,/,
+    '避战选点禁止选择野怪点',
   );
 });
 

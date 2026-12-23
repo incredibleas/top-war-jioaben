@@ -1,9 +1,17 @@
 /**
- * secret-realm 簇内共享纯函数叶子（零 import）：网格键 tileKey、欧氏距离 dist、小BOSS 攻打闸 bossPosAllowed/soloPickOk/leftFirstOk。
+ * secret-realm 簇内共享网格键、距离与小BOSS 阶段判据。
  *
  * 本簇共用一把尺子：dist 为欧氏格距，任一坐标转不出有限数回 Infinity（「不可达」哨兵）；
  * tileKey 默认不校验正负，需要「≤0 视为无效」的调用方（pilot 的出口/集结点判据）传 requirePositive。
  */
+
+import { bits } from '../../../core/game-api.js';
+import {
+  pabSmallBossPick,
+  ST_BOSS_DEAD_END,
+  ST_BOSS_FIGHTING_END,
+  ST_BOSS_FIGHTING,
+} from './constants.js';
 
 /**
  * 网格坐标 → "x,y" 键（Number 归一 + Math.floor 取整）；任一转不出有限数回空串。
@@ -39,7 +47,7 @@ export function dist(ax, ay, bx, by) {
  * 小BOSS 攻打闸（面板 smallBossMode 的单一判据，boss.js #pickTarget 与 pilot #bossWindow 共用）：
  *   `mode`：0=不打小BOSS / 1=只打一只（就近）/ 2=两只都打——mode 0 拦下所有小BOSS（大BOSS 不受限）。
  *   位置由本体坐标归属（constants.pabSmallBossPick），与每场轮换的 bossId 无关；
- *   「哪一只/先后」再分别由 soloPickOk（mode 1 锁定就近一只）与 leftFirstOk（mode 2 左上先 1 刀）筛选。
+ *   「哪一只/先后」再分别由 soloPickOk（mode 1 锁定就近一只）与 leftFirstOk（mode 2 左上首刀成行或结束转右下）筛选。
  *   两条豁免维持「大BOSS/缺证不误拦」：
  *     ① 表行 `region===conquerorRegion`（征服者=大BOSS）恒打——大BOSS 是必选环节，不受小BOSS 档位约束；
  *     ② 表行缺失（表未就绪/新 bossId 未上线）fail-open 照打，宁可多打一局也不因缺证漏打。
@@ -74,20 +82,33 @@ export function soloPickOk(mode, soloPick, pick) {
 }
 
 /**
- * 两只都打时的先后闸（smallBossMode=2 + boss.progress.leftHits 的单一判据，boss.js/pilot.js 共用）：
- *   左上未满 1 刀 → 只放行左上（1）；左上满 1 刀或已不可打（死亡/账本满，`leftOpen===false`）→ 只放行右下（2）
- *   ——「先左上 1 下、随即转右下打到底」。其余档位、大BOSS/未知位置（pick 非 1/2）不受本闸约束。
- * @param {number} mode 面板「小BOSS 攻打」档
- * @param {number} pick 候选的位置代号
- * @param {number} leftHits 左上已成行刀数（boss.progress.leftHits）
- * @param {boolean} [leftOpen] 左上当前是否仍可打（缺省 true；false=已死/账本满→右下接力）
- * @returns {boolean} true=本候选在当前阶段可用
+ * 同场只进不退。右下也可同时开打，不能凭左上暂缺认定其结束；只有 21 的截止时间表示战斗截止。
  */
-export function leftFirstOk(mode, pick, leftHits, leftOpen) {
+export function smallBossStage(list, progress, now) {
+  progress.leftEnded ??= false;
+  progress.rightEnded ??= false;
+  if (!Array.isArray(list)) return;
+  for (const s of list) {
+    if (!s?.pos) continue;
+    const pick = pabSmallBossPick(s.pos.x, s.pos.y);
+    if (!pick) continue;
+    const state = Number(s.state);
+    const end = bits.int64ToNum(s.stateEndTime);
+    if (
+      state === ST_BOSS_DEAD_END ||
+      state === ST_BOSS_FIGHTING_END ||
+      (state === ST_BOSS_FIGHTING && end > 1e11 && now >= end)
+    ) {
+      progress[pick === 1 ? 'leftEnded' : 'rightEnded'] = true;
+    }
+  }
+}
+
+/** 方案 C：左上首刀成行即转右下；右下先结束时仍可补打存活的左上。 */
+export function leftFirstOk(mode, pick, leftHit, leftOpen = true, rightEnded = false) {
   const pos = Number(pick);
   if (pos !== 1 && pos !== 2) return true;
   if (Number(mode) !== 2) return true;
-  if (Number(leftHits) >= 1) return pos === 2;
-  if (leftOpen === false) return pos === 2; // 左上已死/账本满 → 右下接力（不整场卡死）
-  return pos === 1;
+  if (pos === 1) return leftOpen && (!leftHit || rightEnded);
+  return !rightEnded && (!leftOpen || !!leftHit);
 }

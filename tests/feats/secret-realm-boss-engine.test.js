@@ -1,6 +1,5 @@
 // 异能秘境 BOSS 攻打引擎专项回归（P1-2 区域闸前置 + 全拦去重退避、P2-3 not-arrived 边沿详情、drive-avoid 让闸）：
-//   P1-2a 错区左上小BOSS 不得撑真 leftOpen 饿死本区右下目标：区域闸在 mode2 left-first 闸之前执行，
-//         错区候选先剔除 → leftOpen=false → 本区右下目标放行并发 8521；
+//   P1-2a 区域闸先剔除错区左上，但不代替阶段判断；左上明确结束后才放行同区右下；
 //   P1-2b 候选全被区域闸拦下：'no target passes area gate' 同候选集合只报一次，且本拍睡眠抬到
 //         tuning.bossAreaBlockedScanMs（2s 兜底拍不空转、满 10s 才重扫，kick 仍即时重评）；
 //   P2-3  not-arrived 闸详情按条件渲染：blocked 写 `!= ARRIVED(2)`、passed 写 `== ARRIVED(2)`，且只报边沿；
@@ -87,7 +86,7 @@ function mkRig(over = {}) {
         startPoint: { x: 10, y: 10 },
         pointType: C.PAB_BOSS_PLANE,
         marchState: 2,
-        fightEndTime: FB,
+        fightEndTime: FB + 900000,
         reviveNum: 0,
       },
       over.base || {},
@@ -145,12 +144,12 @@ async function boot(t, over = {}) {
   return Object.assign(rig, { eng, wake, step });
 }
 
-test('P1-2 区域闸前置：错区左上小BOSS 不撑真 leftOpen，本区右下目标不被顺序闸饿死', async (t) => {
+test('P1-2 区域闸前置：错区不代表左上结束，明确结束才放行同区右下', async (t) => {
   const rig = await boot(t, {
     tiles: [
       tile(10, 10, C.PAB_BOSS_PLANE, 21, C.ST_PLANE_MARCH),
-      // 左上本体瓦片 esrId=99 ≠ 平台 21 → 强闸拦下；右下本体无瓦片（区域未知 → 试探放行）
       tile(175, 177, C.PAB_BOSS_GUARD, 99, C.ST_BOSS_FIGHTING),
+      tile(230, 234, C.PAB_BOSS_GUARD, 21, C.ST_BOSS_FIGHTING),
     ],
     bossList: [bossEntry(9001, 175, 177), bossEntry(9002, 230, 234)],
     boss: { smallBossMode: 2 },
@@ -158,13 +157,16 @@ test('P1-2 区域闸前置：错区左上小BOSS 不撑真 leftOpen，本区右�
   try {
     rig.cfgBoss.enabled = true;
     await rig.wake();
+    assert.equal(rig.sent.length, 0, '左上错区但未首刀也未结束，不能提前打右下');
+    assert.equal(rig.cfgBoss.progress.leftEnded, false);
+    rig.eng.onTilePush({
+      data: { pointInfos: [tile(175, 177, C.PAB_BOSS_GUARD, 99, C.ST_BOSS_DEAD_END)] },
+    });
+    await rig.wake();
+    assert.equal(rig.cfgBoss.progress.leftEnded, true);
     const ms = rig.sent.filter((s) => s.cmd === C.CMD_MARCH_MOVE);
     assert.equal(ms.length, 1, '恰发一笔攻打 8521');
-    assert.deepEqual(
-      ms[0].data,
-      { x: 230, y: 234 },
-      '错区左上被区域闸前置剔除 → leftOpen=false → 本区右下放行（旧序会被饿死）',
-    );
+    assert.deepEqual(ms[0].data, { x: 230, y: 234 }, '左上明确结束后放行本区右下');
     assert.ok(
       rig.logs.some((s) => s.includes('send 8521') && s.includes('boss9002@(230,234)')),
       '发车留痕命中右下目标',
@@ -259,9 +261,11 @@ test('drive-avoid 让闸：pilot 威胁避战快照在身 → 停发攻打 8521�
     tiles: [
       tile(10, 10, C.PAB_BOSS_PLANE, 21, C.ST_PLANE_MARCH),
       tile(175, 177, C.PAB_BOSS_GUARD, 99, C.ST_BOSS_FIGHTING),
+      tile(230, 234, C.PAB_BOSS_GUARD, 21, C.ST_BOSS_FIGHTING),
     ],
     bossList: [bossEntry(9001, 175, 177), bossEntry(9002, 230, 234)],
-    boss: { smallBossMode: 2 },
+    // 本场左上首刀已成行，队伍已转到右下同区平台。
+    boss: { smallBossMode: 2, progress: { key: FB + 900000, leftHit: true } },
   });
   try {
     const ms = () => rig.sent.filter((s) => s.cmd === C.CMD_MARCH_MOVE);

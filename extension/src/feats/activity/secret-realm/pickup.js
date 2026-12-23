@@ -321,6 +321,11 @@ export class PickupEngine {
     if (!Array.isArray(inner.bagInfo) && !Array.isArray(inner.buffInfo)) return;
     const c = this.#posMatch('res', ev);
     if (!c) this.#env.log.debug('8526 resp has no paired {x,y}; tile accounting skipped.');
+    if (c)
+      this.#env.resourceDetail?.(
+        { x: c.x, y: c.y, bagInfo: inner.bagInfo, buffInfo: inner.buffInfo },
+        c.ts,
+      );
     this.#onEvent('res', snapshotRes(inner, c && c.x, c && c.y));
   }
 

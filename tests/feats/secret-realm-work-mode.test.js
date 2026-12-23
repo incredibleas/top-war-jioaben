@@ -195,38 +195,46 @@ test('enter 172 野怪：固定驻留 driveStayMonsterMs，不重路由', () => 
   assert.equal(p.workDeadline, 0);
 });
 
-test('enter 173 井：最短驻留 4s，默认上限 8s，可配置但不能低于最短驻留', () => {
+test('enter 173 井：非空井最短驻留 2s，默认上限 8s，可配置但不能低于最短驻留', () => {
   const f = facts();
   const p = enter(C.PAB_RESOURCE, f);
   assert.equal(p.workMode, 'empty');
-  assert.equal(p.workUntil, f.now + 4000);
+  assert.equal(p.workUntil, f.now + 2000);
   assert.equal(p.workDeadline, f.now + 8000);
   for (const [resourceDwellMs, expected] of [
     [12000, 12000],
-    [1000, 4000],
+    [1000, 2000],
   ]) {
     const configured = enter(C.PAB_RESOURCE, { ...f, d: { resourceDwellMs } });
-    assert.equal(configured.workUntil, f.now + 4000);
+    assert.equal(configured.workUntil, f.now + 2000);
     assert.equal(configured.workDeadline, f.now + expected);
   }
 });
 
-test('tick 173 井：未判空时至少驻留到配置上限，不按未领取数缩短', () => {
+test('tick 173 井：从到达起按未领取件数动态驻留，未知或仅剩增益按配置上限', () => {
   for (const [resourceDwellMs, limit] of [
     [undefined, 8000],
     [12000, 12000],
   ]) {
     const f = facts({ d: { resourceDwellMs } });
     const s = enter(C.PAB_RESOURCE, f);
-    for (const [unclaimed, isEmpty] of [
-      [0, false],
-      [3, false],
-      [20, false],
-      [null, undefined],
+    for (const [unclaimed, ms] of [
+      [0, limit],
+      [1, 2000],
+      [3, 3500],
+      [8, 7500],
+      [9, Math.min(limit, 8300)],
+      [20, limit],
+      [null, limit],
     ]) {
-      const before = tick(C.PAB_RESOURCE, s, { ...f, unclaimed, isEmpty, now: f.now + limit - 1 });
+      const before = tick(C.PAB_RESOURCE, s, {
+        ...f,
+        unclaimed,
+        isEmpty: false,
+        now: f.now + ms - 1,
+      });
       assert.deepEqual(before, { leave: false, sleep: 1 });
-      const at = tick(C.PAB_RESOURCE, s, { ...f, unclaimed, isEmpty, now: f.now + limit });
+      const at = tick(C.PAB_RESOURCE, s, { ...f, unclaimed, isEmpty: false, now: f.now + ms });
       assert.equal(at.leave, true);
       assert.equal(at.sleep, 0);
       assert.match(at.log.tpl, /reason=empty_ceiling/);
@@ -317,14 +325,42 @@ test('enter 其余点型（176 平台）：driveWorkDwellMs 固定驻留', () =>
   assert.equal(p.workUntil, 100000 + 8000);
 });
 
-test('tick empty：井在最短驻留结束后判空即走；掉落箱判空不等待', () => {
-  const f = facts({ isEmpty: true });
-  const well = enter(C.PAB_RESOURCE, f);
-  assert.deepEqual(tick(C.PAB_RESOURCE, well, { ...f, now: f.now + 3999 }), {
+test('enter 避让落点(fleeStop)：短确认窗 driveEvadeDwellMs，不套普通点 45s 驻留', () => {
+  const f = facts({ fleeStop: true, t: { ...facts().t, driveEvadeDwellMs: 5000 } });
+  const p = enter(C.PAB_TENT, f);
+  assert.equal(p.workMode, 'dwell');
+  assert.equal(p.workUntil, f.now + 5000, '避让到营帐只做短确认，不按普通点 45s 空等');
+  assert.deepEqual(tick(C.PAB_TENT, p, { ...f, now: p.workUntil - 1 }), {
     leave: false,
     sleep: 1,
   });
-  assert.deepEqual(tick(C.PAB_RESOURCE, well, { ...f, now: f.now + 4000 }), {
+  assert.deepEqual(tick(C.PAB_TENT, p, { ...f, now: p.workUntil }), {
+    leave: true,
+    sleep: 0,
+  });
+});
+
+test('tick 173 井：队长零收益不缩短队友窗口，剩余件数变化不重置到达时间', () => {
+  const f = facts({ tileNoYield: true, unclaimed: 8 });
+  const well = enter(C.PAB_RESOURCE, f);
+  assert.deepEqual(tick(C.PAB_RESOURCE, well, { ...f, now: f.now + 7499 }), {
+    leave: false,
+    sleep: 1,
+  });
+  assert.equal(tick(C.PAB_RESOURCE, well, { ...f, unclaimed: 3, now: f.now + 7499 }).leave, true);
+  const drop = enter(C.PAB_DROP, f);
+  assert.equal(
+    tick(C.PAB_DROP, drop, { ...f, now: drop.workDeadline - 1 }).leave,
+    false,
+    '掉落箱仍有队员窗口，不得因 tileNoYield 提前走',
+  );
+});
+
+test('tick empty：井和掉落箱全员领空立即走，在途领取除外', () => {
+  const f = facts({ isEmpty: true });
+  const well = enter(C.PAB_RESOURCE, f);
+  assert.equal(tick(C.PAB_RESOURCE, well, { ...f, pickupPending: true }).leave, false);
+  assert.deepEqual(tick(C.PAB_RESOURCE, well, f), {
     leave: true,
     sleep: 0,
   });

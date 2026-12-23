@@ -18,14 +18,21 @@ test('空投领奖/兑换：跨午夜补处理前一天窗口，配置热更立�
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   let rejectClaim = false;
   let limit = 1;
-  let exchanged = 0;
+  const exchanged = new Map();
   t.after(() => mock.timers.reset());
 
   const day17 = 1797436800000;
   const day18 = 1797523200000;
   let nowSec = 1797524356; // 2026-12-18 00:19:16
   let bal = 2099;
-  const saved = new Map();
+  const saved = new Map([['airdropSupply.reward', { windowDay: day17, windowEnd: 1797516000 }]]);
+  const { march } = await import('../../extension/src/core/march.js');
+  const pushes = new Map();
+  let probe = { ok: true, list: [] };
+  let delayed = false;
+  const prices = new Map();
+  t.mock.method(march, 'list', async () => probe);
+  t.mock.method(gameData, 'myUidStr', () => '42');
   const calls = [];
 
   t.mock.method(gameData, 'serverTime', () => nowSec);
@@ -43,7 +50,9 @@ test('空投领奖/兑换：跨午夜补处理前一天窗口，配置热更立�
   });
   t.mock.method(item, 'amount', () => bal);
   t.mock.method(l10n, 'tableRow', (table, id) =>
-    table === 'CONVERT' && String(id) === '102' ? { times: limit, needItem: '4400019|1' } : null,
+    table === 'CONVERT' && (prices.has(Number(id)) || String(id) === '102')
+      ? { times: limit, needItem: '4400019|' + (prices.get(Number(id)) || 1) }
+      : null,
   );
   t.mock.method(worldState, 'place', () => 'base');
   // 模拟游戏本地预置了今日未来窗口（旧逻辑会把它当已观察窗，忽略前一天窗口）
@@ -89,14 +98,20 @@ test('空投领奖/兑换：跨午夜补处理前一天窗口，配置热更立�
   const ctx = {
     alive: () => !ctx.signal.aborted,
     signal: new AbortController().signal,
-    on: { resp() {}, push() {}, event() {} },
+    on: {
+      resp() {},
+      push(cmd, handler) {
+        pushes.set(cmd, handler);
+      },
+      event() {},
+    },
     setInterval() {},
     net: {
       async send(cmd, body) {
         calls.push([cmd, body]);
         if (cmd === 1172) {
           if (rejectClaim) return { ok: false, code: 3, data: 'system_131818' };
-          bal += 2000;
+          if (!delayed) bal += 2000;
           return {
             ok: true,
             code: 0,
@@ -104,12 +119,14 @@ test('空投领奖/兑换：跨午夜补处理前一天窗口，配置热更立�
           };
         }
         if (cmd === 860) {
-          bal -= Number(body.convertNum) || 0;
+          bal -= body.convertNum * (prices.get(body.tid) || 1);
           return {
             ok: true,
             code: 0,
             data: {
-              num: (exchanged += body.convertNum),
+              num: exchanged
+                .set(body.tid, (exchanged.get(body.tid) || 0) + body.convertNum)
+                .get(body.tid),
               aid: body.aid,
               tid: body.tid,
               reward: { items: [] },
@@ -147,7 +164,7 @@ test('空投领奖/兑换：跨午夜补处理前一天窗口，配置热更立�
   ]);
   assert.equal(saved.get('airdropSupply.reward').windowDay, day17);
   assert.equal(saved.get('airdropSupply.reward').claimDay, day17);
-  assert.equal(saved.get('airdropSupply.reward').exchangeDay, 0);
+  assert.equal(saved.get('airdropSupply.reward').exchangeDay, day17);
   assert.equal(saved.get('airdropSupply.reward').rowsDay, day18);
 
   // 当天 22:05（窗已结束）：重新推配置应立刻唤醒一轮，不被 60s 轮询或前一天日戳卡住
@@ -175,7 +192,7 @@ test('空投领奖/兑换：跨午夜补处理前一天窗口，配置热更立�
   ]);
   assert.equal(saved.get('airdropSupply.reward').windowDay, day18);
   assert.equal(saved.get('airdropSupply.reward').claimDay, day18);
-  assert.equal(saved.get('airdropSupply.reward').exchangeDay, 0);
+  assert.equal(saved.get('airdropSupply.reward').exchangeDay, day18);
   spec.pause();
 
   const configure = (autoClaim, autoExchange) =>
@@ -185,7 +202,7 @@ test('空投领奖/兑换：跨午夜补处理前一天窗口，配置热更立�
         enabled: true,
         autoClaim,
         autoExchange,
-        exchangeOrder: [102],
+        exchangeOrder: [102, 103, 104],
       }),
     );
   async function advance(ms = 60000) {
@@ -195,54 +212,83 @@ test('空投领奖/兑换：跨午夜补处理前一天窗口，配置热更立�
     await flush();
   }
   calls.length = 0;
-  saved.set('airdropSupply.reward', { exchangeDay: day18 });
-  rejectClaim = true;
-  limit = 5;
-  exchanged = 0;
-  bal = 1;
+  saved.clear();
+  exchanged.clear();
+  nowSec = 1797600600;
+  bal = 1000;
   spec.install(ctx);
+  configure(false, true);
+  spec.run(ctx);
+  await advance(0);
+  bal += 200;
+  await advance();
+  assert.deepEqual(calls, []);
+  configure(true, true);
+  await advance(0);
+  nowSec = 1797602700;
+  probe = { ok: false, list: [] };
+  await advance();
+  for (const type of [20, 21]) {
+    probe = {
+      ok: true,
+      list: [{ type, state: 1, id: '33', marchArrive: nowSec, isOccupying: true }],
+    };
+    await advance();
+  }
+  probe.list = [];
+  await advance();
+  assert.deepEqual(calls, []);
+  bal = 400;
+  pushes.get(10401)({ data: { itemId: 4400019, amount: bal } });
+  pushes.get(10019)({
+    data: { marchInfo: { uid: 42, marchId: '33', marchType: 21, state: 2, marchArrive: nowSec } },
+  });
+  await advance();
+  assert.deepEqual(calls, []);
+  pushes.get(10264)({
+    data: {
+      xmlId: 9013,
+      toUser: '42',
+      mailId: '44',
+      sendTime: nowSec,
+      itemStr: [{ itemId: 4400019, amount: 50 }],
+    },
+  });
+  rejectClaim = true;
+  await advance();
+  assert.deepEqual(calls, [[1172, { id: 0 }]]);
+  assert.equal(saved.get('airdropSupply.reward').claimDay, 0);
+  rejectClaim = false;
+  delayed = true;
+  await advance();
+  for (let i = 0; i < 30; i++) await advance(0);
+  assert.deepEqual(
+    calls.map((x) => x[0]),
+    [1172, 1172],
+  );
+  assert.equal(saved.get('airdropSupply.reward').claimExpected, 2400);
+  spec.pause();
+  spec.install(ctx);
+  prices.set(102, 800).set(103, 1200).set(104, 400);
+  act.atarget = [...prices.keys()].map((id) => ({ ...act.atarget[0], id }));
   configure(true, true);
   spec.run(ctx);
   await advance(0);
-  assert.deepEqual(calls, [
-    [1172, { id: 0 }],
-    [860, { aid: 58, tid: 102, convertNum: 1 }],
-  ]);
-  await advance();
-  await advance();
+  assert.equal(calls.length, 2);
+  bal = 2400;
+  for (let i = 0; i < 15; i++) await advance(0);
   assert.deepEqual(
-    calls.map(([cmd]) => cmd),
-    [1172, 860, 1172, 1172],
+    calls.slice(2).map((x) => x[1].tid),
+    [102, 103, 104],
   );
-  assert.equal(saved.get('airdropSupply.reward').claimDay, 0);
-  bal = 2;
+  assert.equal(bal, 0);
+  assert.equal(saved.get('airdropSupply.reward').exchangeDay, day18);
+  bal = 2400;
   await advance();
-  assert.deepEqual(calls.slice(-2), [
-    [1172, { id: 0 }],
-    [860, { aid: 58, tid: 102, convertNum: 2 }],
-  ]);
-
-  calls.length = 0;
-  nowSec = 1797600600;
-  bal = 1;
-  await advance();
-  assert.deepEqual(calls, [[860, { aid: 58, tid: 102, convertNum: 1 }]]);
+  assert.equal(calls.length, 5);
   configure(false, false);
-  bal = 10;
   await advance();
-  assert.equal(calls.length, 1);
-  act.begintime = act.endtime = 0;
-  nowSec = 0;
-  act.atarget[0].state = 1;
-  configure(false, true);
-  await advance(0);
-  assert.equal(calls.length, 1);
-  act.atarget[0].state = 0;
-  await advance();
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1], [860, { aid: 58, tid: 102, convertNum: 1 }]);
-  await advance();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 5);
 
   spec.pause();
 });
