@@ -65,6 +65,7 @@ import { GateStateLog } from './gate-log.js';
 
 /** @type {string} 持有清单行 key 前缀（`item:{itemId}`，与 index.js/pickup.js 同口径） */
 const KEY_ITEM = 'item:';
+const ITEM_STRONG_BAIT = 41006;
 
 /**
  * sendSecret 的 Ret 是否业务成功（与 heal.js 同口径：net.Ret 的 ok 是 getter，game-api 降级对象无 ok 只有 code）。
@@ -258,15 +259,23 @@ export class ShopEngine {
     if (g.edge('realm-off', !env.realmActive(), 'not in pab realm')) return tuning.shopSweepMs;
     // 换场复位先于一切业务闸：引擎长期存活跨场，不复位则刷新预算/进度账/去重表跨场累计
     this.#syncMatch(env.secret.getRoomBaseInfo());
-    // 终局闸：大BOSS 死局收场后本场一律不再买（含已停在店里的情况）——用户口径「打完大BOSS就不再从商店自动购买」。
+    const cur = this.#atShop();
+    if (cur?.key !== this.#loadedXY) this.#loadedXY = '';
     if (
       g.edge(
-        'endgame',
-        typeof env.endgameActive === 'function' && env.endgameActive(),
-        'final BOSS dead, shop purchases stopped for this match',
+        'boss-depart',
+        !!cur && env.shopYieldToBoss?.(cur) === true,
+        '到达 BOSS 落位截止时间，暂停购买和刷新',
       )
     )
-      return tuning.shopSweepMs;
+      return tuning.shopWatchMs;
+    // 每拍重判，包括 INFO、刷新和拒绝重试后的下一拍。战后许可只放行强饵。
+    const postBoss = this.#postBoss();
+    if (
+      g.edge('endgame', postBoss && env.postBossShopping?.() !== true, 'post-boss shopping blocked')
+    )
+      return tuning.shopWatchMs;
+    g.edge('bait-only', postBoss, 'post-boss shopping: strong bait only');
     const sc = env.cfg().shop;
     // 补货总闸（只管低保之外的补货）：
     //   ① 持有清单里任一行勾了「店」渠道（sc.enabled）→ 用户显式要求的补货；
@@ -276,39 +285,26 @@ export class ShopEngine {
     //   低保（type3）前置闸**不受本总闸约束**——系统默认行为，队长/队员同权（见 #floorOwedWhy）。
     const dv = env.cfg().drive;
     const autoBuy = !!(dv && dv.enabled);
-    const sausageTarget = Number(tuning.driveSausageTarget) || 0;
     const sausageNeed =
-      sausageTarget > 0 &&
-      env.bigBossEnded?.() !== true &&
-      env.secret.getItemNumById(ITEM_SAUSAGE) < sausageTarget;
-    const restock = !!(sc && sc.enabled) || autoBuy || sausageNeed;
-    const floorOwed = this.#floorOwedQuick();
+      !postBoss && env.secret.getItemNumById(ITEM_SAUSAGE) < this.#sausageTarget();
+    const restock = postBoss
+      ? this.supplyStatus().canBait
+      : !!sc?.enabled || autoBuy || sausageNeed;
+    const floorOwed = !postBoss && this.#floorOwedQuick();
     if (
       g.edge(
         'master-off',
         !restock && !floorOwed,
-        'pickItems no shop channel, drive off, sausage full, floor secured',
+        postBoss ? 'strong bait not needed or unaffordable' : 'no shop demand, floor secured',
       )
     ) {
-      return tuning.shopSweepMs;
+      return postBoss ? tuning.shopWatchMs : tuning.shopSweepMs;
     }
-    const cur = this.#atShop();
     if (!cur) {
-      this.#loadedXY = '';
       g.edge('docked', false, '');
-      // 没停在商店点：
-      //   · 自动驾驶开着 / 香肠缺口 / 低保还欠 → **短轮询**：车随时可能到店（队员由队长带到店也是同一个驻留窗），
-      //     而到店只停 driveShopDwellMs（默认 25s），本引擎若睡满 shopSweepMs（10 分钟）就错过了整个驻留窗
-      //     = 用户口径「到店也不买货」；
-      //   · 手动档且香肠已满、低保已买到 → 保守长睡，等玩家把队开到店里再醒（本引擎绝不主动开车）。
-      //   闸名用 not-docked：实战最高危路径「到店也不买」就靠这条 + detail 定性。
-      const shortPoll = autoBuy || sausageNeed || floorOwed;
-      g.edge(
-        'not-docked',
-        true,
-        this.#atShopWhy + (shortPoll ? ' (short poll)' : ' (manual, long sleep)'),
-      );
-      return shortPoll ? tuning.shopWatchMs : tuning.shopSweepMs;
+      // 有补货需求时短轮询，避免队员错过队长的停店窗口。
+      g.edge('not-docked', true, this.#atShopWhy + ' (short poll)');
+      return tuning.shopWatchMs;
     }
     g.edge('not-docked', false, '');
     g.edge('docked', true, 'at (' + cur.x + ',' + cur.y + ')');
@@ -338,6 +334,10 @@ export class ShopEngine {
     //   晶块不够等暂时不可得 → 本轮商店停购一切其他物品（floor-block），短轮询等换店/余额变化。
     const cur0 = this.#currency();
     const balance = cur0 ? env.secret.getItemNumById(cur0.buyId) : 0;
+    if (postBoss) {
+      const bait = env.cfg().pickItems[KEY_ITEM + ITEM_STRONG_BAIT];
+      return this.#grabStrongBait(cur, bait.max, balance) ? tuning.shopGapMs : tuning.shopWatchMs;
+    }
     const why = cur0 ? this.#floorOwedWhy(balance) : '';
     if (why === 'buy') {
       this.#grabType3(cur, balance);
@@ -366,18 +366,8 @@ export class ShopEngine {
     const acted = this.#actOnce(cur);
     g.edge('acted', !acted, acted ? '' : 'nothing actionable in selected rows');
     if (acted) return tuning.shopGapMs;
-    // 无可动作：本轮扫完，按 shopSweepMs 轮巡（期间队伍若离店则 #atShop 返回 null 自然停）
-    //   带账目计数，事后能回答「是货单齐了还是全被降级」
-    env.log.debug(
-      'shop: sweep done at %s, selected=%d goodsLoaded=%d degraded=%d boughtSpecs=%d, sleep %dms.',
-      cur.key,
-      Object.keys(env.cfg().pickItems || {}).length,
-      Object.keys(this.#items).length,
-      Object.keys(this.#done).length,
-      Object.keys(this.#bought).length,
-      tuning.shopSweepMs,
-    );
-    return tuning.shopSweepMs;
+    // 不替队友结束驻留；短轮询感知余额、库存及离店变化，不重复 INFO。
+    return tuning.shopWatchMs;
   }
 
   /**
@@ -391,9 +381,11 @@ export class ShopEngine {
     this.#busy = true;
     const xy = cur.key;
     const matchKey = this.#matchKey;
+    const cycle = this.#cycle;
     env.secret.sendSecret(CMD_SHOP_INFO, { x: cur.x, y: cur.y }).then((r) => {
+      if (cycle !== this.#cycle) return;
       this.#busy = false;
-      if (!this.#sameMatch(matchKey)) return;
+      if (!this.#sameMatch(matchKey) || this.#atShop()?.key !== cur.key) return;
       if (isOk(r)) {
         const items = this.#parseItems(r);
         // 四家店货品独立：降级账按店记，到店重开（余额/额度/携带余量都可能已变）
@@ -486,18 +478,16 @@ export class ShopEngine {
       return false;
     }
     const buyBalance = env.secret.getItemNumById(cur0.buyId);
-    // 香肠(41011) 由 #grabSausage 独占补满（含 driveSausageRefreshMax 预算刷店），低于默认目标时生效
-    //   （不再要求自动驾驶：停店即买）；通用清单不得重复处理该品目——否则 #grabSausage soldOut 不再置 done 后，
-    //   本路径的裸 #sendRefresh 会绕过预算把刷币刷干。持有已达标时交回通用清单（尊重用户更大的目标）。
-    const sausageTarget = Number(tuning.driveSausageTarget) || 0;
-    const sausageManaged =
-      sausageTarget > 0 && env.secret.getItemNumById(ITEM_SAUSAGE) < sausageTarget;
-    // 补货总闸（低保之外的部分）：清单任一行勾「店」或自动驾驶开启或香肠待补；三者皆无 → 本轮补货不动作。
-    const driveOn = !!(env.cfg().drive && env.cfg().drive.enabled);
-    const sc = env.cfg().shop;
-    const bossEnded = env.bigBossEnded?.() === true;
-    if (!(sc && sc.enabled) && !driveOn && (bossEnded || !sausageManaged)) return false;
-    if (!bossEnded && this.#grabSausage(cur, buyBalance)) return true;
+    const sausageNeed = env.secret.getItemNumById(ITEM_SAUSAGE) < this.#sausageTarget();
+    // 购买优先级同面板拖拽序（cfg.pickRank，数小者先），未排序项按原序；旧存档 pickRank 为空时
+    //   香肠仍排最前（默认补满硬通货，见 #grabSausage）。强饵与香肠的先后完全由该序决定：
+    //   强饵排在香肠前就先买诱饵，排在香肠后则先买满香肠（录制 21:36 香肠 4/10 却先买了诱饵）。
+    const rankOf = (key) => {
+      const r = env.cfg().pickRank && env.cfg().pickRank[key];
+      return typeof r === 'number' && Number.isFinite(r) ? r : Infinity;
+    };
+    /** @type {{k:string,itemId:number,e:object}[]} */
+    const ordered = [];
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (k.indexOf(KEY_ITEM) !== 0) continue;
@@ -505,8 +495,37 @@ export class ShopEngine {
       if (!e || Number(e.shop) !== 1) continue; // 只看商店补货渠道勾选
       const itemId = Number(k.slice(KEY_ITEM.length));
       if (!(itemId > 0)) continue;
-      if ((sausageManaged || bossEnded) && itemId === ITEM_SAUSAGE) continue;
-      if (itemId === 41006) {
+      ordered.push({ k: k, itemId: itemId, e: e });
+    }
+    const sausageKey = KEY_ITEM + ITEM_SAUSAGE;
+    ordered.sort(function (a, b) {
+      const ra = rankOf(a.k);
+      const rb = rankOf(b.k);
+      if (ra !== rb) {
+        if (ra === Infinity) return 1;
+        if (rb === Infinity) return -1;
+        return ra - rb;
+      }
+      if (a.k === sausageKey && b.k !== sausageKey) return -1;
+      if (b.k === sausageKey && a.k !== sausageKey) return 1;
+      return 0;
+    });
+    // 未列入清单时仍默认先补香肠；刷新止损、缺货或被拒都不等于已补够。
+    if (sausageNeed && !ordered.some((row) => row.itemId === ITEM_SAUSAGE))
+      ordered.unshift({ k: sausageKey, itemId: ITEM_SAUSAGE, e: {} });
+    let holdBait = false;
+    for (let i = 0; i < ordered.length; i++) {
+      const e = ordered[i].e;
+      const itemId = ordered[i].itemId;
+      if (itemId === ITEM_SAUSAGE) {
+        if (sausageNeed && this.#grabSausage(cur, buyBalance)) return true;
+        holdBait = sausageNeed;
+        continue;
+      } else if (itemId === ITEM_STRONG_BAIT) {
+        if (holdBait) {
+          this.#note('hold-bait|' + cur.key, 'shop: hold strong bait until sausage target met.');
+          continue;
+        }
         if (this.#grabStrongBait(cur, e.max, buyBalance)) return true;
         continue;
       }
@@ -612,6 +631,67 @@ export class ShopEngine {
     return false;
   }
 
+  #postBoss() {
+    return this.#env.bigBossEnded?.() === true || this.#env.endgameActive?.() === true;
+  }
+
+  #sausageTarget() {
+    const entry = this.#env.cfg().pickItems?.[KEY_ITEM + ITEM_SAUSAGE];
+    const cap = this.#carryCap(ITEM_SAUSAGE);
+    const target = Number(entry?.shop) === 1 ? this.#targetLimit(ITEM_SAUSAGE, entry.max) : 0;
+    return Math.min(cap || Infinity, target || Number(tuning.driveSausageTarget) || 0);
+  }
+
+  #baitRoom(max) {
+    const have = this.#env.secret.getItemNumById(ITEM_STRONG_BAIT);
+    const target = this.#targetLimit(ITEM_STRONG_BAIT, max);
+    return Math.min(this.#carryRoom(ITEM_STRONG_BAIT), target > 0 ? target - have : Infinity);
+  }
+
+  #price(item, refreshing = false) {
+    let price = Infinity;
+    for (const spec of this.#specsOf(item)) {
+      const row = this.#row(spec);
+      if (refreshing && (this.#done[spec] || Number(row?.type) === 3)) continue;
+      if (Number(row?.buy_times) > 0 && Number(row.cost) > 0)
+        price = Math.min(price, Number(row.cost));
+    }
+    return Number.isFinite(price) ? price : 0;
+  }
+
+  /** 驾驶选店只看背包、配置和货表，不依赖本店库存，不触发消费或战后许可回调。 */
+  supplyStatus() {
+    const env = this.#env;
+    const currency = this.#currency();
+    const balance = currency ? env.secret.getItemNumById(currency.buyId) : 0;
+    const sausageHave = env.secret.getItemNumById(ITEM_SAUSAGE);
+    const sausageTarget = this.#sausageTarget();
+    const sausageCost = this.#price(ITEM_SAUSAGE);
+    const bait = env.cfg().pickItems?.[KEY_ITEM + ITEM_STRONG_BAIT];
+    const baitCost = this.#price(ITEM_STRONG_BAIT);
+    const postBoss = this.#postBoss();
+    // 战前未拿低保时为其留出一份；战后不再买低保。换场首拍不能沿用上一场的已购位。
+    const begin = String(env.secret.getRoomBaseInfo()?.fightBeginTime ?? '');
+    const owed = !postBoss && !this.floorBought(begin) && !env.boxBoughtThisMatch?.();
+    const reserve = owed
+      ? this.#type3Specs?.find((r) => r.buyTimes > 0 && r.cost > 0)?.cost || 0
+      : 0;
+    const available = balance - reserve;
+    return {
+      sausageHave,
+      sausageTarget,
+      balance,
+      sausageCost,
+      canSausage:
+        !postBoss && sausageHave < sausageTarget && sausageCost > 0 && available >= sausageCost,
+      canBait:
+        Number(bait?.shop) === 1 &&
+        this.#baitRoom(bait.max) >= 1 &&
+        baitCost > 0 &&
+        available >= baitCost,
+    };
+  }
+
   canAffordItem(item) {
     const currency = this.#currency();
     if (!currency) return false;
@@ -623,12 +703,9 @@ export class ShopEngine {
   }
 
   #grabStrongBait(cur, max, balance) {
-    const item = 41006;
-    const have = this.#env.secret.getItemNumById(item);
-    const target = this.#targetLimit(item, max);
-    const room = Math.min(this.#carryRoom(item), target > 0 ? target - have : Infinity);
+    const item = ITEM_STRONG_BAIT;
+    const room = this.#baitRoom(max);
     if (room < 1) return false;
-    let refreshPrice = Infinity;
     let inStock = false;
     for (const spec of this.#specsOf(item)) {
       if (this.#done[spec]) continue;
@@ -641,9 +718,8 @@ export class ShopEngine {
         const qty = Math.min(room, quota - this.#items[spec], Math.floor(balance / cost));
         if (qty > 0) return this.#sendBuy(cur, spec, qty, 0, this.#bought[spec] || 0);
       }
-      if (Number(row.type) !== 3) refreshPrice = Math.min(refreshPrice, cost);
     }
-    if (inStock || !Number.isFinite(refreshPrice) || !(balance >= refreshPrice)) {
+    if (inStock) {
       this.#note(
         'bait-buy' + cur.key,
         'shop: strong bait cannot buy one (stock, price or balance).',
@@ -889,14 +965,14 @@ export class ShopEngine {
    * 香肠（41011 全素香肠）的**默认补满**：目标持有量 `tuning.driveSausageTarget`(10)。
    *   与自动驾驶解耦：队伍停在商店就补到目标（不要求 drive.enabled 或持有清单勾选），
    *   直到买满或本店额度耗尽。香肠是投喂 BOSS 的硬通货，故不受持有清单「店」勾选控制；
-   *   终局（大BOSS 死后）由 #tick 的 endgame 闸整体停购。
+   *   勾选商店渠道时跟随清单目标；战后 #tick 只允许强饵，不走本路径。
    * @param {{x:number,y:number,key:string}} cur 当前商店点
    * @param {number} buyBalance 购买币余额
    * @returns {boolean} true=这一拍发出了一笔购买
    */
   #grabSausage(cur, buyBalance) {
     const env = this.#env;
-    const target = Number(tuning.driveSausageTarget) || 0;
+    const target = this.#sausageTarget();
     if (!(target > 0)) return false;
     const have = env.secret.getItemNumById(ITEM_SAUSAGE);
     // 进度旗标（计划 E）：单轨日志直接定责「买到几根 / 刷了几次」。#note 边沿去重，每个新 have 值只落一条
@@ -1020,8 +1096,14 @@ export class ShopEngine {
     }
     const cur0 = this.#currency();
     if (!cur0) return false;
+    const price = this.#price(item, true);
+    const balance = env.secret.getItemNumById(cur0.buyId);
     const rcost = this.#refreshCost();
-    if (!(rcost > 0) || env.secret.getItemNumById(cur0.refreshId) < rcost) {
+    if (!(price > 0 && balance >= price + (cur0.buyId === cur0.refreshId ? rcost : 0))) {
+      this.#note('rprice' + key, `shop: ${what} skip refresh, price=${price} balance=${balance}.`);
+      return false;
+    }
+    if (!(rcost > 0 && env.secret.getItemNumById(cur0.refreshId) >= rcost)) {
       this.#note('rcur' + key, 'shop: ' + what + ' still short, no refresh currency.');
       if (sausage) this.#giveUpShop(cur, 'no_refresh_currency');
       return false;
@@ -1045,9 +1127,16 @@ export class ShopEngine {
     if (env.secret.isSecretSending(CMD_SHOP_BUY)) return false;
     this.#busy = true;
     const matchKey = this.#matchKey;
+    const cycle = this.#cycle;
     env.secret.sendSecret(CMD_SHOP_BUY, { specId: spec, num: qty }).then((r) => {
+      if (cycle !== this.#cycle) return;
       this.#busy = false;
       if (!this.#sameMatch(matchKey)) return;
+      if (this.#atShop()?.key !== cur.key) {
+        this.#loadedXY = '';
+        if (isOk(r) && this.#type3Specs?.some((t) => t.spec === spec)) this.#floorGot = true;
+        return;
+      }
       if (isOk(r)) {
         this.#items = this.#parseItems(r);
         this.#lastBuyEndAt = Date.now();
@@ -1101,14 +1190,16 @@ export class ShopEngine {
     this.#lastRefreshAt = Date.now();
     this.#busy = true;
     const matchKey = this.#matchKey;
+    const cycle = this.#cycle;
     env.secret.sendSecret(CMD_SHOP_REFRESH, { x: cur.x, y: cur.y }).then((r) => {
+      if (cycle !== this.#cycle) return;
       this.#busy = false;
-      if (!this.#sameMatch(matchKey)) return;
+      if (!this.#sameMatch(matchKey) || this.#atShop()?.key !== cur.key) return;
       if (isOk(r)) {
         this.#items = this.#parseItems(r);
         this.#markLedger(cur);
         env.log.info('shop: refreshed %s.', cur.key);
-        if (item) {
+        if (item && !(item === ITEM_SAUSAGE && this.#postBoss())) {
           const sSpecs = this.#specsOf(item);
           let onShelf = false;
           for (let i = 0; i < sSpecs.length; i++) {

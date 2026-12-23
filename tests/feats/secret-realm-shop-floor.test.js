@@ -191,6 +191,20 @@ test('F2b 终局闸（大BOSS 已死）：停在店里也一律停购（含香�
   rig.eng.stop();
 });
 
+test('到店 INFO 后进入终局：允许战后购物也不得补低保、香肠或其他清单商品', async (t) => {
+  const rig = await boot(t, { bag: { 41009: 10000 }, channel: true });
+  t.after(() => rig.eng.stop());
+  rig.env.endgameActive = () => true;
+  rig.env.postBossShopping = () => true;
+  rig.env.cfg().pickItems['item:38006601'] = { shop: 1, max: 1 };
+  await rig.step(C.tuning.shopGapMs);
+  await rig.step(C.tuning.shopWatchMs);
+  assert.deepEqual(
+    rig.sent.map((s) => s.cmd),
+    [C.CMD_SHOP_INFO],
+  );
+});
+
 test('F3 低保先于清单其他项：晶块够时 spec20 必先于 spec19（勾了店渠道的队员档）', async (t) => {
   const rig = await boot(t, { bag: { 41009: 2500 }, channel: true });
   await rig.step(C.tuning.shopGapMs); // 买低保

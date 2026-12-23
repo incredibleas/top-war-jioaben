@@ -426,14 +426,19 @@ test('C1 配置契约：本场目标与宠物策略取代旧字段，保留最�
   );
   await import('../../extension/src/feats/activity/secret-realm/index.js');
   const { reactor } = await import('../../extension/src/core/reactor.js');
-  const { fields, defaults, version, migrate, toModuleCfg } = reactor.list().find((spec) => spec.id === 'secretRealm');
+  const { fields, defaults, version, migrate, toModuleCfg } = reactor
+    .list()
+    .find((spec) => spec.id === 'secretRealm');
   const field = (key) => fields.find((f) => f.key === key);
   for (const [key, values] of [
     ['drivePetPolicy', ['auto', 'priority', 'off']],
     ['driveGoal', ['low', 'rank', 'full']],
     ['driveMarchPolicy', ['avoid', 'share']],
   ]) {
-    assert.deepEqual(field(key).options.map((o) => o.value), values);
+    assert.deepEqual(
+      field(key).options.map((o) => o.value),
+      values,
+    );
     assert.equal(field(key).showIf({ teamMode: 'leader', driveEnabled: false }), false);
     assert.equal(field(key).showIf({ teamMode: 'leader', driveEnabled: true }), true);
     assert.equal(field(key).showIf({ teamMode: 'member', driveEnabled: true }), false);
@@ -448,7 +453,10 @@ test('C1 配置契约：本场目标与宠物策略取代旧字段，保留最�
   assert.equal(current.petPolicy, 'auto');
   assert.equal(current.marchPolicy, 'avoid');
   assert.equal(current.resourceDwellMs, 8000);
-  assert.equal(toModuleCfg({ ...defaults, driveHopSec: 7, driveResourceDwell: 5 }).drive.hopMaxSec, 7);
+  assert.equal(
+    toModuleCfg({ ...defaults, driveHopSec: 7, driveResourceDwell: 5 }).drive.hopMaxSec,
+    7,
+  );
   assert.equal(toModuleCfg({ ...defaults, driveResourceDwell: 5 }).drive.resourceDwellMs, 5000);
   for (const old of [0, 1, 2, 3, 4]) {
     const saved = migrate({ ...defaults, drivePetLevel: old, driveWildEngage: 'stand' }, 4);
@@ -565,11 +573,11 @@ test('警告验真 fail-safe：无快照/快照超龄 → 证据不足保守置�
 test('迎敌档分域：pilot 按脚下点型读 drive.wildEngage/bossEngage（硬刚全点位不逃 / 避战仅营帐/普通平台安全），warn.js 已删', () => {
   const src = readFileSync(path.join(featDir, 'pilot.js'), 'utf8');
   assert.ok(
-    src.includes("const stand = bossHere ? engage !== 'evade' : engage === 'stand';"),
+    src.includes("const stand = bossHere || transit ? engage !== 'evade' : engage === 'stand';"),
     'pilot 分域读迎敌档（BOSS 缺省硬刚/野外缺省避战）',
   );
   const safeExpr =
-    'const safeHere = stand ? true : curPt === PAB_TENT || curPt === PAB_COMMON_PLANE;';
+    'stand || transitSafe || (!transit && (curPt === PAB_TENT || curPt === PAB_COMMON_PLANE));';
   assert.equal(src.split(safeExpr).length - 1, 2, '威胁块与 TO 到点 evade-first 两处同式');
   assert.ok(src.includes('quiet = !stand;'), '硬刚档照常干活含 BOSS 档；避战档让路');
   assert.ok(
@@ -585,15 +593,14 @@ test('迎敌档分域：pilot 按脚下点型读 drive.wildEngage/bossEngage（�
   assert.ok(idx.includes("driveBossEngage: 'stand'"), 'BOSS 缺省硬刚到底');
 });
 
-test('硬刚到底 stand 档：井位 173/捕获平台 172 也不逃（safeHere=stand?true 无点型限定）', () => {
+test('硬刚到底 stand 档：井位 173/捕获平台 172 也不逃', () => {
   const src = readFileSync(path.join(featDir, 'pilot.js'), 'utf8');
-  // stand 分支 safeHere 恒 true：无任何 pt 守卫（域内全点位不逃，分域由 stand 变量本身承担）
-  assert.ok(
-    src.includes('stand ? true : curPt === PAB_TENT || curPt === PAB_COMMON_PLANE'),
-    'stand 全点位不逃同式（井位/捕获平台不再例外）',
-  );
-  assert.ok(!/stand \? true : [^;]*isBossish/.test(src), 'stand 判定不得掺点型特判');
-  assert.ok(!/stand \? true : [^;]*PAB_RESOURCE/.test(src), 'stand 判定不得掺井位特判');
+  const checks = src.match(/const safeHere =[^;]+;/g);
+  assert.equal(checks.length, 2);
+  for (const check of checks) {
+    assert.match(check, /const safeHere =\s*stand \|\| transitSafe \|\|/, 'stand 无条件安全');
+    assert.doesNotMatch(check, /isBossish|PAB_RESOURCE/, '不得掺点型或井位特判');
+  }
 });
 
 test('evade 落点闸：全 BOSS 点视口 → 不凭空造目标；真攻击转移落点=就近营帐（pickHopTile 同口径）', () => {

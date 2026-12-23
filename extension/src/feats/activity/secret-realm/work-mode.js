@@ -3,7 +3,7 @@
  *
  * 按点型执行驻留策略：
  *   • 172 野怪 → 固定驻留 driveStayMonsterMs，等拍宠/交战结算；
- *   • 173 井 → 最短驻留后可靠判空可提前走，在途领取可有界续留；
+ *   • 173 井 → 全员领空即走，否则按剩余件数动态驻留，在途领取可有界续留；
  *   • 163 掉落箱 → 全员领空立即走；队长领完开启队员拾取窗口，受从到点起的绝对上限约束；
  *   • 161 商店 → 给队友保留面板窗口，不因补货止损提前结束，也不因静态缺口续留；
  *   • 其余（176/177/178/174…）→ dwell：driveWorkDwellMs；BOSS 相关点加三条提前离点判据
@@ -23,7 +23,7 @@ import {
   PAB_BOSS_PLANE,
 } from './constants.js';
 
-const RESOURCE_MIN_MS = 4000;
+const RESOURCE_MIN_MS = 2000;
 const RESOURCE_DEFAULT_MS = 8000;
 
 /**
@@ -40,6 +40,7 @@ function bossish(pt) {
  * @param {number} pt 到达点型（pilot 已锁存 #workPt）
  * @param {object} f 事实包：
  *   now 毫秒；key 点位键；d 面板 drive 配置；t tuning；
+ *   fleeStop 本点位是避让落点（只挪开、不常规驻留，`driveEvadeDwellMs` 短确认窗）；
  *   sausageHave/sausageTarget 香肠持有与目标（shop 动态驻留用）；
  *   shopLedgerEntry 该店现有账本行（无则 null）
  * @returns {object} 补丁：必含 workMode/workUntil/workDeadline；
@@ -75,6 +76,10 @@ export function enter(pt, f) {
     patch.shopCoolUntil = now + Math.max(3000, Number(t.driveShopStayMs) || 0);
     // 到店第一件事：把商店引擎从 10 分钟轮巡里叫醒（不叫醒就是「到店也不买货」）
     patch.kickShop = true;
+  } else if (f.fleeStop) {
+    // 避让落点只做「挪开」不做驻留：受击后逃到营帐/平台等安全点，等威胁解除就回原目标，
+    //   旧实现按普通点 dwell 45s，实测避让后要空等 40s+。此处只留一个短确认窗。
+    patch.workUntil = now + (Number(t.driveEvadeDwellMs) || 5000);
   } else {
     patch.workUntil = now + t.driveWorkDwellMs;
   }
@@ -87,7 +92,8 @@ export function enter(pt, f) {
  * @param {object} s 相位状态 {workMode,workUntil,workDeadline}
  * @param {object} f 事实包：
  *   now 毫秒；key 点位键；d 面板 drive 配置；t tuning；
- *   isEmpty 可靠的全员判空；pickupPending 井有在途领取；
+ *   isEmpty 可靠的全员判空；unclaimed 本次资源井明细中的无归属物品数；
+ *   pickupPending 井有在途领取；
  *   captainDone 掉落箱本轮无队长可领候选；mateUntil 队员窗口截止时刻；
  *   captureBusy/bossLeaveWhy/bossWin/bossLiveHere（BOSS 档提前离点判据，pilot 预先算好；
  *   empty 档只喂 bossWin：BOSS 窗中断，问题21②）；
@@ -110,13 +116,22 @@ export function tick(pt, s, f) {
         },
       };
     }
-    const deadline = s.workDeadline;
+    let deadline = s.workDeadline;
     if (pt === PAB_RESOURCE) {
-      if (now < s.workUntil) {
-        return { leave: false, sleep: Math.min(t.driveScanMs, s.workUntil - now) };
-      }
+      // 领取宽限仍以面板上限为基准，不因剩余件数减少而截断在途请求。
       if (f.pickupPending && now < deadline + t.driveScanMs * 2) {
         return { leave: false, sleep: Math.min(t.driveScanMs, deadline + t.driveScanMs * 2 - now) };
+      }
+      if (!f.isEmpty && now < s.workUntil) {
+        return { leave: false, sleep: Math.min(t.driveScanMs, s.workUntil - now) };
+      }
+      // 从到达时刻起算。仅剩增益或明细未知时保留配置上限，不把零件数当成全员领空。
+      if (f.unclaimed > 0) {
+        const arrivedAt = s.workUntil - RESOURCE_MIN_MS;
+        deadline = Math.min(
+          deadline,
+          arrivedAt + Math.max(RESOURCE_MIN_MS, f.unclaimed * 800 + 1100),
+        );
       }
     }
     if (f.isEmpty) return { leave: true, sleep: 0 };

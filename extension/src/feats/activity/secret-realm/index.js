@@ -131,9 +131,9 @@ var offWorld = null;
  *   buffEffects=要拿的增益类（effect_buff 数组，默认三类；空=不限即六类全要）；
  *   boss=BOSS 攻打档 {enabled,order,maxRounds,stone,relocate,feed,smallBossMode,progress}：攻打/投喂/石头恒开、轮次无限、就近选档、
  *     relocate 恒关（不自动挪台）——大小BOSS 时间错开不同现，次序项不影响选目标；smallBossMode=面板「小BOSS 攻打」
- *     （0=不打 / 1=只打一只（就近，一局锁一次）/ 2=两只都打（左上先 1 刀→右下打到底））；
- *     progress=运行时进度账（leftHits 左上已成行刀数、soloPick 就近锁定的位置、soloHits 锁定只已成行刀数，
- *     场次键变化即清零，pilot 只读同账选平台）；大BOSS 表 region===21 恒打不受限；仅队长可发（引擎内 isTeamLeader 已闸）；
+ *     （0=不打 / 1=只打一只（就近，一局锁一次）/ 2=两只都打（左上首刀成行或结束→右下→补打存活左上））；
+ *     progress=运行时进度账（leftEnded 左上已结束、soloPick 就近锁定的位置、soloHits 锁定只已成行刀数，
+ *     场次键变化即清零，pilot 共用同账选平台）；大BOSS 表 region===21 恒打不受限；仅队长可发（引擎内 isTeamLeader 已闸）；
  *   shop=商店补货派生总闸 {enabled}（enabled 非用户勾选，而是 pickItems 是否存在 shop=1 项的派生态；且**只在队伍已停靠 161 商店点时**补货，见 shop.js；
  *     低保 type3 前置闸不受本总闸与 drive 约束——系统默认行为，队长/队员同权）；
  *   drive=自动驾驶。goal 控制本场目标，petPolicy 控制史诗野宠，marchPolicy 控制常规路线避让；
@@ -146,7 +146,7 @@ var offWorld = null;
  *   仅队长可发——8521 驱动的是全队那一条行军（boss.js 内 isTeamLeader 已闸）；大小BOSS 时间错开、不同现，
  *   故次序项不影响选目标，order 保留 'guard' 仅因 boss.js #orderCmp 需要一个合法值。
  *   smallBossMode 由 buildModuleCfg 从面板归一注入（本常量里的 0=不打小BOSS）；progress 运行时新建
- *   （leftHits 记左上已成行刀数——两只都打时打满 1 刀即转右下；soloPick/soloHits 供只打一只锁定就近一只）。
+ *   （leftEnded 记左上是否已结束；soloPick/soloHits 供只打一只锁定就近一只）。
  * @type {{enabled:boolean,order:string,maxRounds:number,stone:boolean,relocate:boolean,feed:boolean,smallBossMode:number}}
  */
 const BOSS_AUTO = Object.freeze({
@@ -165,7 +165,14 @@ var modCfg = {
   pickRank: {},
   buffEffects: DEFAULT_BUFF_EFFECTS.slice(),
   boss: Object.assign({}, BOSS_AUTO, {
-    progress: { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 },
+    progress: {
+      key: 0,
+      leftHit: false,
+      leftEnded: false,
+      rightEnded: false,
+      soloPick: 0,
+      soloHits: 0,
+    },
   }),
   shop: { enabled: false },
   drive: {
@@ -529,6 +536,9 @@ function buildEnv() {
       const e = engines.drive;
       if (e && typeof e.shopRefreshGiveUp === 'function') e.shopRefreshGiveUp(key);
     },
+    resourceDetail: function (detail, at) {
+      engines.drive?.onResChange(detail, at);
+    },
     // 拾取引擎经 env 回报本轮零候选；pilot 自行判角色与停靠点，只有掉落箱可以起队员窗口。
     markTileDone: function (key, at) {
       const e = engines.drive;
@@ -564,6 +574,9 @@ function buildEnv() {
     // 收场判据的「背包拿满」：史诗宠物只数达到实际携带容量。
     //   两侧读不到（容量回 0 / 清单键缺失）一律回 false——宁可不收场，不可误收场。
     petPackFull: petPackIsFull,
+    shopSupply: () => engines.shop?.supplyStatus(),
+    postBossShopping: () => engines.drive?.postBossShopping() === true,
+    shopYieldToBoss: (cur) => engines.drive?.shopYieldToBoss(cur) === true,
     floorBought: (begin) => engines.shop?.floorBought(begin) === true,
     // 手动接管匹配口（1115 问题5/10）：坐标相等 + ts 在 2s 窗内 → 消费该 intent 回 true（扩展自身发送）；
     //   否则回 false（用户手动）。pilot 订阅本端 8521 后逐笔匹配，不命中即置暂停位。
@@ -593,6 +606,11 @@ function buildEnv() {
       bus.emit(EVT.UI_REFRESH, { rebuild: 'secretRealm' });
       log.info('drive auto-off: user manual march took over (driveEnabled persisted false).');
     },
+    // 复用驾驶的 901 视口，攻打不另发查询。
+    bossAttackReady: () => engines.boss?.attackReady(),
+    bossView: function (points) {
+      engines.boss?.onTilePush({ data: { pointInfos: points } });
+    },
     // boss→pilot 的在途转向快照口（1115 问题4②让位闸）：惰性读 pilot steerState，无 TO/未起回 null。
     pilotSteer: function () {
       const e = engines.drive;
@@ -608,6 +626,10 @@ function buildEnv() {
 function petPackIsFull() {
   const cap = secretRealm.petPackCapacity();
   if (!(cap > 0)) return false;
+  // 本场紫宠目标上限（面板 drivePetCap）：>0 时以它为达标数（如设 12 就抓满 12 才走），
+  //   但不超过实际携带容量——超过容量的目标永远达不成，会把车钉在场里。
+  const want = Number((modCfg && modCfg.drive && modCfg.drive.petCap) || 0);
+  const goal = want > 0 ? Math.min(want, cap) : cap;
   const pets = secretRealm.getRoomBagPets();
   if (!Array.isArray(pets)) return false;
   let n = 0;
@@ -623,7 +645,7 @@ function petPackIsFull() {
     const q = row ? Number(row.quality) : NaN;
     if (q === QUALITY_HIGH) n++;
   }
-  return n >= cap;
+  return n >= goal;
 }
 
 /**
@@ -745,6 +767,9 @@ function pickDriveRaw(c) {
     marchPolicy: c.driveMarchPolicy,
     resourceDwellSec: c.driveResourceDwell ?? 8,
     planeLeadSec: c && c.drivePlaneLeadSec != null ? c.drivePlaneLeadSec : 60,
+    planePolicy: c && c.drivePlanePolicy != null ? c.drivePlanePolicy : 0,
+    // 本场紫宠目标只数（0=跟随携带容量）；按背包当前紫宠数判定，被人打掉会自动回退
+    petCap: c && c.drivePetCap != null ? c.drivePetCap : 0,
   };
 }
 
@@ -775,10 +800,17 @@ function sanitizeDrive(raw) {
   let pl = Number(e.planeLeadSec);
   if (!Number.isFinite(pl) || pl < 0) pl = 60;
   else if (pl > 600) pl = 600;
+  // 平台位置策略（对齐荣誉助手）：0=最优（过滤占用+离 BOSS 最近）/1=最近（不过滤）/2=安全（过滤+离 BOSS 最远）
+  const planePolicy = Number(e.planePolicy) === 1 ? 1 : Number(e.planePolicy) === 2 ? 2 : 0;
   return {
     enabled: e.enabled === true,
     wildEngage: e.wildEngage === 'stand' ? 'stand' : 'evade',
     bossEngage: e.bossEngage === 'evade' ? 'evade' : 'stand',
+    // 本场紫宠目标只数：0=跟随携带容量；非法值回 0（只受携带容量约束）
+    petCap: (function () {
+      const n = Number(e.petCap);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    })(),
     shopDwellMs: sd * 1000,
     mateDwellMs: Math.round(md * 1000),
     hopMaxSec: hs,
@@ -788,6 +820,7 @@ function sanitizeDrive(raw) {
     marchPolicy: e.marchPolicy === 'share' ? 'share' : 'avoid',
     resourceDwellMs: rd * 1000,
     planeLeadSec: pl,
+    planePolicy: planePolicy,
   };
 }
 
@@ -822,10 +855,17 @@ function buildModuleCfg(c) {
     pickRank: rank,
     buffEffects: sanitizeBuffEffects(c && c.buffEffects, BUFF_SLOT_MAX),
     // boss.smallBossMode：面板「小BOSS 攻打」三档（0=不打 / 1=只打一只（就近）/ 2=两只都打）；
-    // progress 每次新对象（leftHits/soloPick/soloHits 由 boss.js 运行时记账、pilot 只读）。
+    // progress 每次新对象；启用时由 configure 接续场次进度。
     boss: Object.assign({}, BOSS_AUTO, {
       smallBossMode: sanitizeSmallBossMode(raw.smallBossMode),
-      progress: { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 },
+      progress: {
+        key: 0,
+        leftHit: false,
+        leftEnded: false,
+        rightEnded: false,
+        soloPick: 0,
+        soloHits: 0,
+      },
     }),
     // 商店无独立开关：只要持有清单里有任一行勾了「店」渠道就自动补货（enabled 为派生态，供 shop.js #tick 读）
     shop: { enabled: shopRestockWanted(pickItems) },
@@ -858,7 +898,16 @@ function configure(c) {
   //   二次 buildModuleCfg 会用面板平铺键（driveEnabled/drivePetLevel）
   //   去读嵌套产物，一律读不到 → drive 开关被强制回落 false（pickItems/buffEffects/
   //   pickOrder 因两种形态同构而侥幸存活，故症状只有「开关型」能力全哑，不易看出来）。
-  if (c) modCfg = c;
+  if (!c) return;
+  // 同场重开时保留两侧结束证据，换场由引擎按 fightEndTime 清零。
+  const previous = modCfg.boss?.progress;
+  if (previous?.key && c.boss?.progress) {
+    c.boss.progress.key = previous.key;
+    c.boss.progress.leftHit = !!previous.leftHit;
+    c.boss.progress.leftEnded = previous.leftEnded;
+    c.boss.progress.rightEnded = previous.rightEnded;
+  }
+  modCfg = c;
 }
 
 /**
@@ -1051,6 +1100,8 @@ reactor.register({
     driveHopSec: 10,
     drivePetPolicy: 'auto',
     drivePlaneLeadSec: 60,
+    drivePlanePolicy: 0,
+    drivePetCap: 0,
     driveGoal: 'full',
     driveMarchPolicy: 'avoid',
     driveResourceDwell: 8,
@@ -1358,6 +1409,17 @@ reactor.register({
       hint: '只自动寻找已确认的史诗野宠（紫色），仍受最长单跳车程限制。优先会提前处理合格野宠；放弃只影响自动驾驶，不影响手动、掉落和 BOSS。',
     },
     {
+      key: 'drivePetCap',
+      type: 'number',
+      label: '本场紫宠目标(只)',
+      section: '自动驾驶',
+      min: 0,
+      max: 200,
+      step: 1,
+      showIf: driveLeaderOn,
+      hint: '本场要抓够多少只史诗（紫色）宠物就走，0=跟随携带容量。按背包当前紫宠数判定：被人打掉会自动回退继续抓。',
+    },
+    {
       key: 'smallBossMode',
       type: 'select',
       label: '小BOSS 攻打',
@@ -1369,7 +1431,7 @@ reactor.register({
       ],
       // 与抓宠等级/开车方案等自动驾驶子项同口径：队员模式或 driveEnabled 关时整行隐藏（值保留，切回/重开后恢复）。
       showIf: driveLeaderOn,
-      hint: '不打=放弃小BOSS（大BOSS 恒打）；只打一只=按就近原则选中一只打到底；两只都打=先打左上 1 次、随即转右下打到底。仅队长生效。',
+      hint: '不打=放弃小BOSS（大BOSS 恒打）；只打一只=按就近原则选中一只打到底；两只都打=左上首刀成行或已结束即转右下，停稳在同区平台再攻打；右下结束后可补打仍存活的左上。仅队长生效。',
     },
     {
       key: 'drivePlaneLeadSec',
@@ -1381,6 +1443,19 @@ reactor.register({
       step: 1,
       showIf: driveLeaderOn,
       hint: '大BOSS 开台读秒剩本秒数时提前挪到就近平台（默认 60，行军约 31~44s）。调大=更早占台，调小=更贴点。',
+    },
+    {
+      key: 'drivePlanePolicy',
+      type: 'select',
+      label: '平台位置策略',
+      section: '自动驾驶',
+      options: [
+        { value: 0, label: '最优（避开占用，离 BOSS 最近）' },
+        { value: 1, label: '最近（不看占用，离 BOSS 最近）' },
+        { value: 2, label: '安全（避开占用，离 BOSS 最远）' },
+      ],
+      showIf: driveLeaderOn,
+      hint: '选 BOSS 平台时的偏好：最优/安全会避开已有驻军或有队伍在途的平台，最近不做占用过滤。从平台被威胁赶走后，威胁解除优先回原平台。',
     },
     {
       key: 'driveGoal',
@@ -1418,7 +1493,7 @@ reactor.register({
       max: 300,
       step: 1,
       showIf: driveLeaderOn,
-      hint: '默认 8 秒。通常至少停留 4 秒，确认领空可提前离开；领取请求在途时最多再等两拍。避战或 BOSS 开窗可中断。',
+      hint: '默认上限 8 秒。从到达起按未领取物品数 × 0.8 + 1.1 秒计算，最低 2 秒，全员领空立即离开。领取在途最多再等两拍，避战或 BOSS 开窗可中断。',
     },
   ],
   toModuleCfg: buildModuleCfg,

@@ -59,6 +59,7 @@ import {
   bossPosAllowed,
   soloPickOk,
   leftFirstOk,
+  smallBossStage,
 } from './util.js';
 import { TtlLedger } from './ledger.js';
 import { matchReject, dropPhantomOnMoored } from './rejects.js';
@@ -72,6 +73,7 @@ import {
   pickHopTile,
   goalComplete,
   wildPetMinQuality,
+  preBossShopDue,
   shopStageWant as shopStageWantPure,
   beastStageWant as beastStageWantPure,
 } from './pilot-select.js';
@@ -161,6 +163,7 @@ const STAGE_DIAG = {
   bossPlaneLead: { stage: 'boss-lead', branch: 'boss-lead', kind: KIND_BOSS_PLANE, noIdle: true },
   shopExit: { stage: 'shop', branch: 'shop', kind: 'shop' },
   shopStage: { stage: 'shop', branch: 'shop', kind: 'shop' },
+  shopErrand: { stage: 'shop', branch: 'shop', kind: 'shop' },
 };
 
 /** @type {string} 持有清单行 key 的道具维度前缀（`item:{itemId}`，与 index.js/pickup.js/shop.js 同口径） */
@@ -209,6 +212,8 @@ function fmtWait(sec) {
 function shopWhyCn(why) {
   if (why === 'exit') return '收场拿货';
   if (why === 'stage') return '巡店';
+  if (why === 'preBoss') return '大 BOSS 前补香肠';
+  if (why === 'postBoss') return '大 BOSS 后补强饵';
   if (why === 'errand') return '大BOSS前勤务';
   if (why === 'sausage') return '补香肠';
   if (why === 'gap') return '补持有缺口';
@@ -431,7 +436,9 @@ export class PilotEngine {
   #endgame = null;
   /** @type {string} 大BOSS（177 本体）瓦片键：#tiles 首见锁存（墓碑覆盖 pt=0 后反查不到身份） */
   #bigBossKey = '';
-  /** @type {number} 最近一次到店（或派车去店）的时刻（商店定期轮巡基准） */
+  /** 专项补给只有收到货架应答才开始去重；战前与战后互不占用。 */
+  #supplyRetry = { preBoss: 0, postBoss: 0 };
+  /** @type {number} 最近一次商店调度或到店的时刻（仅作调度诊断） */
   #shopLastAt = 0;
   /**
    * @type {number} 商店档的去重冷却截止（毫秒）。
@@ -473,8 +480,23 @@ export class PilotEngine {
   #threatReEvade = 0;
   /** @type {{x:number,y:number,pt:number,esrId:number|null}|null} 逃袭前的停泊现场（回攻需求源） */
   #escapeFrom = null;
+  /**
+   * @type {Map<string,number>} BOSS 本体瓦片点键 → esrId 区域证据（本场累积、不随 #tiles LRU 淘汰）。
+   *   平台改区需按 BOSS 区域筛平台；本体瓦片被淘汰后曾导致同区判断缺证 fail-open、在错区平台空等（问题5）。
+   */
+  #bossEsr = new Map();
   /** @type {boolean} 回攻待办 */
   #returnPending = false;
+  /**
+   * @type {string} 本次 evade 的落点键：到达该点时按「避让落点」短驻留（work-mode `fleeStop`），
+   *   不套普通点 driveWorkDwellMs(45s)。避免「避让之后长时间空等」。
+   */
+  #fleeXY = '';
+  // 与本次撤离的原平台档绑定；换场、到台清档或改从别处出发后不再沿用拒绝记录。
+  #fleeTransfer = null;
+  // 区域 isFight 也会写 hotUntil，不能用它判定单个平台危险。
+  #planeDanger = new Map();
+  #recentTransit = new Map();
   /**
    * @type {number} evade 专属冷却截止（毫秒）。取代旧「evade 抬全局 `#cooldownUntil` 45s」——
    *   只约束下一次 evade，不拦常规选点路由（`driveEvadeCooldownMs`，承接旧 warnMoveCooldownMs 语义）。
@@ -534,6 +556,7 @@ export class PilotEngine {
   #lastSelfMarchAt = 0;
   /** @type {{reason:string,num:number,key:string,at:number}|null} 最近一次警告判定（纯诊断，不参与决策） */
   #warnLast = null;
+  #threatKey = '';
 
   // ── S3 到点层 ────────────────────────────────────────────────────────
   /** @type {string} WORK 退出模式：''=不在 WORK；'empty'=拿空即走；'dwell'=固定驻留 */
@@ -640,6 +663,15 @@ export class PilotEngine {
         v.key || '-',
         v.detail,
       );
+      if (v.key && Number(this.#env.secret.getRoomBaseInfo()?.pointType) === PAB_BOSS_PLANE) {
+        const old = this.#planeDanger.get(v.key);
+        const now = Date.now();
+        const repeated =
+          old?.until > now && old.confirmed && (!this.#threat || num > this.#threatNum);
+        const until = Math.max(old?.until || 0, now + (repeated ? 60000 : 30000));
+        this.#planeDanger.set(v.key, { until, confirmed: true });
+      }
+      this.#threatKey = v.key;
       this.#threat = true;
       // 攻击计数只升不降：num 增长即「又挨了一轮」，威胁块的逃袭节流据此放行（见 #mayEvade）
       this.#threatNum = num;
@@ -1023,6 +1055,10 @@ export class PilotEngine {
     if (p.time != null) {
       cur.time = Number(p.time) || 0;
       cur.visited = 1; // 真到店服务过（区别于 #syncAnchors 播的建账初值）
+      const why = this.#lastShopWhy;
+      if ((why === 'preBoss' || why === 'postBoss') && key === this.#toXY) {
+        this.#supplyRetry[why] = Date.now() + tuning.driveShopNearEndGapMs;
+      }
     }
     if (p.sausage != null) cur.sausage = Number(p.sausage) || 0;
     if (p.piece != null) cur.piece = Number(p.piece) || 0;
@@ -1111,6 +1147,10 @@ export class PilotEngine {
    * @returns {{tag:string,xy:string,at:number}|null}
    */
   steerState() {
+    const sp = this.#fightLockKey && this.#env.secret.getRoomBaseInfo()?.startPoint;
+    if (sp && this.#fightLockKey === tileKey(sp.x, sp.y)) {
+      return { tag: 'fight-lock', xy: this.#fightLockKey, at: Date.now() };
+    }
     if (!this.#toKind) return null;
     return { tag: this.#toTag, xy: this.#toXY, at: this.#toAt };
   }
@@ -1314,7 +1354,13 @@ export class PilotEngine {
     }
     const inf = d.info || {};
     const leader = inf.leaderUid != null ? String(inf.leaderUid) : '';
-    this.#marchPush.set(mid, { k: k, leader: leader, at: now });
+    const b = d.begin;
+    this.#marchPush.set(mid, {
+      k,
+      origin: tileKey(b?.bx ?? b?.tx, b?.by ?? b?.ty),
+      leader,
+      at: now,
+    });
     const ttl = Number(tuning.warnInboundTtlMs) || 15000;
     if (this.#marchPush.size > 512) {
       for (const [id, e] of this.#marchPush) {
@@ -1351,8 +1397,11 @@ export class PilotEngine {
       return;
     }
     this.#markHot(key, now);
+    const repeated = this.#planeDanger.get(key)?.until > now;
+    this.#planeDanger.set(key, { until: now + (repeated ? 60000 : 15000), confirmed: false });
     this.#threat = true;
     this.#threatNum = Math.max(1, this.#threatNum);
+    this.#threatKey = key;
     this.#threatFromInbound = true;
     this.#threatInboundAt = now;
     env.log.info(
@@ -1382,20 +1431,21 @@ export class PilotEngine {
   }
 
   /**
-   * push 21522 资源点变动：按点记剩余空闲数（bag/buff）。
+   * 21522 推送或已配对的 8526 明细：旧请求不能覆盖更新的领取推送。
    * @param {object} e 业务体
+   * @param {number} [at] 明细请求发起时间
    */
-  onResChange(e) {
+  onResChange(e, at = Date.now()) {
     if (!e) return;
     const k = tileKey(e.x, e.y);
-    if (!k) return;
+    if (!k || this.#change.get(k)?.at > at) return;
     this.#change.set(k, {
       kind: 'res',
       bagFree: Array.isArray(e.bagInfo) ? freeCount(e.bagInfo) : null,
       buffFree: Array.isArray(e.buffInfo) ? freeCount(e.buffInfo) : null,
       dropFree: 0,
       beastFree: 0,
-      at: Date.now(),
+      at,
     });
     if (this.#workMode === 'empty' && k === this.#toXY) this.#kick();
   }
@@ -1496,6 +1546,10 @@ export class PilotEngine {
       at: now,
       src: src,
     });
+    // BOSS 本体区域证据单独累积：不随 #tiles LRU 淘汰（问题5：区域缺证会让同区判断 fail-open）
+    if ((type === PAB_BOSS || type === PAB_BOSS_GUARD) && esr != null && esr > 0) {
+      this.#bossEsr.set(k, esr);
+    }
     // 独立战斗证据：176 平台 isFight=1 → 热窗（12/12 21:24:44 实战；不依赖 21534）
     if (type === PAB_BOSS_PLANE && Number(m.isFight) === 1) this.#markHot(k, now);
   }
@@ -1603,6 +1657,7 @@ export class PilotEngine {
     this.#viewPointsAt = t1;
     this.#viewMarchList = ms;
     this.#scanInboundThreat();
+    this.#env.bossView?.(pts);
     this.#viewDbg = {
       at: t1,
       ok: true,
@@ -1623,7 +1678,7 @@ export class PilotEngine {
    * @param {number} cx 中心 x
    * @param {number} cy 中心 y
    */
-  async #awaitView(cx, cy) {
+  async #awaitView(cx, cy, changedTarget = false) {
     const env = this.#env;
     if (!(cx > 0) || !(cy > 0)) return;
     const now = Date.now();
@@ -1637,7 +1692,12 @@ export class PilotEngine {
     const forced = this.#viewKick;
     this.#viewKick = false;
     // 未降级 & 视口仍新鲜（≤窗口）→ 不重复撞 901；降级期到 driveViewRetryMs 才重试一刀
-    if (!this.#viewOff && this.#viewAt && now - this.#viewAt < viewWaitMs(tuning, idle, forced))
+    if (
+      !changedTarget &&
+      !this.#viewOff &&
+      this.#viewAt &&
+      now - this.#viewAt < viewWaitMs(tuning, idle, forced)
+    )
       return;
     if (
       this.#viewOff &&
@@ -1725,20 +1785,24 @@ export class PilotEngine {
     return tier;
   }
 
-  /**
-   * 行军指向过滤：
-   *   `march_policy==1`（跟队派）时不查在途（本来就要往有人的地方扎）；901 不可用/无在途 → 集合为空自然放行。
-   * @param {number} x 候选点 x
-   * @param {number} y 候选点 y
-   * @returns {boolean} true=被别人的在途行军占了，不算候选
-   */
-  #marchBlocked(x, y) {
-    if (Number(tuning.driveMarchPolicy) === 1) return false;
-    if (!this.#viewMarch.size) return false;
-    // 901 降级/长时间没刷 → 集合是旧快照，拿它拦人会把所有点都判成「别人在途」（一锁锁死）
-    if (Date.now() - this.#viewMarchAt > (Number(tuning.driveMarchStaleMs) || 15000)) return false;
-    const k = tileKey(x, y);
-    return !!k && this.#viewMarch.has(k);
+  // 只对平台及中转选点同时过滤起终点，不改变日常巡航的跟队策略。
+  #marchEndpoints() {
+    const now = Date.now();
+    const own = this.#ownUids(this.#env.secret.getRoomBaseInfo());
+    const busy = new Set();
+    if (now - this.#viewMarchAt <= (Number(tuning.driveMarchStaleMs) || 15000)) {
+      for (const m of this.#viewMarchList) {
+        if (Number(m?.state) !== 1 || own.has(String(m.leaderUid))) continue;
+        busy.add(tileKey(m.bx, m.by));
+        busy.add(tileKey(m.tx, m.ty));
+      }
+    }
+    for (const m of this.#marchPush.values()) {
+      if (now - m.at > (Number(tuning.warnInboundTtlMs) || 15000) || own.has(m.leader)) continue;
+      busy.add(m.origin);
+      busy.add(m.k);
+    }
+    return busy;
   }
 
   /**
@@ -1873,9 +1937,60 @@ export class PilotEngine {
     });
   }
 
+  #noteShopStop(now, base) {
+    if (Number(base?.pointType) !== PAB_SHOP) return;
+    if (Number(base.marchState) !== Number(this.#env.secret.getNMarchState()?.ARRIVED ?? 2)) return;
+    this.#shopErrandDone = true;
+  }
+
+  /** 收场回店不消费；只有本场全程队仍在抓宠时允许战后补饵。 */
+  postBossShopping() {
+    const env = this.#env;
+    const drive = env.cfg().drive;
+    return (
+      this.#active &&
+      drive?.enabled === true &&
+      drive.goal === 'full' &&
+      this.#endgame?.phase === 'collect' &&
+      this.#matchFightBegin > 1e11 &&
+      toNum(env.secret.getRoomBaseInfo()?.fightBeginTime) === this.#matchFightBegin &&
+      !this.#fightWindowEnded(Date.now()) &&
+      env.petPackFull?.() === false
+    );
+  }
+
+  shopYieldToBoss(cur, now = Date.now()) {
+    if (!this.#active || !this.#env.cfg().drive?.enabled || !this.#env.secret.isTeamLeader())
+      return false;
+    const win = this.#bossWindow(now, cur, true);
+    return win?.mode === 'lead' || win?.mode === 'open';
+  }
+
+  #preBossShopDue(now) {
+    const goal = this.#env.cfg().drive?.goal;
+    if (goal !== 'rank' && goal !== 'full') return false;
+    if (this.#endgame || this.#env.bigBossEnded?.()) return false;
+    const list = this.#env.secret.getBossBaseInfo();
+    if (!Array.isArray(list)) return false;
+    return list.some((s) => {
+      if (Number(s?.state) !== ST_PLANE_MARCH) return false;
+      const opensAt = toNum(s.stateEndTime);
+      if (opensAt - now > 300000 || opensAt - now <= 120000) return false;
+      const region = s.bossId ? this.#env.l10n.tableRow(TABLE_BOSS, s.bossId)?.region : null;
+      const supply = this.#env.shopSupply?.();
+      const due = preBossShopDue({ goal, now, opensAt, supply, region, pos: s.pos });
+      if (supply && (due || Number(region) === BOSS_REGION_CONQUEROR)) {
+        this.#note(
+          'shop_supply_' + due,
+          `pilot: 战前补给 香肠 ${supply.sausageHave}/${supply.sausageTarget}，水晶 ${supply.balance}，单价 ${supply.sausageCost}，${due ? '优先补货' : '已足量或无法购买'}`,
+        );
+      }
+      return due;
+    });
+  }
+
   /**
-   * 禁店窗（到店节拍的第一道闸）：任一 BOSS 处于 state22 且 `|end - now - 60s| < 60s`，
-   *   即读秒**开始前** 0~120s——这整段路车要空出来挪平台，不去店。
+   * 禁店窗：任一 BOSS 开台前最后 120s（含边界）留车挪平台。
    * @param {number} now 毫秒
    * @returns {boolean}
    */
@@ -1885,16 +2000,9 @@ export class PilotEngine {
     for (let i = 0; i < list.length; i++) {
       const s = list[i];
       if (!s || Number(s.state) !== ST_PLANE_MARCH) continue;
-      if (
-        inOffsetWindow(
-          toNum(s.stateEndTime),
-          now,
-          tuning.driveShopBossLockMs,
-          tuning.driveShopBossLockWinMs,
-        )
-      ) {
+      const left = toNum(s.stateEndTime) - now;
+      if (left >= 0 && left <= tuning.driveShopBossLockMs + tuning.driveShopBossLockWinMs)
         return true;
-      }
     }
     return false;
   }
@@ -2014,8 +2122,7 @@ export class PilotEngine {
    * 小BOSS 攻打闸（面板 boss.smallBossMode，与 boss.js #pickTarget 同判据，见 util.bossPosAllowed/soloPickOk/leftFirstOk）：
    *   0=不打小BOSS（一只都不去）；mode 1/2 按位置锚点放行；大BOSS（表 region===21）恒放行、表行缺失 fail-open；
    *   mode 1 只去锁定的那一只（soloPick 由 boss 引擎就近写入，未锁时两只都可能去、由就近档自然选）；
-   *   mode 2 按顺序闸分阶段：左上未满 1 刀前只去左上，满 1 刀后只去右下（leftHits 由 boss 引擎写入）；
-   *   左上已死/账本满（leftOpen===false，见 #leftStageOpen）→ 右下接力，不整场卡死。
+   *   mode 2 左上首刀成行或结束后转右下；右下结束后可补打左上。
    *   必须与攻打引擎同步过滤——否则方向盘会把车开上「不打的 BOSS」平台空等开台。
    * @param {object} s 21535 候选条目
    * @param {boolean} [leftOpen] 左上是否仍可打（#leftStageOpen 预扫；缺省=按仍可打处理）
@@ -2030,65 +2137,57 @@ export class PilotEngine {
     } catch (e) {
       /* 表未就绪 → row 保持 null，fail-open（bossPosAllowed 对空行放行） */
     }
-    if (!row || Number(row.region) === BOSS_REGION_CONQUEROR) return true;
     const bcfg = (this.#env.cfg() || {}).boss || {};
     const mode = Number(bcfg.smallBossMode) || 0;
     const pick = pabSmallBossPick(s.pos && s.pos.x, s.pos && s.pos.y);
+    if (mode === 2 && pick)
+      return (
+        leftFirstOk(mode, pick, 0, leftOpen) && (pick !== 2 || !this.#progress(bcfg).rightEnded)
+      );
+    if (!row || Number(row.region) === BOSS_REGION_CONQUEROR) return true;
     if (!bossPosAllowed(mode, pick, row, BOSS_REGION_CONQUEROR)) return false;
     const pr = this.#progress(bcfg);
-    if (!soloPickOk(mode, pr.soloPick, pick)) return false;
-    return leftFirstOk(mode, pick, pr.leftHits, leftOpen);
+    return soloPickOk(mode, pr.soloPick, pick);
   }
 
   /**
-   * 本场进度账只读视图（boss 引擎写入 modCfg.boss.progress；场次键不同则视作未开局）。
+   * 与攻打引擎共用本场进度账，换场后不沿用旧终态。
    * @param {object} bcfg cfg().boss
-   * @returns {{leftHits:number, soloPick:number}}
+   * @returns {{leftEnded?:boolean, rightEnded?:boolean, soloPick:number}}
    */
   #progress(bcfg) {
     const pr = bcfg && bcfg.progress;
-    if (!pr || typeof pr !== 'object') return { leftHits: 0, soloPick: 0 };
+    if (!pr || typeof pr !== 'object') return { soloPick: 0 };
     const ob = this.#env.secret.getRoomBaseInfo();
     const end = ob ? toNum(ob.fightEndTime) : 0;
     const key = end > 1e11 ? end : 0;
-    if (pr.key !== key) return { leftHits: 0, soloPick: 0 };
-    return { leftHits: Number(pr.leftHits) || 0, soloPick: Number(pr.soloPick) || 0 };
+    if (pr.key !== key)
+      Object.assign(pr, {
+        key,
+        soloPick: 0,
+        soloHits: 0,
+        leftHit: false,
+        leftEnded: false,
+        rightEnded: false,
+      });
+    return pr;
   }
 
   /**
-   * 左上小BOSS 本拍是否仍可打（两只都勾时喂给 leftFirstOk 的 leftOpen，口径与 boss.js #pickTarget 的
-   *   「候选里还有左上」对齐）：state21 未散场、或 state22 未开台（可读开启时刻，过宽限仍无 21 即当散场），
-   *   且未被瓦片墓碑否决、守石账本未榨干、guard_policy 未舍弃 → true；
-   *   28/30、点被移除、账本全满、列表无左上条目 → false（右下接力，不把车钉在左上平台整场死等）。
-   *   21535 对小BOSS 死亡不即时推 28（实录拖约 10 分钟），墓碑/账本/宽限是这里唯一可信的即时判据。
-   * @param {Array} list bossBaseInfo（21535 落地态）
-   * @param {Array|null} rewardList 守石奖励账（getBossGuardRewardInfo）
-   * @returns {boolean}
+   * 首刀成行切换选台优先级，不把首刀、石头领满或临时缺视野记为结束。
    */
-  #leftStageOpen(list, rewardList) {
-    if (!Array.isArray(list)) return false;
-    const now = Date.now();
-    for (let i = 0; i < list.length; i++) {
-      const s = list[i];
-      if (!s || !s.pos) continue;
-      if (pabSmallBossPick(s.pos.x, s.pos.y) !== 1) continue;
-      const st = Number(s.state) || 0;
-      if (st !== ST_BOSS_FIGHTING && st !== ST_PLANE_MARCH) continue;
-      const bx = Math.floor(toNum(s.pos.x));
-      const by = Math.floor(toNum(s.pos.y));
-      const end = toNum(s.stateEndTime);
-      if (st === ST_BOSS_FIGHTING) {
-        if (end > 1e11 && now > end) continue; // 已过战斗结束时刻 = 散场
-      } else {
-        if (!(end > 1e11)) continue; // 读不到开台时刻 → 不拿猜测当「还开着」
-        if (now - end > (Number(tuning.driveBossGraceMs) || 0)) continue; // 开台宽限已过仍无 21 → 当散场
-      }
-      if (this.#bossTileVeto(bx, by, st === ST_BOSS_FIGHTING ? ST_BOSS_FIGHTING : 0)) continue;
-      if (this.#stoneExhausted(Number(s.bossId))) continue;
-      if (!this.#bossGuardOk(s, rewardList)) continue;
-      return true;
+  #leftStageOpen(list) {
+    const cfg = this.#env.cfg().boss;
+    if (Number(cfg?.smallBossMode) !== 2) return true;
+    const pr = this.#progress(cfg);
+    smallBossStage(list, pr, Date.now());
+    for (const s of list) {
+      if (!s?.pos || !this.#bossDeadAt(tileKey(s.pos.x, s.pos.y))) continue;
+      const pick = pabSmallBossPick(s.pos.x, s.pos.y);
+      if (pick === 1) pr.leftEnded = true;
+      if (pick === 2) pr.rightEnded = true;
     }
-    return false;
+    return leftFirstOk(2, 1, pr.leftHit, !pr.leftEnded, pr.rightEnded);
   }
 
   /**
@@ -2102,7 +2201,7 @@ export class PilotEngine {
     const list = env.secret.getBossBaseInfo();
     if (!Array.isArray(list) || !list.length) return null;
     const reward = env.secret.getBossGuardRewardInfo();
-    const leftOpen = this.#leftStageOpen(list, reward);
+    const leftOpen = this.#leftStageOpen(list);
     for (let i = 0; i < list.length; i++) {
       const s = list[i];
       if (!s || !s.pos) continue;
@@ -2187,14 +2286,13 @@ export class PilotEngine {
    * @param {{x:number,y:number}} cur 当前停泊坐标
    * @returns {{boss:{x:number,y:number,bossId:number,state:number,endTime:number},mode:'open'|'lead',leftMs:number}|null}
    */
-  #bossWindow(now, cur) {
+  #bossWindow(now, cur, fromShop = false, area = null) {
     if (!this.#teamType()) return null;
     const env = this.#env;
     const list = env.secret.getBossBaseInfo();
     if (!Array.isArray(list) || !list.length) return null;
     const rewardList = env.secret.getBossGuardRewardInfo();
-    // 两只都勾＝「左上先 1 刀、随即转右下打到底」：本拍左上是否仍可打（左上死/账本满→右下接力），只算一次。
-    const leftOpen = this.#leftStageOpen(list, rewardList);
+    const leftOpen = this.#leftStageOpen(list);
     // 大BOSS 开台前预置挪台窗口毫秒：优先面板 cfg().drive.planeLeadSec（可填 30=半分钟），回落 tuning.driveBossLeadMs。
     const planeLeadMs = this.#planeLeadMs();
     let open = null;
@@ -2204,7 +2302,10 @@ export class PilotEngine {
     for (let i = 0; i < list.length; i++) {
       const s = list[i];
       if (!s || !s.pos) continue;
-      if (!this.#bossGuardOk(s, rewardList)) continue; // 策略过滤
+      if (area && this.#bossEsrId(s.pos) !== area) continue;
+      const paired =
+        Number(env.cfg().boss?.smallBossMode) === 2 && pabSmallBossPick(s.pos.x, s.pos.y);
+      if (!paired && !this.#bossGuardOk(s, rewardList)) continue;
       if (!this.#bossPicked(s, leftOpen)) continue; // 小BOSS 选择闸（未勾选不入窗，防开车空等）
       const bx = Math.floor(toNum(s.pos.x));
       const by = Math.floor(toNum(s.pos.y));
@@ -2223,7 +2324,7 @@ export class PilotEngine {
           );
           continue;
         }
-        if (this.#stoneExhausted(Number(s.bossId))) {
+        if (!paired && this.#stoneExhausted(Number(s.bossId))) {
           this.#note(
             'boss-stone-exhausted|' + bx + ',' + by,
             'pilot: boss (' +
@@ -2278,9 +2379,16 @@ export class PilotEngine {
       const onPlane = here?.pt === PAB_BOSS_PLANE && !!area && here.esrId === area;
       const plane = onPlane ? cur : this.#pickPlane(lead, curKey, cur);
       const ups = Number(tuning.driveMapUPS) || 2.8;
-      const eta = plane ? (dist(cur.x, cur.y, plane.x, plane.y) / ups) * 1000 : null;
-      const lastStart = lead.endTime - planeLeadMs - (eta ?? (this.#hopMaxDist() / ups) * 1000);
-      const mode = now >= lastStart ? 'lead' : 'prepare';
+      // 以商店为起点重选平台。未见平台时用本体估距，不把普通跳距当作 BOSS 行程上限。
+      const anchor = plane || (fromShop ? lead : null);
+      const distance = anchor ? dist(cur.x, cur.y, anchor.x, anchor.y) : this.#hopMaxDist();
+      const lastStart =
+        lead.endTime -
+        planeLeadMs -
+        (distance / ups) * 1000 -
+        (fromShop ? tuning.driveShopBossBufferMs : 0);
+      const transfer = !leftOpen && pabSmallBossPick(lead.x, lead.y) === 2;
+      const mode = transfer || now >= lastStart ? 'lead' : 'prepare';
       return { boss: lead, mode, leftMs: leadLeft, lastStart, onPlane, plane };
     }
     return null;
@@ -2297,6 +2405,8 @@ export class PilotEngine {
    * @param {number} by BOSS 坐标 y
    */
   #bossAbsentVeto(bx, by) {
+    // 双小 BOSS 终态整场保留，单次视口漏格不能合成不可逆的死亡墓碑。
+    if (Number(this.#env.cfg().boss?.smallBossMode) === 2 && pabSmallBossPick(bx, by)) return;
     const dbg = this.#viewDbg;
     if (!dbg || !dbg.ok || dbg.center !== bx + ',' + by) return;
     const now = Date.now();
@@ -2335,19 +2445,18 @@ export class PilotEngine {
   }
 
   /**
-   * 当前停靠点能否攻打窗口里的 BOSS：区域（esrId）一致，或任一侧 esr 取不到（缺证放行，撞 142 自会兑底）。
-   *   报文实证：平台 esrId 100% 可得；#bossEsrId 决策期恒非 null（21535 已缓存）→ 跨区域能可靠判出。
+   * 当前停靠点和目标 BOSS 必须都有明确且相同的区域编号。
    *   用途：HOLD（④ 档）与 boss 阶梯同区域分流共用——避免「钉在已清空的小BOSS平台上、为别区打不到的 open BOSS 整场死等」。
    * @param {string} curKey 当前点键
    * @param {object|null} win #bossWindow 结果
-   * @returns {boolean} true=本平台可打（或未证）；false=确认跨区域、打不到
+   * @returns {boolean} true=已确认同区；false=区域不明或跨区
    */
   #bossEngageableHere(curKey, win) {
     if (!win || !win.boss) return false;
     const curTile = this.#tiles.get(curKey);
     const esrCur = curTile && curTile.esrId ? curTile.esrId : null;
     const esrB = this.#bossEsrId(win.boss);
-    return !esrB || !esrCur || esrB === esrCur;
+    return !!esrB && esrB === esrCur;
   }
 
   /**
@@ -2362,14 +2471,15 @@ export class PilotEngine {
   }
 
   /**
-   * 商店阶段判据（命中返回理由键供日志/诊断）。五档去店理由：前两档拦路，后三档只喂给链尾排序：
+   * 商店阶段判据（命中返回理由键供日志/诊断）。五档去店理由：前三档拦路，后两档只喂给链尾排序：
    *   ① `exit`：该收场了（**抢在链前**，收场只去拿货）；
    *   ② `stage`：到店节拍（距上次到店超 8min，或读秒结束后的拍宠高光窗且超 2min）（**抢在链前**）；
-   *   ③ `errand`：大BOSS 前那趟定点勤务（elapsed ≥ driveShopPointsSec[0]，本场未办）；
+   *   ③ `errand`：大BOSS 前那趟定点勤务（elapsed ≥ driveShopPointsSec[0]，本场未办；**抢在链前**，
+   *      方案 shopErrand 阶段 terminal 命中，不再被采井/打野长期压住；本场办过或 BOSS 结束即止）；
    *   ④ `sausage`：香肠 41011 < tuning.driveSausageTarget；
    *   ⑤ `gap`：用户勾选的持有清单有缺口。
-   * ⚠ ③④⑤ 不抢在日常链之前（#runStages 只用它们做**链尾兜底**的选店排序与日志）：
-   *   这三档是**电平闸**（不受 shopStage 节拍约束），一旦拦路就每拍赢过采井——「缺香肠」在 BOSS 投喂后
+   * ⚠ ④⑤ 不抢在日常链之前（#runStages 只用它们做**链尾兜底**的选店排序与日志）：
+   *   这两档是**电平闸**（不受 shopStage 节拍约束），一旦拦路就每拍赢过采井——「缺香肠」在 BOSS 投喂后
    *   会长期成立，车一进秘境就直冲商店、驻留满又被拉回去。
    *   定期去店仍由 ② `stage`（8min 节拍）保证。
    * 前置闸：开局 warmup（`fightBegin + 63s`）、开台前 0~120s 禁店窗、到店冷却（不拦 exit）。
@@ -2381,37 +2491,33 @@ export class PilotEngine {
   #shopWant(now, elapsedSec, curPt) {
     if (!(this.#matchStartAt > 1e11)) return ''; // 本场计时基准还没建立 → 不猜
     if (elapsedSec * 1000 < tuning.driveShopWarmupMs) return '';
-    if (curPt === PAB_SHOP) return ''; // 已在店里，交给 shop.js
-    // 到店节拍的第一道闸：任一 BOSS 开台前 0~120s → 这段路车要空出来挪平台，一律不去店
-    if (this.#teamType() && this.#shopLockNow(now)) return '';
-    if (this.#exitStageWant(now)) return 'exit';
-    // 到店即进冷却：缺口补不满（无货/额度空/缺刷新币）时，否则会「离店→缺口仍在→又开回同一家店」永动。
-    //   ⚠ 位置在 exit 之后：收场档只拿货、不吃永动风险（也不受商店冷却约束）。
-    if (now < this.#shopCoolUntil) return '';
-    if (this.#shopStageWant(now)) return 'stage';
-    // 勤务档由开车方案顶层旗标 shopErrand 表达（default 方案含；方案不含即不做这趟勤务，无面板子闸）。
-    const plan = PLANS[this.#planIdUsed] || PLANS.default;
-    if (plan.shopErrand !== false && !this.#shopErrandDone) {
-      const pts = tuning.driveShopPointsSec;
-      const first = Array.isArray(pts) && pts.length ? Number(pts[0]) || 600 : 600;
-      const last = Array.isArray(pts) && pts.length ? Number(pts[pts.length - 1]) || first : first;
-      if (elapsedSec < first) {
-        /* 还没到勤务时刻：继续往下判香肠/轮巡 */
-      } else if (elapsedSec > last * 1.5) {
-        // 过了「大BOSS 前」的窗口：本场不再为它补做（重载扩展会重置标记，否则车会被拉回商店一次）
-        this.#shopErrandDone = true;
-        this.#note(
-          'shop-expired',
-          'pilot: pre-bigBOSS shop errand window passed (elapsed ' +
-            Math.round(elapsedSec) +
-            's > ' +
-            Math.round(last * 1.5) +
-            's), no more driving for it this match. reason=shop_expired',
-        );
-      } else {
-        return 'errand';
-      }
+    if (curPt === PAB_SHOP) {
+      this.#noteShopStop(now, this.#env.secret.getRoomBaseInfo());
+      return '';
     }
+    // 到店节拍的第一道闸：任一 BOSS 开台前 0~120s → 这段路车要空出来挪平台，一律不去店
+    if (this.#teamType() && this.#shopLockNow(now)) {
+      this.#note('shop_locked', 'pilot: 暂停购物，BOSS 开台倒计时不超过 120 秒。');
+      return '';
+    }
+    if (this.#exitStageWant(now)) return 'exit';
+    // 专项补给独立计时，普通巡店或被改道到店不消耗专项机会。
+    if (this.#endgame || this.#env.bigBossEnded?.()) {
+      if (!this.postBossShopping() || now < this.#supplyRetry.postBoss) return '';
+      const supply = this.#env.shopSupply?.();
+      this.#note(
+        'shop_bait_' + !!supply?.canBait,
+        `pilot: 战后补给 ${supply?.canBait ? '优先补强饵' : '无需补饵或无法购买'}，水晶 ${supply?.balance ?? '未知'}`,
+      );
+      return supply?.canBait ? 'postBoss' : '';
+    }
+    if (now < this.#supplyRetry.preBoss) return '';
+    if (this.#preBossShopDue(now)) return 'preBoss';
+    if (now < this.#shopCoolUntil) return '';
+    const plan = PLANS[this.#planIdUsed] || PLANS.default;
+    const first = Number(tuning.driveShopPointsSec?.[0]) || 600;
+    if (plan.shopErrand !== false && !this.#shopErrandDone && elapsedSec >= first) return 'errand';
+    if (this.#shopStageWant(now)) return 'stage';
     // 自动补香肠只在到店后执行；仅用户明确勾选的补货缺口能触发日常去店。
     if (this.#shopGapWanted()) return 'gap';
     return '';
@@ -2505,7 +2611,7 @@ export class PilotEngine {
     );
   }
 
-  #pickPlane(boss, curKey, cur) {
+  #pickPlane(boss, curKey, cur, returning = false) {
     // 目标 BOSS 必须仍活着（1115 问题4③）：已死（新鲜瓦片墓碑/终局态或权威 state28/30）不派台，
     //   治「跑回死平台发呆」；bossBaseInfo 滞后时瓦片证据先行否决（fail-open，无证据不拦）。
     if (this.#bossDeadAt(tileKey(boss.x, boss.y))) return null;
@@ -2513,33 +2619,36 @@ export class PilotEngine {
     //   所以 #bossEsrId() 在做决策时永远非 null。服务器推送的直接归属关系，无需几何推断。
     const esr = this.#bossEsrId(boss);
     const self = this;
-    // drivePlanePolicy（v4.1 实装，对齐竞品 plane_policy）：
-    //   0=近优先（缺省，占用/在途三筛全开） / 1=无视占用与在途硬占（竞品 `plane_policy==1 ||` 短路同位） /
-    //   2=远优先（竞品 `(policy < 2 ? 1 : -1)` 的距离方向位，打分取正）。
-    const pol = Number(tuning.drivePlanePolicy) || 0;
-    const hopMax = this.#hopMaxDist();
+    // 平台位置策略（面板 drivePlanePolicy；对齐荣誉助手「最优/最近/安全」三档）：
+    //   0=最优（缺省）：排除有驻军/有行军指向/黑名单的平台，取离 BOSS 本体最近；
+    //   1=最近：不做占用与在途过滤，直接取离 BOSS 最近；
+    //   2=安全：与最优相同的占用过滤，取离 BOSS 最远。
+    //   ⚠ 平台瓦片 isFight=1 表示该区 BOSS 正在交战（录制 21:24 全区 37 台均 isFight=1），**不是**平台被占，
+    //   不能作为排除条件，否则第二个 BOSS 开打后永远选不到它的平台（问题5）。
+    const cfgPol = Number((this.#env.cfg().drive || {}).planePolicy);
+    const pol = Number.isFinite(cfgPol) ? cfgPol : Number(tuning.drivePlanePolicy) || 0;
     if (!esr) return null;
+    const busy = returning || pol !== 1 ? this.#marchEndpoints() : null;
+    const now = Date.now();
+    const ups = Number(tuning.driveMapUPS) || 2.8;
     let readyBest = null;
+    let bestSec = Infinity;
     let readyScore = -Infinity;
     this.#tiles.forEach(function (t) {
       if (t.pt !== PAB_BOSS_PLANE) return;
       if (self.#dayBlack.has(t.k)) return;
       if (self.#paramBlocked(t.k)) return; // 159995 短黑窗内的平台不再选（该点当前不可打，窗过自然恢复）
       if (t.k === curKey) return; // 同点短路由 #dispatch 处理，这里只需给出目标
-      // 占用三筛：policy==1（硬占派）整体短路（竞品同位；到达可能撞 252/217 拒码，由拒码分流兜底）
-      if (pol !== 1) {
-        if (t.isFight) return; // 平台在战斗中（enigma_realm217）
-        if (t.teams > 0) return; // 已有队伍驻军（enigma_realm252）
-        // 差异B补齐（对齐竞品 `marches.find(target_tx/ty 命中)`）：别人的在途行军已指向该平台 → 不选，
-        //   否则到达必撞 REJ_PLANE_TAKEN。复用巡航/打野同款闸：`driveMarchPolicy==1` 跟队派豁免、
-        //   快照陈旧（driveMarchStaleMs）自动脱闸，不会因 901 降级而一锁锁死全部平台。
-        if (self.#marchBlocked(t.x, t.y)) return;
-      }
-      // 只派到已知与目标 BOSS 同区、且未超单跳车程的平台。
-      if (t.esrId !== esr || (cur && dist(cur.x, cur.y, t.x, t.y) > hopMax)) return;
+      if (busy && (t.teams > 0 || busy.has(t.k))) return;
+      if (self.#planeDanger.get(t.k)?.until > now) return;
+      // 必要上台行程不套用日常单跳上限，但必须明确属于目标区域。
+      if (t.esrId !== esr) return;
       const d = dist(t.x, t.y, boss.x, boss.y);
-      const score = pol >= 2 ? d : -d; // 0/1=近优先，2=远优先（竞品方向位）
-      if (t.state === ST_PLANE_MARCH && score > readyScore) {
+      const score = pol >= 2 ? d : -d; // 0/1=近优先，2=安全（远优先）
+      const sec = returning === 'escape' ? Math.ceil(dist(cur.x, cur.y, t.x, t.y) / ups) : 0;
+      if (t.state !== ST_PLANE_MARCH || sec > bestSec) return;
+      if (sec < bestSec || score > readyScore || (score === readyScore && t.k < readyBest.k)) {
+        bestSec = sec;
         readyScore = score;
         readyBest = t;
       }
@@ -2554,8 +2663,10 @@ export class PilotEngine {
    * @returns {number|null}
    */
   #bossEsrId(boss) {
-    const t = this.#tiles.get(tileKey(boss.x, boss.y));
-    return t && t.esrId ? t.esrId : null;
+    const k = tileKey(boss.x, boss.y);
+    const t = this.#tiles.get(k);
+    if (t && t.esrId) return t.esrId;
+    return this.#bossEsr.get(k) || null;
   }
 
   /**
@@ -2673,6 +2784,27 @@ export class PilotEngine {
     }
     const base = env.secret.getRoomBaseInfo();
     const curKey = base && base.startPoint ? tileKey(base.startPoint.x, base.startPoint.y) : '';
+    if (kind === 'boss') {
+      const arrived = Number(env.secret.getNMarchState()?.ARRIVED ?? 2);
+      if (
+        !bossTarget ||
+        Number(base?.pointType) !== PAB_BOSS_PLANE ||
+        Number(base.marchState) !== arrived ||
+        !env.secret.teamIsMooring() ||
+        this.#tiles.get(curKey)?.pt !== PAB_BOSS_PLANE ||
+        !this.#bossEngageableHere(curKey, { boss: bossTarget }) ||
+        !env.secret
+          .getBossBaseInfo()
+          ?.some(
+            (s) =>
+              s?.pos &&
+              Number(s.state) === ST_BOSS_FIGHTING &&
+              tileKey(s.pos.x, s.pos.y) === tileKey(cand.x, cand.y) &&
+              !(toNum(s.stateEndTime) > 1e11 && toNum(s.stateEndTime) <= Date.now()),
+          )
+      )
+        return;
+    }
     // 目标就是当前所在点：**不发同点 8521**（同点包只会进 TO 空等 90s 再重派），直接按到达进驻留
     if (curKey && tileKey(cand.x, cand.y) === curKey) {
       this.#lastDispatch = kind + '|same(' + curKey + ')';
@@ -2688,24 +2820,31 @@ export class PilotEngine {
       return;
     }
     // 逃袭时把停泊现场留档给回攻档（仅 BOSS 相关点会用到）
+    //   从营帐/野点再次 evade 时不得清掉先前从 BOSS 平台逃出时留的原平台档（问题4：
+    //   连逃两跳后仍要能回原平台，否则「跑到其他地方后不再回平台」）。
     if (kind === 'evade') {
       const curPt = Number((base && base.pointType) || 0);
-      const t = (curKey && this.#tiles.get(curKey)) || null;
-      this.#escapeFrom = isBossish(curPt)
-        ? {
-            x: Number(base.startPoint.x),
-            y: Number(base.startPoint.y),
-            pt: curPt,
-            esrId: t ? t.esrId : null,
-          }
-        : null;
+      if (isBossish(curPt)) {
+        const t = (curKey && this.#tiles.get(curKey)) || null;
+        this.#escapeFrom = {
+          x: Number(base.startPoint.x),
+          y: Number(base.startPoint.y),
+          pt: curPt,
+          esrId: t ? t.esrId : null,
+        };
+        this.#returnPending = true;
+      }
       // 避战让路不清已有回攻意图（硬刚败后补记可能被同拍野外 evade 抹掉）；
       //   弃战语义（⓪败退/①′不抓宠即离）在各自派发后显式清，不靠这里覆写。
-      if (isBossish(curPt)) this.#returnPending = true;
     }
     // 先记 cd 后发 8521（§2.3 硬要求：竞品决策前即写 cd_time.march）——行军最小间隔的唯一「TO 锁」。
     //   对所有发车档统一记（BOSS/逃袭/回攻也顺带抬一次 march cd，与竞品 cd 语义一致，不单独网开一面）。
     this.#setCd('march', Number(tuning.driveMarchCdSec) || 3);
+    const leftAttack =
+      kind === 'boss' &&
+      pabSmallBossPick(cand.x, cand.y) === 1 &&
+      Number(env.cfg().boss?.smallBossMode) === 2;
+    const fightKey = leftAttack ? this.#progress(env.cfg().boss).key : null;
     const ret = bypassGate
       ? env.secret.sendSecret(CMD_MARCH_MOVE, { x: cand.x, y: cand.y })
       : env.secret.sendMarch(cand.x, cand.y);
@@ -2718,6 +2857,8 @@ export class PilotEngine {
     this.#toXY = tileKey(cand.x, cand.y);
     this.#toBoss = bossTarget ? tileKey(bossTarget.x, bossTarget.y) : '';
     this.#toAt = Date.now();
+    // 避让落点记档：到达后只做短确认（防 45s dwell 空等），威胁解除即回原目标
+    if (kind === 'evade') this.#fleeXY = this.#toXY;
     // 派过车的点 60s 内不再选：治「到点没拿到→下一拍又选同一点」
     this.#marched.set(this.#toXY, this.#toAt + tuning.driveMarchedTtlMs);
     if (kind === 'shop') this.#shopLastAt = this.#toAt;
@@ -2747,10 +2888,13 @@ export class PilotEngine {
     ret
       .then(function (r) {
         if (!env.alive()) return;
-        if (self.#toXY !== myKey) return; // 相位已被后续拍替换 → 这笔应答过期
         if (r && r.code === CODE_NOT_SENT) return;
         const ok = r && (r.ok === undefined ? Number(r.code) === 0 : !!r.ok);
-        if (ok) return; // 上线成功：推进交给到达复核/超时兜底
+        if (ok && leftAttack) {
+          const progress = self.#progress(env.cfg().boss);
+          if (progress.key === fightKey) progress.leftHit = true;
+        }
+        if (ok || self.#toXY !== myKey) return;
         const rej = String((r && r.reason) || '');
         // 拒码处置表化（三-3）：码义与处置参数见 rejects.js 共享真相表，与 boss.js 攻打档同源
         self.#applyReject(rej, r);
@@ -2826,6 +2970,17 @@ export class PilotEngine {
     const rule = matchReject(rej);
     const p = rule && rule.pilot;
     const tag0 = this.#toTag; // 拍首快照：下方 #clearTo 会清 #toTag，退避豁免判据须用清前的值
+    if (
+      tag0 === 'evade' &&
+      this.#escapeFrom &&
+      this.#fleeTransfer?.from === this.#escapeFrom &&
+      !p?.enterWork &&
+      !p?.keepPhase &&
+      !p?.stopMatch
+    ) {
+      // 209 等仅否决本次停泊位的直转；保留原拒码处置，下一拍改走中转，不再消耗再逃额度。
+      this.#fleeTransfer.denied.add(this.#toXY);
+    }
     if (!p) {
       env.log.info(
         'pilot: goto %s rejected (%s), re-evaluate after %ds.',
@@ -2881,7 +3036,7 @@ export class PilotEngine {
     }
     if (p.black === 'param') this.#paramBlack.set(this.#toXY, Date.now() + tuning.paramBlacklistMs);
     if (p.dropShop) this.#dropShopAt(this.#toXY);
-    if (p.clearReturn && this.#toTag === 'return') {
+    if (p.clearReturn && this.#toTag === 'return' && this.#escapeFrom?.pt !== PAB_BOSS_PLANE) {
       this.#returnPending = false;
       this.#escapeFrom = null;
     }
@@ -3002,11 +3157,14 @@ export class PilotEngine {
         ? this.#dropArrivedAt
         : now;
     this.#dropArrivedAt = 0;
+    const fleeStop = !!this.#fleeXY && this.#fleeXY === key;
+    this.#fleeXY = '';
     const patch = workEnter(pt, {
       now: arrivedAt,
       key: key,
       d: env.cfg().drive || {},
       t: tuning,
+      fleeStop: fleeStop,
       sausageHave: env.secret.getItemNumById(ITEM_SAUSAGE) || 0,
       shopLedgerEntry: this.#shopLedger.get(key) || null,
     });
@@ -3017,12 +3175,13 @@ export class PilotEngine {
     this.#mateUntil = 0;
     if (pt === PAB_DROP && knownDone && ex.doneAt != null) this.markTileDone(key, ex.at);
     this.#shopGiveUp = false; // 新一次驻留不带上一站的止损信号
-    if (patch.shopErrandDone) this.#shopErrandDone = true;
+    if (patch.shopErrandDone) this.#noteShopStop(now, base);
     if (patch.shopLastAt) this.#shopLastAt = patch.shopLastAt;
     if (patch.shopLedgerEntry) this.#shopLedger.set(key, patch.shopLedgerEntry);
     if (patch.shopCoolUntil) this.#shopCoolUntil = patch.shopCoolUntil;
     if (patch.kickShop && typeof env.kickShop === 'function') env.kickShop();
-    if (this.#escapeFrom && key === tileKey(this.#escapeFrom.x, this.#escapeFrom.y)) {
+    if (pt === PAB_BOSS_PLANE && this.#returnPending) {
+      this.#returnPending = false;
       this.#escapeFrom = null;
     }
     env.log.info('pilot: arrived %s (pt=%s), enter %s phase.', key, pt, this.#workMode);
@@ -3054,12 +3213,23 @@ export class PilotEngine {
     const env = this.#env;
     const pt = this.#workPt;
     const monster = pt === PAB_MONSTER ? this.#tiles.get(this.#toXY) : null;
+    const res = pt === PAB_RESOURCE ? this.#change.get(this.#toXY) : null;
+    const well =
+      res?.kind === 'res' &&
+      res.at >= this.#workEvidenceSince &&
+      now - res.at <= viewFreshWinMs(tuning)
+        ? res
+        : null;
     const f = {
       now: now,
       key: this.#toXY,
       d: env.cfg().drive || {},
       t: tuning,
-      isEmpty: this.#workMode === 'empty' && this.#isTileEmpty(this.#toXY, now),
+      isEmpty:
+        pt === PAB_RESOURCE
+          ? well?.bagFree === 0 && well.buffFree === 0
+          : pt === PAB_DROP && this.#isTileEmpty(this.#toXY, now),
+      unclaimed: well?.bagFree,
       captainDone: this.#captainDone,
       mateUntil: this.#mateUntil,
       pveBusy:
@@ -3381,16 +3551,6 @@ export class PilotEngine {
       e && e.at >= this.#workEvidenceSince && now - e.at <= viewFreshWinMs(tuning);
     const c = this.#change.get(key);
     const tile = this.#tiles.get(key);
-    if (this.#workPt === PAB_RESOURCE) {
-      if (c?.kind !== 'res' || !fresh(c) || c.buffFree !== 0 || c.bagFree == null) return false;
-      return (
-        c.bagFree === 0 ||
-        (tile?.pt === PAB_RESOURCE &&
-          fresh(tile) &&
-          tile.rTime > now &&
-          !(c.bagFree > 0 && c.at >= tile.at))
-      );
-    }
     if (this.#workPt !== PAB_DROP) return false;
     const count = tile?.pt === PAB_DROP && tile.iNum != null && fresh(tile) ? tile : null;
     const drop = c?.kind === 'drop' && fresh(c) ? c : null;
@@ -3771,7 +3931,19 @@ export class PilotEngine {
         }
         continue;
       }
-      if (
+      if (s.obj === 'shop' && !cand.wait) {
+        const shopWin = this.#bossWindow(now, cand, true);
+        const dwell = this.#env.cfg().drive?.shopDwellMs ?? tuning.driveShopDwellMs;
+        const trip =
+          (dist(cur.x, cur.y, cand.x, cand.y) * 1000) / (Number(tuning.driveMapUPS) || 2.8);
+        if (shopWin && (shopWin.mode !== 'prepare' || now + trip + dwell > shopWin.lastStart)) {
+          this.#note(
+            'shop_eta_wait',
+            'pilot: 购物行程无法预留落位时间和 15 秒余量，取消本次派车。',
+          );
+          return tuning.driveScanMs;
+        }
+      } else if (
         win &&
         (win.mode === 'prepare' || win.mode === 'lead') &&
         s.obj !== 'plane' &&
@@ -3783,11 +3955,7 @@ export class PilotEngine {
         const there = dist(cur.x, cur.y, cand.x, cand.y);
         const onward = plane ? dist(cand.x, cand.y, plane.x, plane.y) : this.#hopMaxDist();
         const dwell =
-          s.obj === 'shop'
-            ? (d.shopDwellMs ?? tuning.driveShopDwellMs)
-            : s.obj === 'beast'
-              ? tuning.driveStayMonsterMs * 2
-              : (d.resourceDwellMs ?? 8000);
+          s.obj === 'beast' ? tuning.driveStayMonsterMs * 2 : (d.resourceDwellMs ?? 8000);
         if (
           win.mode === 'lead' ||
           onward > this.#hopMaxDist() ||
@@ -3989,7 +4157,7 @@ export class PilotEngine {
       const hold = Number(tuning.driveEndgameHoldMs) || 5000;
       this.#endgame = { phase: 'hold', until: now + hold };
       env.log.info(
-        'pilot: final BOSS dead-end confirmed at %s, hold reward popup %dms then one final shop trip (safe zone); no purchases afterwards. reason=endgame_begin',
+        'pilot: 大 BOSS 结束 %s，全程抓宠未完成时仅允许补强饵，收场等待 %dms 后回店不消费。reason=endgame_begin',
         this.#bigBossKey,
         hold,
       );
@@ -4024,6 +4192,14 @@ export class PilotEngine {
     this.#gateState('cfg-off', !b || !b.enabled, 'drive.enabled=false');
     if (!b || !b.enabled) {
       this.#lastBranch = 'cfg-off';
+      if (this.#escapeFrom?.pt === PAB_BOSS_PLANE) {
+        if (this.#toTag === 'evade' || this.#toTag === 'return') this.#clearTo();
+        this.#returnPending = false;
+        this.#escapeFrom = null;
+        this.#fleeTransfer = null;
+      }
+      this.#planeDanger.clear();
+      this.#recentTransit.clear();
       // drive 关闭时本函数不再重评路由（在途/驻留相位都走不到）：在途的通往死 BOSS 目标的车必须就地撤销，
       //   否则下一次勾选会直接复用这笔单（实测挂 8min+ 到 march_timeout 才解脱）。
       this.#cancelDeadBossTo('cfg-off');
@@ -4043,6 +4219,28 @@ export class PilotEngine {
     const curKey = tileKey(cur.x, cur.y);
     const curPt = Number(base.pointType) || 0;
     const moored = Number(base.marchState) === arrived && env.secret.teamIsMooring();
+
+    const transit =
+      this.#returnPending && this.#escapeFrom?.pt === PAB_BOSS_PLANE && !isBossish(curPt);
+    if (moored && !transit) this.#noteShopStop(now, base);
+    // 投喂、交战或在途时也可先取得右下视野，但暂不派车。
+    let transferring = false;
+    if (
+      env.secret.isTeamLeader() &&
+      this.#teamType() &&
+      Number(env.cfg().boss?.smallBossMode) === 2
+    ) {
+      const list = env.secret.getBossBaseInfo() || [];
+      const progress = this.#progress(env.cfg().boss);
+      transferring = !this.#leftStageOpen(list) && !progress.rightEnded && !env.bigBossEnded?.();
+      if (transferring && (!moored || this.#captureBusy() || this.#fightLockKey === curKey)) {
+        const right = list.find((s) => s?.pos && pabSmallBossPick(s.pos.x, s.pos.y) === 2);
+        if (right && this.#viewDbg?.center !== tileKey(right.pos.x, right.pos.y)) {
+          await this.#awaitView(toNum(right.pos.x), toNum(right.pos.y), true);
+          return tuning.driveScanMs;
+        }
+      }
+    }
 
     // 交战锁记账（瓦片路径）：本点 state=12 = 正式交战；21523 非终局推在 onPvpInfo 同记。
     //   只在威胁存活且未败退时记：num=0 清锁后陈旧 state=12 不得把锁复活，败退后同理。
@@ -4066,14 +4264,16 @@ export class PilotEngine {
       this.#pvpRound &&
       tileKey(this.#pvpRound.x, this.#pvpRound.y) === curKey
     ) {
-      const flee = this.#pickFleeTarget(curKey, cur) || this.#explorePoint(cur);
+      const flee = this.#pickFleeTarget(curKey, cur) || (!transit && this.#explorePoint(cur));
       if (flee) {
         this.#lastBranch = 'pvp-flee';
         this.#stage = 'evade';
         this.#dispatch('evade', flee);
-        // 遭遇输 = 弃战：清 evade 可能为 BOSS 点记下的回攻意图，不再回攻
-        this.#returnPending = false;
-        this.#escapeFrom = null;
+        // 放弃野外遭遇，不放弃中转前的 BOSS。
+        if (!transit) {
+          this.#returnPending = false;
+          this.#escapeFrom = null;
+        }
         if (this.#toKind) {
           this.#pvpFleePending = false; // 真发出才销账；未发出保持 pending 下拍重试
           this.#fightLockKey = ''; // 交战锁出口①：连输败退接管，奉陪到底结束
@@ -4121,12 +4321,25 @@ export class PilotEngine {
     //   硬刚=任何点位原地应战不自动撤离、照常干活（quiet=false）；避战=验真后的警告即撤往就近安全点。
     //   误告（本点无敌方 UID）已在 onWarnPush 验真层忽略，不会走到这里。
     const bossHere = isBossish(curPt);
-    const engage = (env.cfg().drive || {})[bossHere ? 'bossEngage' : 'wildEngage'];
-    const stand = bossHere ? engage !== 'evade' : engage === 'stand';
+    const engage = (env.cfg().drive || {})[bossHere || transit ? 'bossEngage' : 'wildEngage'];
+    const stand = bossHere || transit ? engage !== 'evade' : engage === 'stand';
     // 1115 问题7：WORK 相位已判 leave（拿空/exhausted/驻留满）→ 本拍 leave-ASAP 豁免全局路由锁
     let workLeft = false;
     // 四-5：本拍威胁块是否判「该扎营」（hold）并落回常规链——供 TO 到点首拍 evade 优先闸复用。
     let threatHold = false;
+    // 上一站的预警不代表新落点也被追击，新落点有独立预警或在途证据才再次撤离。
+    const transitSafe = transit && this.#threatKey !== curKey && !this.#warnInbound(curKey, base);
+    if (
+      moored &&
+      curPt === PAB_BOSS_PLANE &&
+      this.#threat &&
+      this.#escapeFrom?.pt === PAB_BOSS_PLANE &&
+      this.#toXY === curKey &&
+      this.#threatKey !== curKey &&
+      !this.#warnInbound(curKey, base) &&
+      this.#fightLockKey !== curKey
+    )
+      this.#clearThreat();
     if (this.#threat && env.secret.isTeamLeader()) {
       if (bossHere && this.#captureBusy()) {
         // BOSS 域拍宠中（大BOSS 捕获窗）不打断：挪队会丢本窗捕获进度，保持让路，仅记一次。
@@ -4154,11 +4367,18 @@ export class PilotEngine {
           return tuning.driveScanMs;
         }
         // 硬刚档全点位视同安全点原地应战；避战档 → 仅营帐/普通平台算安全，其余撤离（回攻档威胁解除后返台）。
-        const safeHere = stand ? true : curPt === PAB_TENT || curPt === PAB_COMMON_PLANE;
-        // 可再逃（D.2）+ 落点回退（D.3）：首逃一次；持续威胁可再挪（上限内）；#pickFleeTarget 返 null 时回退 #explorePoint 当跳板。
-        if (!safeHere && this.#mayEvade(now)) {
-          const tent = this.#pickFleeTarget(curKey, cur);
-          if (tent) {
+        const safeHere =
+          stand || transitSafe || (!transit && (curPt === PAB_TENT || curPt === PAB_COMMON_PLANE));
+        const platform = curPt === PAB_BOSS_PLANE;
+        const denied = platform ? this.#fleeDenied(curKey) : null;
+        if (platform && moored && !this.#toKind && !denied && env.bossAttackReady?.()) {
+          this.#stage = 'hold';
+          this.#heartbeat(now);
+          return tuning.driveScanMs;
+        }
+        if (!safeHere && (denied || this.#mayEvade(now))) {
+          const target = this.#pickFleeTarget(curKey, cur, platform);
+          if (target) {
             if (!moored || this.#toKind) {
               // 在途不改相位：行军中另发 8521 必吃 158「在途未到」，而 158 分支不回滚相位——
               //   旧「改道」写法会把 #toXY 指向从未成行的逃袭点：到站不进 work、超时还把逃袭点白拉黑 10min。
@@ -4171,11 +4391,14 @@ export class PilotEngine {
               );
             } else {
               this.#stage = 'evade';
-              this.#dispatch('evade', tent);
+              this.#dispatch('evade', target);
+              if (platform && this.#escapeFrom) {
+                this.#fleeTransfer = { from: this.#escapeFrom, denied: denied || new Set() };
+              }
               // 记账以「真发出」为准：sendMarch 在 8521 包在飞时返回 false（#dispatch 直接 return），
               //   此时不烧再逃额度、不置扎营位，下一拍重评。
               if (this.#toKind) {
-                if (this.#threatEvaded) this.#threatReEvade++;
+                if (this.#threatEvaded && !denied) this.#threatReEvade++;
                 this.#threatEvaded = true;
                 this.#threatEvadeAt = now;
                 this.#threatNumAvoided = this.#threatNum; // 本批攻击已有 evade 覆盖（新 num 才再穿透）
@@ -4188,6 +4411,11 @@ export class PilotEngine {
               this.#heartbeat(now);
               return this.#sleepAfterDispatch();
             }
+          }
+          if (platform && moored && !this.#toKind) {
+            this.#stage = 'hold';
+            this.#heartbeat(now);
+            return tuning.driveScanMs;
           }
           this.#note(
             'threat-noflee',
@@ -4269,12 +4497,14 @@ export class PilotEngine {
         //   不进 WORK（免 kickShop/BOSS 驻留设置抢在 evade 前），清 TO 返 0：下一拍①威胁块
         //   无在途标记即派 evade。条件与威胁块派发闸同口径（hold 复用本拍判定，落点两函数均纯读）；
         //   在途 threat-inflight 不改相位、安全点/可再逃额度耗尽时的边避边工收益均不变。
-        const safeHere = stand ? true : curPt === PAB_TENT || curPt === PAB_COMMON_PLANE;
+        const safeHere =
+          stand || transitSafe || (!transit && (curPt === PAB_TENT || curPt === PAB_COMMON_PLANE));
         if (
           threatHold &&
           !safeHere &&
           this.#mayEvade(now) &&
-          (this.#pickFleeTarget(curKey, cur) || this.#explorePoint(cur))
+          (this.#pickFleeTarget(curKey, cur, curPt === PAB_BOSS_PLANE) ||
+            (curPt !== PAB_BOSS_PLANE && this.#explorePoint(cur)))
         ) {
           env.log.debug(
             'pilot: arrived %s (%s) under threat, defer work for evade-first. reason=threat_arrive_evade_first',
@@ -4285,7 +4515,13 @@ export class PilotEngine {
           this.#heartbeat(now);
           return 0;
         }
-        this.#enterWork(curKey);
+        if (transit) {
+          // 中转井和商店不进入 WORK，避免触发驻留、购物或采集路线。
+          this.#recentTransit.set(curKey, now + 60000);
+          this.#clearTo();
+        } else {
+          this.#enterWork(curKey);
+        }
         this.#heartbeat(now);
         return 0; // 到点当拍即重评：空井可立刻走
       }
@@ -4353,7 +4589,21 @@ export class PilotEngine {
       this.#lastBranch = 'work';
       this.#stage = 'work';
       // 采集驻留只消费推送和已落地的证据；不在期限判定前等待视口网络应答。
-      const w = this.#workTick(now);
+      // 平台临时撤离不是日常驻留，解除威胁即可重评，不等营帐或井的计时器。
+      const movingWindow = transferring && !this.#captureBusy() && this.#bossWindow(now, cur);
+      const needsTransfer =
+        movingWindow?.boss &&
+        pabSmallBossPick(movingWindow.boss.x, movingWindow.boss.y) === 2 &&
+        (curPt !== PAB_BOSS_PLANE || !this.#bossEngageableHere(curKey, movingWindow));
+      const leaveShop = curPt === PAB_SHOP && this.shopYieldToBoss(cur, now);
+      if (leaveShop)
+        this.#note('shop_yield', 'pilot: 已到安全离店时间，结束购物驻留，优先 BOSS 落位。');
+      const w =
+        leaveShop ||
+        needsTransfer ||
+        (this.#returnPending && this.#escapeFrom?.pt === PAB_BOSS_PLANE && !bossHere)
+          ? { leave: true }
+          : this.#workTick(now);
       if (!w.leave) {
         this.#heartbeat(now);
         return w.sleep;
@@ -4426,6 +4676,7 @@ export class PilotEngine {
     }
     if (env.secret.isSecretSending(CMD_MARCH_MOVE)) {
       this.#lastBranch = 'inflight';
+      if (transit) return tuning.driveScanMs;
       if (!this.#inflightStuckSince) this.#inflightStuckSince = now;
       const stuck = now - this.#inflightStuckSince;
       if (stuck >= tuning.driveMarchTimeoutMs) {
@@ -4469,18 +4720,23 @@ export class PilotEngine {
     this.#gateState('cooldown', false, '');
 
     // ① 受击威胁处置已上移到在途/驻留相位之前（计划 D），`quiet` 位由那里声明并向下传导。
-    // ── ② 回攻（威胁解除且逃离点是 BOSS 相关点）——quiet 拍不让路 ─────────────
-    if (this.#returnPending && !quiet) {
+    // 平台避让期间保留回程，威胁未解除也不把方向盘交给日常路线。
+    if (this.#returnPending && (!quiet || this.#escapeFrom?.pt === PAB_BOSS_PLANE)) {
       this.#lastBranch = 'return';
       this.#stage = 'return';
-      const win = this.#bossWindow(now, cur);
+      const win = this.#bossWindow(now, cur, false, this.#escapeFrom?.esrId);
       // 回攻目标也过黑名单闸（问题13 附带）：逃离的 BOSS 本体可能已被 159 当日黑/159995 短黑，
       //   不查会每 rejectBackoffMs 重撞同点。命中即清回攻意图，落回常规重评。
-      const rk = win && win.mode === 'open' ? tileKey(win.boss.x, win.boss.y) : '';
+      const rk = win ? tileKey(win.boss.x, win.boss.y) : '';
       // BOSS 已死（state28/30/墓碑）→ 同样清回攻意图：止住 5s 一发的 return spam，不跑回死平台发呆（1115 问题4③）
       const dead = !!rk && this.#bossDeadAt(rk);
-      if (!win || win.mode !== 'open' || this.#dayBlack.has(rk) || this.#paramBlocked(rk) || dead) {
-        if (win && win.mode === 'open') {
+      // 开台读秒（lead）也算「该回平台」：录制里被威胁赶下平台时 BOSS 还在 state22，
+      //   旧实现只认 open 就把整段读秒窗让掉了（问题4）。
+      const winnable =
+        !!win &&
+        (win.mode === 'open' || win.mode === 'lead' || this.#escapeFrom?.pt === PAB_BOSS_PLANE);
+      if (!winnable || (rk && (this.#dayBlack.has(rk) || this.#paramBlocked(rk))) || dead) {
+        if (win && rk) {
           this.#note(
             (dead ? 'return-dead|' : 'return-black|') + rk,
             'pilot: counter-attack target ' +
@@ -4493,14 +4749,39 @@ export class PilotEngine {
         this.#returnPending = false;
         this.#escapeFrom = null;
       } else {
-        // 已被打出停在商店：先在 BOSS 平台重新找落脚点（直打本体可能被顺延/占用白跑一趟），
-        //   选不到平台再回落打本体；带 boss 参数让平台死亡可撤单（isBossTier 含 return）
-        const plane = curPt === PAB_SHOP ? this.#pickPlane(win.boss, curKey, cur) : null;
-        if (plane) {
-          this.#dispatch('return', plane, false, win.boss);
-        } else {
-          this.#dispatch('return', win.boss, false, win.boss);
+        const blocked =
+          (quiet && !transit) ||
+          (this.#threat && !transit && this.#escapeFrom?.pt === PAB_BOSS_PLANE) ||
+          this.#fightLockKey === curKey ||
+          this.#tiles.get(curKey)?.state === ST_PVP_FIGHTING;
+        // 先按最新占用和危险记录重选；仅无其他安全台且威胁已消退时放宽原台记忆。
+        const plane = blocked ? null : this.#pickPlane(win.boss, curKey, cur, true);
+        const back =
+          blocked || plane || this.#threat ? null : this.#escapePlaneBack(curKey, win.boss);
+        if (back) {
+          this.#note(
+            'return-origin|' + tileKey(back.x, back.y),
+            'pilot: threat cleared, return to original platform ' +
+              tileKey(back.x, back.y) +
+              ' (left under threat). reason=return_origin_plane',
+          );
+          this.#dispatch('return', back, false, win.boss);
+          this.#heartbeat(now);
+          return this.#sleepAfterDispatch();
         }
+        // 回攻只派平台；真正停靠后由正常 BOSS 流程接手，营帐不能直打本体。
+        if (!plane) {
+          this.#lastBranch = 'return-wait';
+          const anchor = transferring ? win.boss : this.#escapeFrom || win.boss;
+          await this.#awaitView(
+            anchor.x,
+            anchor.y,
+            transferring && this.#viewDbg?.center !== tileKey(anchor.x, anchor.y),
+          );
+          this.#heartbeat(now);
+          return tuning.driveScanMs;
+        }
+        this.#dispatch('return', plane, false, win.boss);
         this.#heartbeat(now);
         return this.#sleepAfterDispatch();
       }
@@ -4517,7 +4798,14 @@ export class PilotEngine {
     }
 
     // ══ S0：主动视口（本拍的候选池）══════════════════════════════════════
-    let win = this.#bossWindow(now, cur);
+    let win = this.#bossWindow(now, cur, curPt === PAB_SHOP);
+    // 右下状态尚未下发时等待同步，不让两只之间插入巡航。大 BOSS 窗口照常接管。
+    if (transferring && (!win || win.mode === 'prepare')) {
+      this.#lastBranch = 'second-boss-wait';
+      this.#refreshBossState(cur.x, cur.y);
+      this.#heartbeat(now);
+      return tuning.driveScanMs;
+    }
     // 901 视口改由 #autoLeader await 串行拉取（决策吃本应答快照，修旧「同拍派发吃陈旧池」）
 
     // ── ④ 已停 BOSS 相关点：窗口还开着才 HOLD（攻打/投喂/石头归 boss.js）──
@@ -4604,7 +4892,12 @@ export class PilotEngine {
     //   #runStages 每拍必有返回（梯尾空派发记账即⑨兜底），故直接 return、无需判 null；永不 reject。
     const threatBeforeView = this.#threat;
     const nearBoss = win && (win.mode !== 'prepare' || win.lastStart - now <= 30000);
-    await this.#awaitView(nearBoss ? bossAnchor.x : cur.x, nearBoss ? bossAnchor.y : cur.y);
+    const changedTarget = nearBoss && this.#viewDbg?.center !== tileKey(bossAnchor.x, bossAnchor.y);
+    await this.#awaitView(
+      nearBoss ? bossAnchor.x : cur.x,
+      nearBoss ? bossAnchor.y : cur.y,
+      changedTarget,
+    );
     const threat = this.#threat;
     if (threat !== threatBeforeView || this.#captureBusy()) return tuning.driveScanMs;
     const tickAt = Date.now();
@@ -4613,33 +4906,102 @@ export class PilotEngine {
       cur,
       curKey,
       curPt,
-      quiet ? null : this.#bossWindow(tickAt, cur),
+      quiet ? null : this.#bossWindow(tickAt, cur, curPt === PAB_SHOP),
     );
   }
 
   /**
-   * 选逃袭落点（需求 1/5：立即转移=向**任意可行军的就近点**发 8521 脱离）。
-   *   旧版只认 174 平台 / 175 营帐，而录制实证 174 在视口快照里几乎不出现、车又多停在 173 资源点/172 野怪点
-   *   上被打 → 快照里没有 174/175 就「不逃」，是「被拉线攻击却没逃走」的直接根因。现把落点扩到
-   *   {175 营帐, 174 平台, 173 资源点, 172 野怪点}：受击档（evade）不发打野/攻打包，只是**走过去挪开**
-   *   即脱离拉线（需求 4：攻击宠物只当跳板、不攻击）。
-   *   安全过滤沿用：排除当前点 / 当日拉黑 / 正被 PVP(state 11/12) / 已交战 / 驻军>1（至少留一个位）。
+   * 平台策略：回原平台候选（从 BOSS 平台被威胁赶走时留档在 #escapeFrom）。
+   *   目标 BOSS 必须仍活着、原平台要过黑名单/区域/占用三筛；任一不满足回 null（调用方回落目标平台）。
    * @param {string} curKey 当前点键
-   * @param {{x:number,y:number}} cur 当前坐标
    * @returns {{x:number,y:number}|null}
    */
-  #pickFleeTarget(curKey, cur) {
-    const self = this;
-    return pickHopTile(Array.from(this.#tiles.values()), {
-      cur: cur,
-      curKey: curKey,
+  #escapePlaneBack(curKey, boss) {
+    const ef = this.#escapeFrom;
+    if (!ef || !ef.x || !ef.y) return null;
+    const k = tileKey(ef.x, ef.y);
+    if (!k || k === curKey) return null;
+    if (this.#dayBlack.has(k) || this.#paramBlocked(k)) return null;
+    const t = this.#tiles.get(k);
+    if (!t || t.pt !== PAB_BOSS_PLANE) return null;
+    // 不查 isFight：那是「该区 BOSS 正在交战」的区级标志（问题5），回原平台正是要回开打区。
+    if (t.teams > 0 || this.#marchEndpoints().has(k)) return null;
+    if (t.state !== ST_PLANE_MARCH) return null;
+    const area = this.#bossEsrId(boss);
+    if (!area || t.esrId !== area) return null;
+    // 区域证据：原平台 esr 与当初离开时一致（区域不匹配会被 142 拒）
+    if (ef.esrId != null && t.esrId != null && t.esrId !== ef.esrId) return null;
+    return { x: ef.x, y: ef.y };
+  }
+
+  #fleeDenied(curKey) {
+    const transfer = this.#fleeTransfer;
+    if (!transfer?.denied.size || transfer.from !== this.#escapeFrom) return null;
+    return tileKey(transfer.from.x, transfer.from.y) === curKey ? transfer.denied : null;
+  }
+
+  // 只有平台受威胁时优先同区换台；败退、离宠和野外避战仍按最近安全点选。
+  #pickFleeTarget(curKey, cur, platform = false) {
+    const denied = platform ? this.#fleeDenied(curKey) : null;
+    const transit = this.#returnPending && this.#escapeFrom?.pt === PAB_BOSS_PLANE;
+    const area = platform ? this.#tiles.get(curKey)?.esrId : transit && this.#escapeFrom.esrId;
+    if (area && !denied) {
+      // 以脚下区域为准，不能跟随全局 BOSS 窗跨区。直转被拒后先离台再评估。
+      for (const [key, esr] of this.#bossEsr) {
+        if (esr !== area) continue;
+        const [x, y] = key.split(',').map(Number);
+        const plane = this.#pickPlane({ x, y }, curKey, cur, 'escape');
+        if (plane) return plane;
+      }
+    }
+    const tiles = Array.from(this.#tiles.values());
+    const ctx = {
+      cur,
+      curKey,
       requireFreeSlot: true,
       hopMaxD: this.#hopMaxDist(),
       noMonster: true,
-      isBlack: function (k) {
-        return self.#dayBlack.has(k) || self.#paramBlocked(k);
-      },
-    });
+      isBlack: (k) => denied?.has(k) || this.#dayBlack.has(k) || this.#paramBlocked(k),
+    };
+    if (!platform && !transit) return pickHopTile(tiles, ctx);
+    const now = Date.now();
+    const busy = this.#marchEndpoints();
+    const win = this.#bossWindow(now, cur, false, area);
+    const anchor = (win && this.#pickPlane(win.boss, curKey, cur, true)) || this.#escapeFrom || cur;
+    const ups = Number(tuning.driveMapUPS) || 2.8;
+    let best = null;
+    let bestCost = Infinity;
+    for (const t of tiles) {
+      if (busy.has(t.k)) continue;
+      const shop = t.pt === PAB_SHOP;
+      const out = dist(t.x, t.y, cur.x, cur.y);
+      if (shop) {
+        if (
+          now < this.#shopCoolUntil ||
+          !this.#shops.some((s) => s.x === t.x && s.y === t.y) ||
+          ctx.isBlack(t.k) ||
+          t.teams ||
+          t.isFight ||
+          t.state === 11 ||
+          t.state === ST_PVP_FIGHTING ||
+          !(out > 0 && out <= ctx.hopMaxD)
+        )
+          continue;
+      } else if (!pickHopTile([t], ctx)) continue;
+      // 预留一拍重评时间。开打前富余时才偏好近井，商店只作最后落脚点。
+      const seconds = (out + dist(t.x, t.y, anchor.x, anchor.y)) / ups + tuning.driveScanMs / 1000;
+      const slack = win?.mode !== 'open' && win?.leftMs > (seconds + 5) * 1000;
+      const cost =
+        seconds +
+        (shop ? 10000 : 0) +
+        (this.#recentTransit.get(t.k) > now ? 60 : 0) +
+        (t.pt === PAB_RESOURCE ? (slack ? -1 : 1) : 0);
+      if (cost < bestCost || (cost === bestCost && t.k < best.k)) {
+        best = t;
+        bestCost = cost;
+      }
+    }
+    return best;
   }
 
   /**
@@ -4710,6 +5072,7 @@ export class PilotEngine {
     this.#matchStartAt = fb || 0;
     // S0 数据层：锚点与视口全部作废，新场重新拉表/拉 901（旧场瓦片状态不得喂新场选点）
     this.#tiles = new Map();
+    this.#bossEsr = new Map();
     this.#shops = [];
     this.#shopsAt = 0;
     this.#group = 0;
@@ -4742,6 +5105,7 @@ export class PilotEngine {
     // 商店相位与每店账本（按场计，见 #shopLedger 字段注）
     this.#shopLedger = new Map();
     this.#shopLastAt = 0;
+    this.#supplyRetry = { preBoss: 0, postBoss: 0 };
     this.#shopCoolUntil = 0;
     this.#lastShopWhy = '';
     this.#shopErrandDone = false;
@@ -4758,6 +5122,9 @@ export class PilotEngine {
     this.#threatFromInbound = false;
     this.#threatInboundAt = 0;
     this.#hotUntil.clear();
+    this.#planeDanger.clear();
+    this.#recentTransit.clear();
+    this.#fleeTransfer = null;
     this.#inboundMute.clear();
     this.#evadeCoolUntil = 0;
     this.#bossStatePullAt = 0;
@@ -5036,7 +5403,7 @@ export class PilotEngine {
    */
   shopPlanText() {
     const now = Date.now();
-    if (this.#endgame) {
+    if (this.#endgame && this.#endgame.phase !== 'collect') {
       if (this.#endgame.phase === 'done') return '大BOSS 已死：本场已收场，商店待命（不再采购）';
       if (this.#endgame.phase === 'hold')
         return '大BOSS 已死：奖励结算中，随后回商店待命（不再采购）';
@@ -5058,35 +5425,40 @@ export class PilotEngine {
     if (elapsed * 1000 < warmMs) {
       return '开局暖机，' + fmtWait((warmMs - elapsed * 1000) / 1000) + ' 后可去商店';
     }
+    if (this.#exitStageWant(now)) return '收场拿货：路线空出后去商店';
+    if (this.#endgame || this.#env.bigBossEnded?.()) {
+      if (!this.postBossShopping()) return '大 BOSS 已结束：不再采购';
+      if (now < this.#supplyRetry.postBoss) return '强饵补给冷却中';
+      return this.#env.shopSupply?.()?.canBait
+        ? '全程抓宠：优先补强饵'
+        : '全程抓宠：无需补饵或无法购买';
+    }
+    if (now < this.#supplyRetry.preBoss) return '战前补给冷却中';
+    if (this.#preBossShopDue(now)) return '大 BOSS 前优先补香肠';
     if (now < this.#shopCoolUntil) {
       return '商店冷却 ' + fmtWait((this.#shopCoolUntil - now) / 1000) + ' 后解除';
     }
-    if (this.#exitStageWant()) return '收场拿货：路线空出后去商店';
     const gap = this.#shopGapSec(now);
     const intervalSec = Math.round((Number(tuning.driveShopIntervalMs) || 0) / 1000);
     const stageLeft = gap == null ? null : Math.max(0, intervalSec - gap);
     const stageHint = stageLeft ? '（巡店倒计时 ' + fmtWait(stageLeft) + '）' : '';
-    // 香肠/持有缺口是电平理由：路线一空就会去，没有固定时刻；巡店倒计时只作参考
-    const target = Number(tuning.driveSausageTarget) || 0;
-    let have;
-    try {
-      have = this.#env.secret.getItemNumById(ITEM_SAUSAGE);
-    } catch (e) {
-      have = null;
-    }
-    if (target > 0 && have != null && have < target) {
-      return '香肠 ' + have + '/' + target + '：空闲即去商店' + stageHint;
-    }
-    if (this.#shopGapWanted()) return '持有缺口待补：空闲即去商店' + stageHint;
+    const supply = this.#env.shopSupply?.();
     const plan = PLANS[this.#planIdUsed] || PLANS.default;
     const pts = tuning.driveShopPointsSec;
     const first = Array.isArray(pts) && pts.length ? Number(pts[0]) || 600 : 600;
-    const last = Array.isArray(pts) && pts.length ? Number(pts[pts.length - 1]) || first : first;
     const errandOn = plan.shopErrand !== false && !this.#shopErrandDone;
-    if (errandOn && elapsed >= first && elapsed <= last * 1.5) {
-      return '商店勤务已到点：待路线空出去店';
+    // 勤务不过期（旧实现超过 last*1.5 即永久放弃，实测大 BOSS 前一次店都没去）
+    if (errandOn && elapsed >= first) {
+      return '商店勤务已到点：立即出发（抢在采井/打野前）';
     }
-    if (stageLeft === 0) return '巡店节拍已到：待路线空出去店';
+    if (this.#shopStageWant(now)) return '巡店节拍已到：待路线空出去店';
+    if (supply && supply.sausageHave < supply.sausageTarget) {
+      return (
+        `香肠 ${supply.sausageHave}/${supply.sausageTarget}：${supply.canSausage ? '等待巡店或战前补给' : '暂无法购买'}` +
+        stageHint
+      );
+    }
+    if (this.#shopGapWanted()) return '持有缺口待补：等待巡店' + stageHint;
     const errandLeft = errandOn && elapsed < first ? first - elapsed : null;
     if (errandLeft != null && (stageLeft == null || errandLeft <= stageLeft)) {
       return '距大BOSS前商店勤务 ' + fmtWait(errandLeft) + '（到点自动去店）';

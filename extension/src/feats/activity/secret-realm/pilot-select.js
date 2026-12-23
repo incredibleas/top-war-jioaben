@@ -13,6 +13,9 @@ import {
   PAB_RESOURCE,
   PAB_MONSTER,
   PAB_SHOP,
+  PAB_BOSS_ZONES,
+  PAB_BOSS_ZONE_TOL,
+  BOSS_REGION_CONQUEROR,
   PAB_TENT,
   PAB_COMMON_PLANE,
   ST_PVP_READY,
@@ -264,6 +267,21 @@ export function wildPetMinQuality(drive) {
   if (drive.petLevel == null) return QUALITY_HIGH;
   const n = Number(drive.petLevel);
   return Number.isFinite(n) ? Math.max(0, Math.min(QUALITY_HIGH, Math.round(n))) : QUALITY_HIGH;
+}
+
+/** 战前补给只看当前香肠缺口和购买能力，不以此前停过店代替补给。 */
+export function preBossShopDue({ goal, now, opensAt, supply, region, pos }) {
+  if (goal !== 'rank' && goal !== 'full') return false;
+  const left = opensAt - now;
+  if (!(opensAt > 1e11 && left > 120000 && left <= 300000)) return false;
+  if (!supply?.canSausage || !(supply.sausageHave < supply.sausageTarget)) return false;
+  if (region != null) return Number(region) === BOSS_REGION_CONQUEROR;
+  return PAB_BOSS_ZONES.some(
+    (z) =>
+      z.big &&
+      Math.abs(Number(pos?.x) - z.x) <= PAB_BOSS_ZONE_TOL &&
+      Math.abs(Number(pos?.y) - z.y) <= PAB_BOSS_ZONE_TOL,
+  );
 }
 
 /**

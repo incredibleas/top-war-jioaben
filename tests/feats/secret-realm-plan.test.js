@@ -89,18 +89,16 @@ test('stopNext 与 terminal 的差别在引擎侧：matchStages 两者都截断�
   // 方案层（纯判据）：stopNext 命中同样只返一条，证明「独占与否」由引擎按实不空决定
   const open = mkCtx({ teamType: 1, bossMode: 'open', relax: false });
   assert.deepStrictEqual(ids(open), ['bossPlaneOpen']);
-  // 而 lead 档没标 stopNext → 后续日常档应被收集（选不到平台就落回采井）
+  // 提前落位时无台也不能插入日常采井。
   const lead = mkCtx({ teamType: 1, bossMode: 'lead', relax: false });
   const got = ids(lead);
   assert.equal(got[0], 'bossPlaneLead');
-  assert.ok(got.includes('cruiseStrict'), 'lead 档应可落回日常采井');
+  assert.deepEqual(got, ['bossPlaneLead']);
 });
 
-test('BOSS 开台读秒(lead)且不在平台 → 先试 plane，非 terminal 可落回日常', () => {
-  const c = mkCtx({ teamType: 1, bossMode: 'lead' });
-  const got = ids(c);
-  assert.equal(got[0], 'bossPlaneLead');
-  assert.ok(got.length > 1, 'bossPlaneLead 非 terminal，后续日常档应被收集');
+test('BOSS 开台读秒且不在平台 → 提前落位优先于商店勤务', () => {
+  const c = mkCtx({ teamType: 1, bossMode: 'lead', shopWhy: 'errand' });
+  assert.deepEqual(ids(c), ['bossPlaneLead']);
 });
 
 test('收场(shopWhy=exit) → shopExit 独占，绝不再吃井/打野（L2043 收场车语义）', () => {
@@ -125,9 +123,12 @@ test('日常找不到井或宠物时，无理由或仅缺香肠不派去商店',
   assert.equal(ids(mkCtx({ shopWhy: 'gap' })).includes('shopTail'), true);
 });
 
-test('日常跟人和宠物优先仍排在有理由的去店勤务之前', () => {
-  const c = mkCtx({ marchPolicy: 2, beastPolicy: 1, shopWhy: 'errand' });
-  assert.deepStrictEqual(ids(c), [
+test('大BOSS 前勤务(errand)抢在链前且 terminal；持有缺口(gap)仍留链尾不抢路', () => {
+  assert.deepStrictEqual(ids(mkCtx({ marchPolicy: 2, beastPolicy: 1, shopWhy: 'errand' })), [
+    'shopErrand',
+  ]);
+  const gap = mkCtx({ marchPolicy: 2, beastPolicy: 1, shopWhy: 'gap' });
+  assert.deepStrictEqual(ids(gap), [
     'follow',
     'beastEarly',
     'cruiseStrict',
@@ -202,7 +203,7 @@ test('chain 声明与旧 isChain 口径逐档等价：日常链+explore 在列�
 });
 
 test('空候选处置属性：terminal 店档 emptyShopMark；开台读秒档 emptyNote 文案逐字保留', () => {
-  for (const id of ['shopExit', 'shopStage']) {
+  for (const id of ['shopExit', 'shopStage', 'shopErrand']) {
     const s = plan.stages.find((x) => x.id === id);
     assert.equal(s.emptyShopMark, true);
   }
@@ -214,7 +215,7 @@ test('空候选处置属性：terminal 店档 emptyShopMark；开台读秒档 em
   );
   // 其余档不得携带空候选处置属性（防静默扩散）
   for (const s of plan.stages) {
-    if (s.id === 'shopExit' || s.id === 'shopStage') continue;
+    if (s.id === 'shopExit' || s.id === 'shopStage' || s.id === 'shopErrand') continue;
     assert.ok(!s.emptyShopMark, s.id + ' 不应有 emptyShopMark');
     if (s.id !== 'bossPlaneLead') assert.ok(!s.emptyNote, s.id + ' 不应有 emptyNote');
   }

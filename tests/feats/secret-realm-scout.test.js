@@ -190,6 +190,21 @@ test('S3 单跳圈随面板 hopMaxSec 收放：5s×2.8=14 格，d=20 的点即�
   }
 });
 
+test('S3b 自己召唤的兽(callTId=本队)优先侦察：即使更远也排在其他野生点前面', async (t) => {
+  const rig = await boot(t, { view: false });
+  try {
+    rig.push([
+      tile(105, 100), // 普通野生点 d=5
+      tile(115, 100, 0, { callTId: 123 }), // 自家召唤兽 d=15（本队 teamId=123）
+    ]);
+    await rig.step(T.scoutScanMs);
+    assert.equal(infos(rig).length, 1);
+    assert.deepEqual(infos(rig)[0].data, { x: 115, y: 100 }, '自家召唤的兽先侦察拿品质');
+  } finally {
+    rig.eng.stop();
+  }
+});
+
 test('S4 8536 优先链：预检带 beastId 直接囤不花道具；有兽无 beastId 才 paidPending→8537 补探', async (t) => {
   const rig = await boot(t, {
     view: false,

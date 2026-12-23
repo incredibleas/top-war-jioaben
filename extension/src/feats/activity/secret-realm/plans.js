@@ -36,7 +36,7 @@
  * 本层不做取数（保持纯、可离线测）。字段来源对照 pilot.js 现状；下方 `CTX_KEYS` 是本 typedef 的运行时投影。
  * @typedef {{
  *   snap: object,                       // {points, marches, cur, curKey, curPt}：901 原样信封 + 当前点
- *   shopWhy: string|null,               // #shopWant 结果：'exit'|'stage'|'errand'|'gap' 或无理由（勤务和缺口只参与日常链尾）
+ *   shopWhy: string|null,               // #shopWant 结果：'exit'|'stage'|'preBoss'|'errand'|'gap' 或无理由（exit/stage/errand 抢在链前，gap 只参与日常链尾）
  *   teamType: number,                   // tuning.driveTeamType（0=只拿百兽箱，不碰 BOSS）
  *   bossMode: 'open'|'lead'|null,       // #bossWindow：21 开打 / 22 开台读秒 / 无
  *   onBossPlane: boolean,               // 当前正停在 BOSS 平台（curPt===PAB_BOSS_PLANE）
@@ -126,9 +126,7 @@ export const PLANS = {
         id: 'bossPlaneOpen',
         obj: 'plane',
         params: { source: 'bossWindow' }, // #pickPlane(win.boss)
-        // ⚠ terminal（真实报文差分回放实钉）：现状开打拍无论找没找到平台都 `#dispatch` 一笔后
-        //   return（L2357-2364），找不到也不落日常链；只有 bossPlaneLead（开台读秒）才是
-        //   非独占：没平台记一笔、落回日常链采井/打野（L2367-2383）。
+        // 开打和提前落位都独占行程，暂时无台时继续等下一拍。
         terminal: true,
         when: (c) => c.bossMode === 'open' && c.teamType > 0, // L2351-2364
       },
@@ -136,7 +134,7 @@ export const PLANS = {
         id: 'bossPlaneLead',
         obj: 'plane',
         params: { source: 'bossWindow' },
-        // 非 terminal：找不到平台且视口不忙时落回 #stageChain（L2367-2383）；
+        terminal: true,
         //   空候选记一笔边沿 info（串行模型下 901 已 await 完，选不到就是真没有，不等在途）
         emptyNote: {
           key: 'no-plane',
@@ -162,7 +160,10 @@ export const PLANS = {
         params: { preferNoSausage: true }, // 窄筛 pickShop（preferNoSausage=true）
         // BOSS 优先闸（1115 问题6）：BOSS 窗活跃（open/lead）或投喂窗（state23，此时 bossMode=null）
         //   → shopStage 不命中，让位 boss 链/bossWait；治「从 BOSS 平台径直去商店」（terminal 独占本拍）。
-        when: (c) => c.shopWhy === 'stage' && !(c.teamType > 0 && (!!c.bossMode || c.bossFeeding)), // L2043
+        when: (c) =>
+          (c.shopWhy === 'stage' ||
+            (c.teamType > 0 && ['preBoss', 'postBoss'].includes(c.shopWhy))) &&
+          (!c.teamType || (!c.bossFeeding && (!c.bossMode || c.bossMode === 'prepare'))),
       },
 
       // ── BOSS 开台读秒让路（L2056-2060，team_type>0 && state23 → 本拍不派日常车，独占）──
@@ -174,6 +175,18 @@ export const PLANS = {
       },
 
       { id: 'goalWait', obj: 'wait', terminal: true, when: (c) => c.dailyStopped },
+
+      // ── 大BOSS 前商店勤务（shopWant='errand'）：抢在日常链之前，路线空一拍就去 ──
+      //   旧实现把它放在链尾（shopTail），采井/打野永远先命中 → 大BOSS 前一次店都没去过。
+      //   仍排在 BOSS 档/收场店之后：BOSS 窗开着时上平台优先。
+      {
+        id: 'shopErrand',
+        obj: 'shop',
+        terminal: true,
+        emptyShopMark: true,
+        params: { preferByWhy: true },
+        when: (c) => c.shopWhy === 'errand', // , tick: 见 #shopWant ③
+      },
 
       // ── 日常链（L2070-2119，非 terminal：逐档试，选不到即顺延下一档）──
       { id: 'follow', obj: 'follow', chain: true, when: (c) => c.marchPolicy === 2 }, // L2071 acts.unshift('follow')
@@ -226,7 +239,7 @@ export const PLANS = {
         chain: true,
         tailShopLog: true,
         params: { preferByWhy: true },
-        when: (c) => !c.relax && (c.shopWhy === 'errand' || c.shopWhy === 'gap'),
+        when: (c) => !c.relax && c.shopWhy === 'gap',
       },
 
       // ── 探索档（#tick L2391，日常链全空后）── ctx.shouldExplore 是纯读；「未起表先起表」

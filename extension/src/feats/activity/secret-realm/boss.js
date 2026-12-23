@@ -11,11 +11,8 @@
  *      21521 的 pointType 是当前所在点类型；行军四段式 176(平台→BOSS)→178(在 BOSS)→178(BOSS→平台)→176(回平台)，
  *      小BOSS 4.6~5.4s、大BOSS 8~11s，返航由服务器自动派（返回段无第二条 8521）。
  *   ③ 区域配对：177/178 本体瓦片与 176 平台瓦片都带 `esrId`（162 石头瓦片恒 0、不参与配对）；平台瓦片 `bid`/`viewId` 恒为
- *      11 而不是 bossId（bossId 一律取 21535）。三级闸：拿得到 BOSS 本体 esrId → 与平台 esrId 精确比对；该 bossId 已学过
- *      区域 → 按学到的 esrId 比对；区域未知 → 同一 (平台 esrId, bossId) 只给一次试探，真打进过（#areaOk）即长期放行，包没
- *      上线不记账也不烧额度。区域是**服务器独占判据**（客户端攻打入口不查 esrId、也不查 isTeamLeader）→ 被
- *      `enigma_realm142` 拒时只降级那一对，绝不把 bossId 整体拉黑。同区域平台距 BOSS 最近 1.4~7.1 格、跨区域 19.8~63.9 格
- *      → 近区排前面只是排序键、不是过滤闸。
+ *      11 而不是 bossId（bossId 一律取 21535）。复用 10018 和驾驶 901 的瓦片证据，区域未知或不一致不发，
+ *      `enigma_realm142` 只降级该配对，不拉黑 bossId。
  *   ④ 客户端闸（NWorldPabCommonPopup.marchClick 逐条复刻）：`roomBaseInfo && startPoint` 在场；目标点 ≠ 当前点（否则
  *      `enigma_realm157` 静默）；在拍窗内（`capturingPetPos.x>0`，含 `boss===1` 的拍 BOSS 窗）放弃这一轮——挪点会清空捕获
  *      进度，自动化不替玩家确认。
@@ -23,10 +20,10 @@
  *      （见 #liveTileBlock）。
  *   ⑥「每 cmd 只允许一条在途」已由 ACL `sendMarch()` 内置，回 `false` 就是「这一拍没发出去」，不作记账、下拍重试。
  *   小BOSS 攻打闸（面板 smallBossMode → cfg().boss.smallBossMode）：0=不打小BOSS / 1=只打一只（就近，一局锁一次）/
- *     2=两只都打（先打左上 1 刀、随即转右下打到底，进度账 boss.progress.leftHits）。位置按本体坐标归属固定锚点
+ *     2=两只都打（左上首刀成行或结束后转右下，首刀与死亡分开记账）。位置按本体坐标归属固定锚点
  *     （左上/右下），大BOSS（enigma_realm_boss `region===21` 征服者）恒打、表行缺失 fail-open——判据单一实现见
- *     util.bossPosAllowed/soloPickOk/leftFirstOk，pilot #bossWindow 选台同口径。右下「打完」不靠 21535 终态判定
- *     （它对小BOSS 死亡不推）：仍由 ④-b 瓦片墓碑/缺席否决 + 石头账本榨干 + stateEndTime 散场三重判据收尾。
+ *     util.bossPosAllowed/soloPickOk/leftFirstOk，pilot #bossWindow 选台同口径。两只均以明确终态、移除墓碑或战斗到期收尾，
+ *     不以领取完石头或暂时缺失视野判定结束。
  *   队长闸：8521 驱动的是全队那一条行军（roomBaseInfo 是队级快照：单一 startPoint/marchState + leaderUid），成员侧不发。
  *
  * 触发：kick = 21535 状态机 / 21521 行军现场 / 21539 石头账本 / 21529 TEAM_ARRIVE（最及时的「已抵达」信号，也是 158
@@ -63,6 +60,7 @@ import {
   bossPosAllowed,
   soloPickOk,
   leftFirstOk,
+  smallBossStage,
 } from './util.js';
 import {
   CMD_MARCH_MOVE,
@@ -166,10 +164,8 @@ export class BossEngine {
   #areaLearn = {};
   /** @type {Object<string,1>} 已确认**不同区域**的 `平台esr, bossId` 对（区域闸降级，不拉黑 bossId） */
   #wrongArea = {};
-  /** @type {Object<string,1>} 已给过试探机会的 `平台esr, bossId` 对（无本地证据时同键只试一次；**只有真拿到服务器判定才算用掉**） */
-  #probed = {};
-  /** @type {Object<string,1>} 已证实**可行**的 `平台esr, bossId` 对（该对真打进过 → 区域闸直接放行，不再占用试探） */
-  #areaOk = {};
+  /** 瓦片快照所属场次，独立于 pilot 也能重置的共享进度。 */
+  #tileKey = 0;
   /** @type {Object<string,number>} 目标坐标拉黑到期时刻（Date.now）：仅 enigma_realm163 写入 */
   #targetBlack = {};
   /** @type {Object<string,1>} 已提示过首见拒绝的键（攻打 `x,y|bossId`、141 `plane141|…`、挪台 `reloc|x,y`；同键之后降 debug，防刷屏） */
@@ -286,7 +282,8 @@ export class BossEngine {
     //   已停在 176/177/178 上才发攻打行军（到平台后攻打仍照旧由本引擎接管）；非 BOSS 点一律让位，
     //   避免 drive 的 TO 行军与攻打行军互抢那一条 8521 在途位（见 pilot.js 文件头）。关掉 drive 时行为不变。
     const drv = env.cfg().drive;
-    if (g.edge('drive-low', drv?.enabled === true && drv.goal === 'low', 'low goal skips BOSS')) return;
+    if (g.edge('drive-low', drv?.enabled === true && drv.goal === 'low', 'low goal skips BOSS'))
+      return;
     if (
       g.edge(
         'drive-driving',
@@ -331,6 +328,16 @@ export class BossEngine {
       return;
     }
     this.#sendAttack(target, b);
+  }
+
+  // 驾驶在已停靠平台上让出行军权；沿用攻击引擎的 21、区域、奖励与拒码判定。
+  attackReady() {
+    const env = this.#env;
+    const { boss, drive } = env.cfg();
+    if (!this.#active || !boss?.enabled || drive?.goal === 'low' || env.endgameActive?.())
+      return false;
+    if (this.#marchInFlight || env.secret.isSecretSending(CMD_MARCH_MOVE)) return true;
+    return Date.now() >= this.#cooldownUntil && !this.#captureBusy() && !!this.#pickTarget(boss);
   }
 
   /**
@@ -390,25 +397,34 @@ export class BossEngine {
   }
 
   /**
-   * 运行时进度账（`modCfg.boss.progress`，pilot 只读）：场次键变化即清零。
-   *   `leftHits` = 左上小BOSS 已**成行**的攻打刀数——“两只都打＝左上先 1 刀、随即转右下打到底”的转台判据；
+   * 运行时进度账（`modCfg.boss.progress`，与 pilot 共用）：场次键变化即清零。
+   *   `leftEnded` = 左上小BOSS 已明确结束；
    *   `soloPick` = “只打一只”锁定的位置（1/2，0=未锁定；一局锁一次，就近写入）；
    *   `soloHits` = 锁定那一只已成行的刀数（>0 后不再因“当前不可打”释放锁，防自相残杀后换人）。
    * @param {object} b 面板 boss 配置
-   * @returns {{key:number,leftHits:number,soloPick:number,soloHits:number}} 可变进度对象
+   * @returns {{key:number,leftEnded:boolean,soloPick:number,soloHits:number}} 可变进度对象
    */
   #bossProgress(b) {
-    const blank = { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 };
+    const blank = { key: 0, leftEnded: false, rightEnded: false, soloPick: 0, soloHits: 0 };
     if (!b || typeof b !== 'object' || Object.isFrozen(b)) return blank;
     let pr = b.progress;
     if (!pr || typeof pr !== 'object') {
-      pr = { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 };
+      pr = blank;
       b.progress = pr;
     }
     const key = this.#fightKey();
+    if (!key && pr.key) return blank;
+    if (key && this.#tileKey !== key) {
+      this.#tiles.clear();
+      this.#wrongArea = {};
+      this.#areaLearn = {};
+      this.#tileKey = key;
+    }
     if (pr.key !== key) {
       pr.key = key;
-      pr.leftHits = 0;
+      pr.leftHit = false;
+      pr.leftEnded = false;
+      pr.rightEnded = false;
       pr.soloPick = 0;
       pr.soloHits = 0;
     }
@@ -456,8 +472,8 @@ export class BossEngine {
     const ob = env.secret.getRoomBaseInfo();
     const orig = ob && (ob.startPoint || ob.targetPoint);
     const mode = b && Number(b.smallBossMode) > 0 ? Number(b.smallBossMode) : 0;
-    // 进度账：mode1 用 soloPick/soloHits 锁附近一只；mode2 用 leftHits 分阶段（leftFirstOk）。
     const progress = this.#bossProgress(b);
+    if (mode === 2) smallBossStage(list, progress, Date.now());
     const cand = [];
     for (let i = 0; i < list.length; i++) {
       const s = list[i];
@@ -476,9 +492,10 @@ export class BossEngine {
         env.log.debug('boss attack: boss %s skipped (small-boss mode %s).', bid, mode);
         continue;
       }
-      // 石头账本已榨干的小BOSS 不再开台：178 的唯一产出就是 21539 点位账（每人每点限领 1 次、固定 5 点），
-      //   全组领完/不可领后再攻不产出任何东西（大BOSS 无组不过滤）。
-      if (this.#stoneExhausted(bid)) {
+      if (!leftFirstOk(mode, pick, progress.leftHit, !progress.leftEnded, progress.rightEnded))
+        continue;
+      // 双打时左上必须持续攻打，不能因个人奖励已满而停手。
+      if (!(mode === 2 && pick === 1) && this.#stoneExhausted(bid)) {
         env.log.debug('boss attack: boss %s skipped (guard-stone ledger exhausted).', bid);
         continue;
       }
@@ -551,20 +568,6 @@ export class BossEngine {
       }
       if (!cand.length) return null;
     }
-    // 两只都打的阶段闸（leftFirstOk）：左上未满 1 刀且仍可打→只留左上；左上已死/账本满（本拍无左上候选）
-    //   或已满 1 刀→只留右下，避免在已死的左上身上死等、整场卡死。
-    if (mode === 2) {
-      const leftOpen = cand.some(function (t) {
-        return t.pick === 1;
-      });
-      for (let i = cand.length - 1; i >= 0; i--) {
-        if (!leftFirstOk(mode, cand[i].pick, progress.leftHits, leftOpen)) {
-          env.log.debug('boss attack: boss %s skipped (left-first order gate).', cand[i].bossId);
-          cand.splice(i, 1);
-        }
-      }
-      if (!cand.length) return null;
-    }
     cand.sort(this.#orderCmp(b && b.order === 'boss' ? 'boss' : 'guard'));
     const platEsr = this.#platformEsr();
     for (let i = 0; i < cand.length; i++) {
@@ -624,46 +627,20 @@ export class BossEngine {
   }
 
   /**
-   * 区域闸：本地判据只在「有证据」时是强闸，无证据时退化为「同一对只试探一次」。
-   * 三级（详见文件头 §③）：BOSS 本体 esrId → 已学区域 → 未知即试探。
-   * @param {{bossId:number,kind:number}} t 候选
+   * 区域闸：本体和平台都须有明确区域证据，不凭历史成功或距离放行。
+   * @param {{bossId:number,x:number,y:number}} t 候选
    * @param {number|null} platEsr 当前所在平台的 esrId（瓦片快照取不到时 null）
    * @returns {boolean} true=允许发这一枪
    */
   #areaGate(t, platEsr) {
-    const bossEsr = this.#bossEsr(t.bossId, t.kind);
-    const learned = this.#areaLearn[t.bossId];
-    const expect = bossEsr != null ? bossEsr : learned;
-    const pair = platEsr + '|' + t.bossId;
-    if (this.#wrongArea[pair]) return false;
-    // 这一对已经真打进过（服务器区域判据过了）→ 直接放行。平台区域取不到（快照未覆盖当前点）是常态，
-    //   不能让「第一枪成功」反而把这只 BOSS 永久锁在闸外
-    if (this.#areaOk[pair]) return true;
-    if (expect != null) {
-      if (platEsr == null) return !this.#probed[pair]; // 平台区域未知：只能靠撞 142 来确认
-      if (platEsr !== expect) return false; // 强闸：明显不同区域，不发（省一枪）
-      return true;
-    }
-    return !this.#probed[pair]; // 区域完全未知 → 同一对只给一次试探
-  }
-
-  /**
-   * 记录一次「真上线」的配对事实。`#probed` 的语义是「这一对已用掉唯一的试探机会 = 已拿到服务器判定」：
-   *   被拒 → 置 #probed（探过了，别再反复探）；
-   *   成功 → 只记 #areaOk（可行证据），平台 esrId 可得时顺手学给该 bossId，**不消耗试探额度**。
-   * ⚠ 未上线（sendMarch 回 false / CODE_NOT_SENT）一律不进这里：没有服务器判定却记账，
-   *   会把这只 BOSS 在本会话永久锁死（次通道频控 / 静默短路在秘境侧是常态）。
-   * @param {{bossId:number,platEsr:number|null}} t 目标（含当前平台 esrId）
-   * @param {boolean} ok 该 8521 是否被服务器接受
-   */
-  #noteArea(t, ok) {
-    const pair = t.platEsr + '|' + t.bossId;
-    if (!ok) {
-      this.#probed[pair] = 1;
-      return;
-    }
-    this.#areaOk[pair] = 1;
-    if (t.platEsr != null) this.#areaLearn[t.bossId] = t.platEsr;
+    const body = this.#tiles.get(tileKey(t.x, t.y));
+    return (
+      Number.isInteger(platEsr) &&
+      platEsr > 0 &&
+      BOSS_TILE_TYPES.includes(body?.pt) &&
+      body.esrId === platEsr &&
+      !this.#wrongArea[platEsr + '|' + t.bossId]
+    );
   }
 
   /**
@@ -840,10 +817,10 @@ export class BossEngine {
    */
   #platformEsr() {
     const base = this.#env.secret.getRoomBaseInfo();
-    const pt = base && (base.startPoint || base.targetPoint);
+    const pt = base?.startPoint;
     if (!pt) return null;
     const t = this.#tiles.get(tileKey(pt.x, pt.y));
-    return t && t.esrId != null ? t.esrId : null;
+    return t?.pt === PAB_BOSS_PLANE && t.isFight !== 1 ? t.esrId : null;
   }
 
   /**
@@ -926,6 +903,21 @@ export class BossEngine {
    */
   #sendAttack(t, b) {
     const env = this.#env;
+    // 162 的异步重试也必须按最新现场复核，不能沿用上一枪的停靠和区域证据。
+    if (!this.#active || !env.alive() || !env.realmActive() || !env.cfg().boss?.enabled) return;
+    const base = env.secret.getRoomBaseInfo();
+    if (
+      !base?.startPoint ||
+      Number(base.pointType) !== PAB_BOSS_PLANE ||
+      Number(base.marchState) !== Number(env.secret.getNMarchState()?.ARRIVED ?? 2) ||
+      !env.secret.teamIsMooring() ||
+      !env.secret.isTeamLeader() ||
+      this.#captureBusy() ||
+      this.#tileKey !== this.#fightKey() ||
+      !this.#areaGate(t, this.#platformEsr())
+    )
+      return;
+    const fightKey = this.#fightKey();
     const ret = env.secret.sendMarch(t.x, t.y);
     if (!ret || typeof ret.then !== 'function') {
       env.log.debug('boss attack: 8521 not sent (in-flight/invalid coords), retry next tick.');
@@ -945,11 +937,11 @@ export class BossEngine {
       if (!env.alive()) return;
       self.#marchInFlight = false;
       if (isOk(r)) {
-        self.#noteArea(t, true);
-        // 成行刀数记账（应答 ok 才算）：leftHits 供 mode2 转台；soloHits 供 mode1 锁不再释放；pilot 只读同账选平台。
+        self.#areaLearn[t.bossId] = t.platEsr;
+        if (fightKey !== self.#fightKey()) return;
         const hitPick = pabSmallBossPick(t.x, t.y);
-        const pr = self.#bossProgress(b);
-        if (hitPick === 1) pr.leftHits += 1;
+        const pr = self.#bossProgress(env.cfg().boss);
+        if (hitPick === 1 && Number(b.smallBossMode) === 2) pr.leftHit = true;
         if (hitPick > 0 && Number(b && b.smallBossMode) === 1) {
           const lock = Number(pr.soloPick) || 0;
           if (lock === hitPick) pr.soloHits += 1;
@@ -1010,7 +1002,7 @@ export class BossEngine {
     }
     if (p && p.area === 'ok') {
       // 目标点==当前点：正常语义，不拉黑也不烧试探额度
-      this.#noteArea(t, true);
+      this.#areaLearn[t.bossId] = t.platEsr;
       this.#rejectLog(p.log, vals);
       return;
     }
@@ -1022,10 +1014,11 @@ export class BossEngine {
     if (p && p.retryOnce && !this.#marchRetried[t.bossId] && (!b || b.enabled)) {
       this.#marchRetried[t.bossId] = 1;
       this.#rejectLog(p.log, vals);
-      this.#sendAttack(t, b);
+      if (!this.#active || !this.#env.realmActive() || this.#env.cfg().boss !== b) return;
+      const next = this.#pickTarget(b);
+      if (next?.bossId === t.bossId && next.x === t.x && next.y === t.y) this.#sendAttack(next, b);
       return;
     }
-    this.#noteArea(t, false);
     const key = t.x + ',' + t.y + '|' + t.bossId;
     if (!this.#toldReject[key]) {
       this.#toldReject[key] = 1;
@@ -1166,12 +1159,29 @@ export class BossEngine {
     const list = Array.isArray(d.pointInfos) ? d.pointInfos : null;
     if (!list) return;
     const now = Date.now();
+    const b = this.#env.cfg().boss;
+    const progress = this.#bossProgress(b);
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
-      if (!p) continue;
-      const pt = Number(p.pointType) || 0;
+      if (p?.pointType == null) continue;
+      const pt = Number(p.pointType);
       const k = tileKey(p.x, p.y);
       if (!k) continue;
+      const pick = Number(b?.smallBossMode) === 2 && pabSmallBossPick(p.x, p.y);
+      if (pick && (pt === 0 || pt === PAB_BOSS_GUARD)) {
+        if (pt === PAB_BOSS_GUARD) {
+          smallBossStage([{ pos: p, state: p.m?.state, stateEndTime: p.m?.sET }], progress, now);
+        } else if (
+          pt === 0 &&
+          (this.#tiles.get(k)?.pt === PAB_BOSS_GUARD ||
+            this.#env.secret
+              .getBossBaseInfo()
+              ?.some((s) => s?.pos && tileKey(s.pos.x, s.pos.y) === k))
+        ) {
+          // 只认已知本体坐标的明确清场，不认锚点附近普通瓦片消失。
+          progress[pick === 1 ? 'leftEnded' : 'rightEnded'] = true;
+        }
+      }
       if (pt === 0) {
         // 点位从地图消失（小BOSS 本体 +1244.1s `pointType→0`，而 21535 的 state28 晚 400s 才推）
         //   → 已在快照里的点落成**负证据**条目（pt=0 / state=0），让 #liveTileBlock 拦下，
@@ -1223,9 +1233,13 @@ export class BossEngine {
   onBossStatePush(ev) {
     if (!this.#env.alive()) return;
     const inner = ev && ev.data;
-    const list = inner && Array.isArray(inner.stateInfo) ? inner.stateInfo : null;
-    if (list) {
+    const list = inner?.data?.stateInfo ?? inner?.stateInfo;
+    if (Array.isArray(list)) {
       const now = Date.now();
+      const b = this.#env.cfg().boss;
+      if (this.#env.realmActive() && Number(b?.smallBossMode) === 2) {
+        smallBossStage(list, this.#bossProgress(b), now);
+      }
       for (let i = 0; i < list.length; i++) {
         const s = list[i];
         if (!s || s.bossId == null) continue;
@@ -1262,8 +1276,7 @@ export class BossEngine {
     this.#tiles = new Map();
     this.#areaLearn = {};
     this.#wrongArea = {};
-    this.#probed = {};
-    this.#areaOk = {};
+    this.#tileKey = 0;
     this.#targetBlack = {};
     this.#toldReject = {};
     this.#marchRetried = {};

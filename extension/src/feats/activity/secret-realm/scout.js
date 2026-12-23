@@ -235,6 +235,7 @@ export class ScoutEngine {
       if (now - t.at > tuning.scoutTileFreshMs) continue;
       if (t.teams > 0) continue;
       if (t.callTId && t.callTId !== teamId) continue;
+      const mine = t.callTId && teamId > 0 && t.callTId === teamId;
       const k = tileKey(t.x, t.y);
       const rec = this.#scout.get(k);
       if (rec && rec.scouted) continue; // 已拿到 beastId = 终态，不再重探
@@ -253,11 +254,14 @@ export class ScoutEngine {
         k,
         x: t.x,
         y: t.y,
+        own: mine ? 1 : 0,
         d: dist(t.x, t.y, base.startPoint.x, base.startPoint.y),
       });
     }
+    // 自己召唤的兽（callTId=本队）优先侦察：录制里 21:41 自家紫兽在单跳圈内却因排队在 53 个候选
+    //   之后，等轮到它时队伍已被手动拉走，最终没打（问题7）。
     cands.sort(function (a, b) {
-      return a.d - b.d;
+      return b.own - a.own || a.d - b.d;
     });
     if (
       g.edge('no-candidate', !cands.length, 'no fresh 172 candidate (cooled/visited/none in view)')

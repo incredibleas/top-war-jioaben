@@ -1220,6 +1220,12 @@ export const tuning = {
    */
   driveWorkDwellMs: 45000,
   /**
+   * pilot：**避让落点的短驻留**（毫秒）。受击/避战后落到营帐、平台等安全点时只留一个短确认窗，
+   *   威胁一解除就回原目标；不能套普通点 45s dwell（录制实测避让后白等 40s+）。
+   * @type {number}
+   */
+  driveEvadeDwellMs: 5000,
+  /**
    * 驾驶：**资源点/掉落箱「拿空」后**再多驻留的 settle（毫秒）。
    * @deprecated 判空两路料源（21522/21532 账归零、10018 rTime/iNum）皆为服务器结算后权威态，
    *   拿空当拍即走不再留 settle 地板，本键停止读取，仅留 storage 兼容。
@@ -1238,6 +1244,7 @@ export const tuning = {
    *   驻留满即离店；与「大BOSS 前定点勤务」和 reactive 补货共用本值。默认 25s。
    */
   driveShopDwellMs: 25000,
+  driveShopBossBufferMs: 15000,
   /**
    * 驾驶：**商店每补一件**的驻留预算（毫秒）。到店驻留时长按 `待补件数 × 本值` 动态放宽，
    *   取 3000：覆盖一次 buy(shopBuyGapMs=600) + 一次 refresh(shopRefreshGapMs=2000) + RTT。

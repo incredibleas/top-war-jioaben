@@ -76,70 +76,90 @@ test('空投兑换计划：CONVERT 的 times/needItem 与每日 num/余额共同
   assert.equal(exchangeStep(row, { times: 1, needItem: '' }, { 4400019: 9 }, 0), null);
 });
 
-test('空投窗口选择：跨午夜补处理前一天窗口，当天 21:00 窗内等待', () => {
-  const day17 = 1797436800000;
-  const day18 = 1797523200000;
-  const actStart = 1797436800;
-  const actEnd = 1797609599;
-  const end17 = 1797516000; // 2026-12-17 22:00
-  const end18 = 1797602400; // 2026-12-18 22:00
-  const base = { actStart, actEnd };
+const today = 1797523200000;
+const yesterday = today - 86400000;
+const midnight = today / 1000;
+const base = {
+  today,
+  now: midnight + 36000,
+  actStart: midnight - 172800,
+  actEnd: midnight + 86400,
+};
+const end = midnight + 32000;
+const prevEnd = midnight - 4200;
 
-  // 00:19 跨过午夜：上一场属于 12-17，即使持久态被今日未来窗污染也能补处理 12-17
-  const at0019 = 1797524356;
-  assert.deepEqual(resolveRewardWindow({ ...base, now: at0019, today: day18 }), {
-    day: day17,
-    end: end17,
-    source: 'activity',
-  });
-  assert.deepEqual(
+test('空投窗口：仅有商城、窗口不完整或归属日超出今昨两天均不处理', () => {
+  assert.equal(resolveRewardWindow({ ...base, now: midnight + 1 }), null);
+  assert.equal(resolveRewardWindow({ ...base, now: base.actEnd - 1 }), null);
+  assert.equal(resolveRewardWindow({ ...base, obsDay: today, stateEnd: prevEnd }), null);
+  assert.equal(
     resolveRewardWindow({
       ...base,
-      now: at0019,
-      today: day18,
-      stateDay: day18,
-      stateEnd: end18,
-      obsDay: day18,
-      obsEnd: end18,
+      obsDay: today + 86400000,
+      obsEnd: end,
+      stateDay: yesterday - 86400000,
+      stateEnd: prevEnd - 86400,
     }),
-    { day: day17, end: end17, source: 'activity' },
-  );
-
-  // 当天 22:05 处理当天窗口
-  assert.deepEqual(resolveRewardWindow({ ...base, now: 1797516300, today: day17 }), {
-    day: day17,
-    end: end17,
-    source: 'activity',
-  });
-  // 21:30 当天窗进行中：不提前处理，也不回退兑前一天
-  assert.equal(resolveRewardWindow({ ...base, now: 1797514200, today: day17 }), null);
-  assert.equal(resolveRewardWindow({ ...base, now: 1797600600, today: day18 }), null);
-
-  // 活动今天 0 点才开始，前一天窗口不在活动范围内，不能凭昨日时段误触发
-  assert.equal(
-    resolveRewardWindow({ now: at0019, today: day18, actStart: 1797523200, actEnd }),
     null,
   );
+});
 
-  // 观测/持久化的真实结束时间优先于 22:00 推断
-  assert.deepEqual(
+test('空投窗口：跨午夜可补昨天真实窗口，最新日优先，同日观测优先', () => {
+  const state = { stateDay: yesterday, stateEnd: prevEnd };
+  const obs = { obsDay: yesterday, obsEnd: prevEnd + 60 };
+  assert.deepEqual(resolveRewardWindow({ ...base, ...state, now: midnight }), {
+    day: yesterday,
+    end: prevEnd,
+    source: 'state',
+  });
+  assert.deepEqual(resolveRewardWindow({ ...base, ...state, ...obs, now: base.actEnd - 1 }), {
+    day: yesterday,
+    end: obs.obsEnd,
+    source: 'observed',
+  });
+  assert.deepEqual(resolveRewardWindow({ ...base, ...obs, stateDay: today, stateEnd: end }), {
+    day: today,
+    end,
+    source: 'state',
+  });
+  assert.deepEqual(resolveRewardWindow({ ...base, ...state, obsDay: today, obsEnd: end }), {
+    day: today,
+    end,
+    source: 'observed',
+  });
+});
+
+test('空投窗口：今日窗口未结束，不回退到昨天或同日旧记录', () => {
+  const waiting = { ...base, obsDay: today, obsEnd: base.now + 1 };
+  assert.equal(resolveRewardWindow({ ...waiting, stateDay: yesterday, stateEnd: prevEnd }), null);
+  assert.equal(resolveRewardWindow({ ...waiting, stateDay: today, stateEnd: end }), null);
+  assert.equal(
     resolveRewardWindow({
       ...base,
-      now: 1797607800,
-      today: day18,
-      obsDay: day18,
-      obsEnd: 1797606000,
+      obsDay: yesterday,
+      obsEnd: prevEnd,
+      stateDay: today,
+      stateEnd: base.now + 1,
     }),
-    { day: day18, end: 1797606000, source: 'observed' },
+    null,
   );
-  assert.deepEqual(
-    resolveRewardWindow({
-      ...base,
-      now: at0019,
-      today: day18,
-      stateDay: day17,
-      stateEnd: 1797516600,
-    }),
-    { day: day17, end: 1797516600, source: 'state' },
+});
+
+test('空投窗口：商城起止必需，允许商城开始和窗口结束的等号，不含商城结束时刻', () => {
+  const input = { ...base, obsDay: today, obsEnd: end };
+  assert.deepEqual(resolveRewardWindow({ ...input, actStart: end, now: end }), {
+    day: today,
+    end,
+    source: 'observed',
+  });
+  for (const actStart of [undefined, 0, -1, end + 1]) {
+    assert.equal(resolveRewardWindow({ ...input, actStart }), null);
+  }
+  for (const actEnd of [undefined, 0, base.now, base.now - 1]) {
+    assert.equal(resolveRewardWindow({ ...input, actEnd }), null);
+  }
+  assert.equal(
+    resolveRewardWindow({ ...base, actStart: midnight, stateDay: yesterday, stateEnd: prevEnd }),
+    null,
   );
 });

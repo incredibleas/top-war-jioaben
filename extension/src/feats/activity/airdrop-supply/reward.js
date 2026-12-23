@@ -9,7 +9,6 @@
  *   - 兑换：860 GET_CONVERT_REWARD {aid,tid,convertNum} → resp {num,aid,tid,reward}；
  *       CONVERT 表按行 id 读 times（每日上限）/needItem（消耗串），与惊喜折扣商城同源。
  */
-import { AIRDROP_DAILY_END_OFFSET_SEC, AIRDROP_DAILY_START_OFFSET_SEC } from './constants.js';
 
 export const AIRDROP_UI_TYPE = 'ActivityAirDrop';
 export const AIRDROP_CURRENCY_ITEM = 4400019;
@@ -106,9 +105,8 @@ export function parseNeedList(needItem) {
 }
 
 /**
- * 选出当前应处理的空投窗口（最近一个已结束的每日 21:00–22:00 窗口）。
- * 跨午夜后（00:00–21:00）仍会补处理前一天窗口；21:00–22:00 当天窗进行中时返回 null 等待，
- * 不用前一天窗口在当天窗内提前领奖；观测/持久化到的真实窗口结束时间优先于按实证时段推断的 22:00。
+ * 只取今天或昨天的真实空投窗口，同日优先本次观测。先选最新窗口再校验，避免未结束时回退领奖。
+ * 商城有效期仅用于校验，不能据此推断空投窗口。
  * @param {object} o 输入
  * @param {number} o.now 当前服务器秒
  * @param {number} o.today 当前服务器日界毫秒键（serverDayStartMs）
@@ -125,59 +123,22 @@ export function resolveRewardWindow(o) {
   var now = Number(o.now) || 0;
   var today = Number(o.today) || 0;
   if (!(now > 0) || !(today > 0)) return null;
-  var prevDay = today - DAY_MS;
-  var todaySec = Math.floor(today / 1000);
-  var todayStart = todaySec + AIRDROP_DAILY_START_OFFSET_SEC;
-  var todayInferred = todaySec + AIRDROP_DAILY_END_OFFSET_SEC;
-  var prevInferred = todayInferred - 86400;
-  var actStart = Number(o.actStart) || 0;
-  var actEnd = Number(o.actEnd) || 0;
-  var actOpen = actStart > 0 && actEnd > 0;
+  var actStart = Number(o.actStart);
+  var actEnd = Number(o.actEnd);
+  if (!(actStart > 0 && now < actEnd)) return null;
 
-  function realEnd(dayKey) {
-    if (Number(o.obsDay) === dayKey && Number(o.obsEnd) > 0) {
-      return { end: Number(o.obsEnd), source: 'observed' };
+  function realWindow(day) {
+    if (Number(o.obsDay) === day && Number(o.obsEnd) > 0) {
+      return { day: day, end: Number(o.obsEnd), source: 'observed' };
     }
-    if (Number(o.stateDay) === dayKey && Number(o.stateEnd) > 0) {
-      return { end: Number(o.stateEnd), source: 'state' };
+    if (Number(o.stateDay) === day && Number(o.stateEnd) > 0) {
+      return { day: day, end: Number(o.stateEnd), source: 'state' };
     }
     return null;
   }
 
-  var realToday = realEnd(today);
-  var todayEnd = 0;
-  var todaySource = '';
-  if (realToday) {
-    todayEnd = realToday.end;
-    todaySource = realToday.source;
-  } else if (actOpen && actStart <= todayInferred && todayInferred <= actEnd) {
-    todayEnd = todayInferred;
-    todaySource = 'activity';
-  }
-
-  if (todayEnd > 0) {
-    if (now >= todayEnd) return { day: today, end: todayEnd, source: todaySource };
-    // 今天窗口已知但尚未结束：21:00 后进入窗内等待，不回退处理前一天
-    if (now >= todayStart) return null;
-  }
-
-  var realPrev = realEnd(prevDay);
-  var prevEnd = 0;
-  var prevSource = '';
-  if (realPrev) {
-    prevEnd = realPrev.end;
-    prevSource = realPrev.source;
-  } else if (actOpen && actStart <= prevInferred && prevInferred <= actEnd) {
-    prevEnd = prevInferred;
-    prevSource = 'activity';
-  }
-  if (prevEnd > 0 && now >= prevEnd) {
-    // 仅在今天窗口开始前补处理前一天；若今天窗口不存在（活动今天不开窗）则随时可补
-    if (now < todayStart || todayEnd === 0) {
-      return { day: prevDay, end: prevEnd, source: prevSource };
-    }
-  }
-  return null;
+  var target = realWindow(today) || realWindow(today - DAY_MS);
+  return target && actStart <= target.end && target.end <= now ? target : null;
 }
 
 /**
