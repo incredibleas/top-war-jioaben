@@ -165,10 +165,11 @@ test('字段形态：状态区 4 行独立 status:true text，无 infogrid / mul
       '_todayPinball',
       '_todayAccelAdv',
       '_todayAccelNormal',
-      'accelEnabled',
+      'accelMode',
       'accelTargetSec',
     ],
   );
+  assert.equal(fieldOf('accelMode').type, 'select');
 });
 
 test('面板取值：未读回 — → 权威优先 → 任一缺失整组回退日账 → 0 照写', async () => {
