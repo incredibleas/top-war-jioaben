@@ -3,8 +3,8 @@
  *
  * 世界地图打开目标面板时，用键盘快捷键对面板目标发起行军（默认 902 MARCH_WORLD_POINT；
  * 同盟增援类分支走 1205 ALLIANCE_Defend，见下）：
- *   [1]-[8]      以对应预设编队单次攻击；
- *   Shift+[1]-[8] 三连：第 1 发该预设，随后 2 发最小出征（Battle.plan().minimal()），次间固定间隔 TRIPLE_INTERVAL_MS。
+ *   [1]-[8]      以对应战斗预设单次攻击；
+ *   Shift+[1]-[8] 三连：第 1 发该战斗预设，随后 2 发最小出征（Battle.plan().minimal()），次间固定间隔 TRIPLE_INTERVAL_MS。
  *
  * 归属分流与「出征上限」（增援类目标都有容量，发多了服务器拒/截断）：
  *   - 玩家城（NWorldCityPopup）：面板自己算好的 `_btnType`（0 ENEMY / 1 SELF / 2 FRIEND，源码实证
@@ -2290,7 +2290,7 @@ function dispatchPlans(spec, target, comp, planList) {
         heroChk.expected,
         heroChk.ready,
       );
-      ui.toast('预设英雄未全部归队，未发兵');
+      ui.toast('战斗预设英雄未全部归队，未发兵');
       return false;
     }
   }
@@ -2668,7 +2668,7 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
           heroChk.expected,
           heroChk.ready,
         );
-        ui.toast('预设英雄未全部归队，未发兵');
+        ui.toast('战斗预设英雄未全部归队，未发兵');
         return;
       }
 
@@ -3156,7 +3156,7 @@ const TOUCH_BAR_FIELDS = [
 
 /**
  * 面板字段：开关 + 两张皮 + 待机档 + 两行说明。
- * 说明文字用 type:'note'（renderCheckbox 不消费 hint，挂在开关上会静默不渲染）。
+ * 说明文字用 type:'note'（纯静态整行说明，不挂配置键）。
  * 三张皮的选择**不做 showIf 收起**：玩家要在翻开关之前就能先把皮挑好（选项表同步读本地数据，不发包）。
  * @type {Array<object>}
  */
@@ -3213,9 +3213,8 @@ const SKIN_SWAP_FIELDS = [
     type: 'note',
     section: '城皮切换',
     text:
-      '出征前换上「出征皮肤」多带兵；单发成功后换回「主战皮肤」，三连则等发送流程结束后统一回切。最后一队销账后再按待机设置归位。' +
-      '两张都挑好才会换：任一张留「未选择」、或两张挑成同一个，就一张也不换。' +
-      '若出征开始时穿的是默认城皮（1 格小城），本次照常出征，全程不自动换皮。',
+      '出征前换「出征皮肤」多带兵；单发成功后换回「主战皮肤」，三连在发送流程结束后统一回切。最后一队返程销账后按待机设置归位。' +
+      '两种皮肤都已选择且不相同、出征前不是默认城皮（1 格小城）时才切换，否则照常出征。',
   },
   {
     key: 'swapSkinMarch',
@@ -3243,14 +3242,14 @@ const SKIN_SWAP_FIELDS = [
     type: 'note',
     section: '城皮切换',
     text:
-      '部队开始返程时把城换回「待机皮肤」：选「主战皮肤」防御最强，但下次出征要多等约 2 秒；' +
-      '选「出征皮肤」点了就走，防御弱一档。皮肤过期后自动不再换。',
+      '返程时换回「待机皮肤」：主战皮肤防御强，下次出征约多等 2 秒；' +
+      '出征皮肤可立即出发，防御弱一档。皮肤过期后自动停用。',
   },
 ];
 
 /**
- * 面板字段：「缺格补兵」区段（补兵随功能常开；雷神勾选为强制覆盖，未勾选回落预设推导）+「不满换兵」阈值。
- * 说明文字用 type:'note'（renderCheckbox 不消费 hint，挂在开关上会静默不渲染）。
+ * 面板字段：「缺格补兵」的雷神覆盖开关与「不满换兵」的兵力下限。
+ * 补兵规则用独立的 type:'note' 整行说明，不依赖 checkbox 的 hint。
  * @type {Array<object>}
  */
 const REFILL_FIELDS = [
@@ -3260,8 +3259,8 @@ const REFILL_FIELDS = [
     type: 'note',
     section: '缺格补兵',
     text:
-      '队伍有空位时自动补兵：以预设中本队军种最高等级非机甲兵为上限，从该等级向下找闲置部队；' +
-      '勾选「补兵使用雷神兵」强制允许雷神参与，未勾选按预设推导（预设最高级是雷神才会补雷神）。',
+      '有空位时从可派的闲置非机甲部队中补兵，不受预设等级限制；优先本队军种，同军种内按等级从高到低选，无英雄时不分军种优先。' +
+      '跳过雷神的策略优先；否则勾选「补兵使用雷神兵」即允许参与，未勾选则按预设最高级是否为雷神判定。',
   },
   {
     key: 'refillMinPercent',
@@ -3273,7 +3272,7 @@ const REFILL_FIELDS = [
     step: 1,
     suffix: '%',
     note: (value) =>
-      `兵格可上数量不足满格的${normalizeRefillMinPercent(value)}%时更换同军种其他雷神或者低级兵`,
+      `兵格可上数量不足满格的${normalizeRefillMinPercent(value)}%时尝试换兵，优先同军种`,
   },
 ];
 

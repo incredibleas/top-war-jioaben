@@ -1,7 +1,7 @@
 /**
  * 自动下田（autoFarm）—— 遗迹(6级) > 机械 > 普通 三级优先 + 升级换田 + 三路独立扫描器
  *
- * 面板口径（一行 = 一支预设部队，让队伍去匹配资源）：预设编队（1~16 单选、整表互斥）+ 资源类型多选（金/粮/油/雷神）+ 资源种类多选（遗迹/机械/普通）。
+ * 面板口径（一行 = 一支战斗预设，让队伍去匹配资源）：战斗预设（1~16 单选、整表互斥）+ 资源类型多选（金/粮/油/雷神）+ 资源种类多选（遗迹/机械/普通）。
  * 取田优先级（2026-12-17 定稿）：
  *   ① 6 级遗迹田（仅油/粮有）永远优先于任何非 6 级田；6 级田内部 油(1) > 粮(5)，同族按距本城最近；
  *   ② 非 6 级田继续沿用旧 rank = 种类×10000 + 家族×1000 + 矿脉级×10 + 机械设施级（机械>普通、雷神>油=粮>金）。
@@ -112,6 +112,7 @@ import { skillAttach } from './skill-attach.js';
 import { heroIcon } from '../../../core/acl/hero-icon.js';
 import { l10n } from '../../../core/acl/l10n.js';
 import { gameData } from '../../../core/game-api.js';
+import { presetLabel } from '../../../core/preset-label.js';
 import {
   RELIC_SCAN_HOLD_MAX_MS,
   RELIC_SWAP_REMAIN_SEC,
@@ -356,6 +357,18 @@ function presetArgs(p) {
   var n = p | 0;
   if (n >= 9) return { index: n - 8, type: 1 };
   return { index: Math.max(1, n), type: 0 };
+}
+
+/**
+ * 行军载荷实发兵数：armyListNew 各项 armyNum 之和（机械田剩余容量闸的 needTroops）。
+ * @param {{armyListNew?:Array<{armyNum?:number}>}} plan Battle 投影结果（MarchData；缺字段按空算）
+ * @returns {number}
+ */
+function marchTroops(plan) {
+  var list = (plan && plan.armyListNew) || [];
+  var sum = 0;
+  for (var i = 0; i < list.length; i++) sum += list[i].armyNum | 0;
+  return sum;
 }
 
 // ── 下田时段归一与判定 ──────────────────────────────────────────────
@@ -676,11 +689,13 @@ function rowFamilyGuess(row) {
  *      一个在途行军只消归一个槽位（命中即从索引剔除），免一军钉多行；
  *   4) 认领孤儿：856 中存在但未被任何账本行引用的采集行军 → 回填到第一个身份相符的缺位行。
  * 身份闸：外队行军（heroIds 与本行预设英雄集不相交）既不钉位也不认领。
+ * 本轮不下田的行（families/kinds 未选或时段不允，allowedKinds 为空）不参与认领：避免未配置完整的规则行把孤儿田钉死。
  * @param {object[]} marches fetchMyFarmMarches() 结果
  * @param {object[]} allRules 全部规则行（下标即账本键）
+ * @param {string[]} allow 全局允许的种类
  * @returns {boolean} 账本是否变化（需要落盘）
  */
-function reconcileLedger(marches, allRules) {
+function reconcileLedger(marches, allRules, allow) {
   var changed = false;
   var liveIds = {};
   var liveCoord = {};
@@ -794,6 +809,7 @@ function reconcileLedger(marches, allRules) {
     var filled = -1;
     for (var r2 = 0; r2 < allRules.length; r2++) {
       if (ledger[r2] && ledger[r2].length) continue;
+      if (!allowedKinds(allRules[r2], allow).length) continue; // 该行本轮不下田（空资源类型/空资源种类/时段不允）
       if (isForeignMarch(rowPresetHeroes(allRules[r2]), ms.heroIds)) continue;
       filled = r2;
       break;
@@ -1217,6 +1233,7 @@ async function dispatchRows(rows, allow, taken) {
       backlogActive = true;
       break;
     }
+    var needTroops = marchTroops(plan); // 本次实发兵数：机械田剩余容量闸（余量不足的塔不发 902）
 
     // 6 级田优先消费「本拍预分配」或「撤田时预排」目标：
     //   - passRelicPlans：allocateRelicTargets 按预设号升序分配并已在 taken 预留，直接派；
@@ -1254,7 +1271,10 @@ async function dispatchRows(rows, allow, taken) {
       var cand =
         att === 0 && planned
           ? planned
-          : await pickBest(row.families, kinds, taken, { familyBudget: cfg.normalFamilyMax });
+          : await pickBest(row.families, kinds, taken, {
+              familyBudget: cfg.normalFamilyMax,
+              needTroops: needTroops,
+            });
       if (!aliveFn()) return dispatched;
       if (!cand) {
         if (!att)
@@ -1501,9 +1521,13 @@ async function upgradePass(allow, taken) {
         persistLedger();
       } else log.debug('row=%d 906 upgrade probe throttled.', idx);
     }
+    // 撤田重派的兵数估算：部队尚在外，adjust().build() 会把该格剔空，故取预设原始投影（不校准不过滤）
+    var pa = presetArgs(row.preset);
+    var needTroops = marchTroops(new Battle().plan().preset(pa.index, pa.type).build());
     var better = await findUpgrade(cur, row.families, upKinds, taken, {
       normalProbe: mayProbe,
       familyBudget: cfg.normalFamilyMax,
+      needTroops: needTroops,
     });
     if (!aliveFn()) return passUpgrades;
     if (!better) {
@@ -1770,7 +1794,7 @@ async function cyclePass() {
   }
   var marches = await fetchMyFarmMarches();
   if (!aliveFn()) return;
-  if (reconcileLedger(marches, all)) persistLedger();
+  if (reconcileLedger(marches, all, allow)) persistLedger();
 
   var taken = occupiedPointSet(marches);
   // 清理已失效的空闲预排：行已重新被占用（账本有活跃条目）、或该行已不再允许遗迹时，作废旧目标
@@ -2107,8 +2131,7 @@ var RULE_OPTS = {
   ],
   presetOptions: (function () {
     var a = [];
-    for (var n = 1; n <= 8; n++) a.push({ value: n, label: '战斗' + n });
-    for (var g = 9; g <= 16; g++) a.push({ value: g, label: '采集' + g });
+    for (var n = 1; n <= 16; n++) a.push({ value: n, label: presetLabel(n) });
     return a;
   })(),
 };
@@ -2236,8 +2259,9 @@ reactor.register({
     },
     {
       key: '_bountyFarmInfo',
-      label: '采集进度',
+      label: '今日悬赏采集',
       type: 'text',
+      status: true,
       showIf: function (c) {
         return !!c.bountyFarmEnabled;
       },
@@ -2265,8 +2289,7 @@ reactor.register({
       key: '_skillInfo',
       label: '队列技能',
       type: 'queueskills',
-      // 面板分段：与「下田时段」再分一刀
-      section: '队列技能',
+      status: true,
       hint: '每支队伍出发瞬间实际装配的技能书；出发后书自动归还背包（不影响已生效收益），下一轮出发前自动重新装配',
       get: function (c) {
         return queueSkillData(c.rules);

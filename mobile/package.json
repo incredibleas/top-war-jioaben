@@ -11,10 +11,8 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "apk": "node scripts/build-apk.mjs",
-    "apk:dev": "node scripts/build-apk.mjs --channel=dev",
-    "apk:snapshot": "node scripts/build-apk.mjs --channel=snapshot",
-    "apk:release": "node scripts/build-apk.mjs --channel=release",
+    "apk": "node scripts/build-android.mjs",
+    "apk:dev": "node scripts/build-android.mjs --channel=dev",
     "key:init": "node scripts/init-release-key.mjs"
   },
   "devDependencies": {

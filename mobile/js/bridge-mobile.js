@@ -44,6 +44,9 @@ const BODY_STATE_KEY = bodyKey(STATE_KEY);
 const BODY_PREF_KEY = bodyKey(PREF_KEY);
 
 (() => {
+  // 只服务顶层游戏文档：壳注入按源匹配会命中同源子 iframe（传图 upload.html 等），
+  // 子帧再跑一份 bridge 会重复打开 IndexedDB、预取/轮询升级清单；非顶层帧直接让位。
+  if (window.self !== window.top) return;
   // 幂等守卫：同一页面内只允许绑定一次消息监听（与桌面 bridge.js 同名标志，语义一致）。
   if (window.__pocketccBridgeInited) return;
   window.__pocketccBridgeInited = true;

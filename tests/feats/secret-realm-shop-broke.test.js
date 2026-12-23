@@ -50,7 +50,11 @@ function mkRig(over = {}) {
   const rows = over.rows || ROWS_BASE;
   const bag = Object.assign({ 41009: 0, 41010: 10, 41011: 2, 38006601: 0 }, over.bag);
   // 低保 20:1（跨店共享额度回带）：跳过低保闸，直达香肠补货路径（本测试的主对象）
-  const shelf = [{ specId: 19, getTime: 0 }, { specId: 20, getTime: 1 }, ...(over.shelf || [])];
+  const shelf = [
+    { specId: 19, getTime: 0 },
+    { specId: 20, getTime: over.floor ?? 1 },
+    ...(over.shelf || []),
+  ];
   const base = Object.assign(
     { startPoint: { x: 95, y: 163 }, pointType: 161, marchState: 2, fightBeginTime: 1700000000000 },
     over.base || {},
@@ -58,6 +62,7 @@ function mkRig(over = {}) {
   const snap = () => shelf.map((s) => ({ specId: s.specId, getTime: s.getTime }));
   const cfg = {
     pickItems: over.pickItems || {},
+    pickRank: over.pickRank || {},
     shop: { enabled: !!over.pickItems },
     drive: { enabled: over.drive !== false, petLevel: 4 },
   };
@@ -72,6 +77,7 @@ function mkRig(over = {}) {
     realmActive: () => true,
     cfg: () => cfg,
     bigBossEnded: () => !!over.bossEnded,
+    postBossShopping: over.postBossShopping,
     secret: {
       getRoomBaseInfo: () => base,
       getNMarchState: () => ({ ARRIVED: 2 }),
@@ -148,6 +154,137 @@ const buys = (rig) => rig.sent.filter((s) => s.cmd === C.CMD_SHOP_BUY);
 const infos = (rig) => rig.sent.filter((s) => s.cmd === C.CMD_SHOP_INFO);
 const refreshes = (rig) => rig.sent.filter((s) => s.cmd === C.CMD_SHOP_REFRESH);
 
+const BAIT = { id: 16, type: 1, item_id: 41006, item_num: 1, cost: 3000, buy_times: 1 };
+
+test('驾驶补给快照不发包，不看本店库存，复核低保储备、单价、携带目标与店勾选', () => {
+  const rig = mkRig({
+    rows: [...ROWS_BASE, BAIT],
+    pickItems: { 'item:41006': { shop: 1, max: 2 }, 'item:41011': { shop: 1, max: 6 } },
+    bag: { 41009: 4999, 41010: 0 },
+  });
+  const eng = new ShopEngine(rig.env);
+  assert.deepEqual(eng.supplyStatus(), {
+    sausageHave: 2,
+    sausageTarget: 6,
+    balance: 4999,
+    sausageCost: 500,
+    canSausage: true,
+    canBait: false,
+  });
+  rig.bag[41009]++;
+  assert.equal(eng.supplyStatus().canBait, true);
+  rig.bag[41011] = 6;
+  assert.equal(eng.supplyStatus().canSausage, false);
+  rig.bag[41006] = 2;
+  assert.equal(eng.supplyStatus().canBait, false);
+  rig.bag[41006]--;
+  rig.env.cfg().pickItems['item:41006'].shop = 0;
+  assert.equal(eng.supplyStatus().canBait, false);
+  assert.deepEqual(rig.sent, []);
+  assert.deepEqual(rig.logs, []);
+});
+
+test('香肠优先：在架被拒后不抢购强饵，缺货刷新前复核下一份价格', async (t) => {
+  const rig = await boot(t, {
+    rows: [...ROWS_MULTI, BAIT],
+    pickItems: { 'item:41006': { shop: 1, max: 2 } },
+    shelf: [{ specId: 16, getTime: 0 }],
+    bag: { 41009: 5000, 41010: 0 },
+    rejectFirstBuy: true,
+  });
+  t.after(() => rig.eng.stop());
+  await rig.step(C.tuning.shopGapMs);
+  await rig.step(C.tuning.shopGapMs);
+  assert.deepEqual(
+    buys(rig).map((s) => s.data.specId),
+    [19],
+  );
+  assert.ok(rig.logs.some((s) => s.includes('hold strong bait')));
+  rig.base.startPoint = { x: 25, y: 30 };
+  rig.shelf.shift();
+  rig.bag[41009] = 499;
+  rig.bag[41010] = 1;
+  await rig.step(C.tuning.shopWatchMs);
+  await rig.step(C.tuning.shopGapMs);
+  assert.equal(refreshes(rig).length, 0);
+  rig.bag[41009]++;
+  await rig.step(C.tuning.shopWatchMs);
+  assert.equal(refreshes(rig).length, 1);
+});
+
+test('货架应答后到达安全离店时间，暂停刷新；刷新后再触发落位则不购买', async (t) => {
+  const rig = await boot(t, {
+    bossEnded: true,
+    postBossShopping: () => true,
+    rows: [...ROWS_BASE, BAIT],
+    pickItems: { 'item:41006': { shop: 1, max: 2 } },
+    shelf: [{ specId: 16, getTime: 1 }],
+    bag: { 41009: 3000 },
+  });
+  t.after(() => rig.eng.stop());
+  rig.env.shopYieldToBoss = () => true;
+  await rig.step(C.tuning.shopGapMs);
+  assert.equal(refreshes(rig).length, 0);
+  rig.env.shopYieldToBoss = () => false;
+  await rig.step(C.tuning.shopWatchMs);
+  assert.equal(refreshes(rig).length, 1);
+  rig.env.shopYieldToBoss = () => true;
+  await rig.step(C.tuning.shopRefreshGapMs);
+  assert.equal(buys(rig).length, 0);
+  rig.env.shopYieldToBoss = () => false;
+  await rig.step(C.tuning.shopWatchMs);
+  assert.equal(buys(rig).length, 1);
+});
+
+test('战后默认禁购，授权后只刷强饵，刷新期间撤销许可则不买，重开后复核并补货', async (t) => {
+  const rig = await boot(t, {
+    bossEnded: true,
+    rows: [...ROWS_BASE, BAIT],
+    pickItems: { 'item:41006': { shop: 1, max: 2 } },
+    shelf: [{ specId: 16, getTime: 1 }],
+    bag: { 41009: 3000 },
+  });
+  t.after(() => rig.eng.stop());
+  assert.deepEqual(rig.sent, []);
+  rig.env.postBossShopping = () => true;
+  await rig.step(C.tuning.shopWatchMs);
+  await rig.step(C.tuning.shopGapMs);
+  assert.equal(refreshes(rig).length, 1);
+  rig.env.postBossShopping = () => false;
+  await rig.step(C.tuning.shopRefreshGapMs);
+  assert.equal(buys(rig).length, 0);
+  rig.env.postBossShopping = () => true;
+  await rig.step(C.tuning.shopWatchMs);
+  assert.deepEqual(
+    buys(rig).map((s) => s.data.specId),
+    [16],
+  );
+  assert.equal(infos(rig).length, 1);
+});
+
+test('INFO 后进入 endgame：即使欠低保、其他商品排前，也只买强饵', async (t) => {
+  const rig = await boot(t, {
+    rows: [...ROWS_BASE, BAIT, { ...BAIT, id: 15, item_id: 41005 }],
+    pickItems: { 'item:41005': { shop: 1, max: 1 }, 'item:41006': { shop: 1, max: 1 } },
+    floor: 0,
+    shelf: [
+      { specId: 15, getTime: 0 },
+      { specId: 16, getTime: 0 },
+    ],
+    bag: { 41009: 10000 },
+    postBossShopping: () => true,
+  });
+  t.after(() => rig.eng.stop());
+  rig.env.endgameActive = () => true;
+  await rig.step(C.tuning.shopGapMs);
+  await rig.step(C.tuning.shopBuyGapMs);
+  assert.deepEqual(
+    buys(rig).map((s) => s.data.specId),
+    [16],
+  );
+  assert.equal(refreshes(rig).length, 0);
+});
+
 test('强饵在当前商店连续刷不中后停止，余额仍足也不再刷', async (t) => {
   const rig = await boot(t, {
     drive: false,
@@ -181,6 +318,7 @@ for (const [stock, balance, crystal, expected] of [
     const rig = await boot(t, {
       drive: false,
       bossEnded: true,
+      postBossShopping: () => true,
       pickItems: { 'item:41011': { shop: 1, max: 10 }, 'item:41006': { shop: 1, max: 2 } },
       rows: [
         ...ROWS_BASE,
@@ -251,6 +389,53 @@ test('B2 降级账按店隔离：上一家店被拒的货行，换店 INFO 后�
     rig.eng.stop();
   }
 });
+
+test('强饵与香肠的购买先后完全跟随面板拖拽序(pickRank)：诱饵排在前面先买诱饵', async (t) => {
+  const rig = await boot(t, {
+    pickItems: { 'item:41011': { shop: 1, max: 10 }, 'item:41006': { shop: 1, max: 2 } },
+    pickRank: { 'item:41006': 0, 'item:41011': 1 },
+    rows: [
+      ...ROWS_BASE,
+      { id: 16, type: 1, item_id: 41006, item_num: 1, cost: 3000, buy_times: 1 },
+    ],
+    shelf: [{ specId: 16, getTime: 0 }],
+    bag: { 41009: 10000, 41010: 10, 41011: 0 },
+  });
+  try {
+    await rig.step(C.tuning.shopGapMs);
+    const first = buys(rig)[0];
+    assert.ok(first, '应发出首笔购买');
+    assert.equal(first.data.specId, 16, '强饵排在香肠前 → 先买强饵');
+  } finally {
+    rig.eng.stop();
+  }
+});
+
+for (const [name, pickRank] of [
+  ['香肠排在强饵前', { 'item:41011': 0, 'item:41006': 1 }],
+  ['旧存档无 pickRank', {}],
+]) {
+  test(`${name}：先买满香肠再轮到强饵`, async (t) => {
+    const rig = await boot(t, {
+      pickItems: { 'item:41006': { shop: 1, max: 2 }, 'item:41011': { shop: 1, max: 10 } },
+      pickRank: pickRank,
+      rows: [
+        ...ROWS_BASE,
+        { id: 16, type: 1, item_id: 41006, item_num: 1, cost: 3000, buy_times: 1 },
+      ],
+      shelf: [{ specId: 16, getTime: 0 }],
+      bag: { 41009: 10000, 41010: 10, 41011: 0 },
+    });
+    try {
+      await rig.step(C.tuning.shopGapMs);
+      const first = buys(rig)[0];
+      assert.ok(first, '应发出首笔购买');
+      assert.equal(first.data.specId, 19, '香肠欠货且优先级不低 → 先买香肠');
+    } finally {
+      rig.eng.stop();
+    }
+  });
+}
 
 test('B3 未命中止损与购买路径同口径：在架但已降级的货行不算命中，3 刷即停（不烧满 12 次预算）', async (t) => {
   const rig = await boot(t, { bag: { 41009: 1000 }, rejectFirstBuy: true, rows: ROWS_MULTI });

@@ -2,7 +2,7 @@
 // APK 更新配置始终是 custom-main，与正文 dev/snapshot/release 配置相互独立。
 // dev/dev2 只归档本地 APK；仅 main 额外生成摘要 .apk.bin 与 apk.json 待手动上传。
 //
-// 用法：node scripts/build-apk.mjs [--channel=<dev|snapshot|release>] [--body-profile=custom-main] [--variant=release] [--gradle=<path>] [--notes=<更新说明>] [--offline]
+// 用法：node scripts/build-android.mjs [--channel=<dev|snapshot|release>] [--body-profile=custom-main] [--variant=release] [--gradle=<path>] [--notes=<更新说明>] [--offline]
 // main 正式发布件固定使用 custom-main 正文；显式指定正文配置时仅生成独立本地 APK。
 // 正文通道默认 release；禁止 debug 及签名缺失回退。
 // offline：gradle 加 --offline，纯用 GRADLE_USER_HOME 缓存解析依赖（断网出包；新机器首次构建不要用）。
@@ -45,7 +45,7 @@ function argVal(name) {
 const localCustomBody = customBodyRequested(process.argv.slice(2));
 const channel = argVal('channel') || 'release';
 if (!['dev', 'snapshot', 'release'].includes(channel)) {
-  console.error(`[apk] 未知通道: ${channel}（可选 dev|snapshot|release）`);
+  console.error(`[mobile:android] 未知通道: ${channel}（可选 dev|snapshot|release）`);
   process.exit(1);
 }
 if (localCustomBody && channel !== 'release') {
@@ -57,6 +57,7 @@ const propsFile = resolve(repoRoot, '..', 'keys', 'pocketcc-mobile.properties');
 const storeFile = resolve(repoRoot, '..', 'keys', 'pocketcc-mobile.jks');
 const expectedApplicationId = 'com.incredibleas.pocketcc';
 const expectedAlias = 'pocketcc-mobile';
+const expectedCertSha256 = '1114a3615c4995179e6c21e64f063dcb3823a2cd8666c017863834a16a3b5d4b';
 function readProperties(file) {
   return Object.fromEntries(
     readFileSync(file, 'utf8')
@@ -108,15 +109,19 @@ if (localCustomBody && branch !== 'main') {
   console.error('[apk] custom-main 正文仅允许在 main 分支构建');
   process.exit(1);
 }
-const mainApk = branch === 'main'
-  ? JSON.parse(readFileSync(resolve(mobileRoot, 'package.json'), 'utf8')).pccMainApk
-  : null;
+const mainApk =
+  branch === 'main'
+    ? JSON.parse(readFileSync(resolve(mobileRoot, 'package.json'), 'utf8')).pccMainApk
+    : null;
 const pkg = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'));
 const publishApk = branch === 'main' && channel === 'release' && !localCustomBody;
 const customBody = localCustomBody || publishApk;
 const version = String(mainApk?.version ?? pkg.version ?? '');
 const versionParts = version.split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : NaN));
-if (versionParts.length > 3 || versionParts.some((part) => !Number.isInteger(part) || part < 0 || part > 99)) {
+if (
+  versionParts.length > 3 ||
+  versionParts.some((part) => !Number.isInteger(part) || part < 0 || part > 99)
+) {
   console.error(`[apk] Android 版本必须包含 1–3 个 0..99 的数字段：${version}`);
   process.exit(1);
 }
@@ -183,7 +188,7 @@ if (asset.status !== 0) process.exit(asset.status || 1);
 // ② gradle：JAVA_HOME 无效时依次探测常见 JDK 位置（Android Studio JBR / C:/opt/jdk / PATH java）
 const gradle = findGradle();
 if (!gradle) {
-  console.error('[apk] 找不到 gradle：用 --gradle=<path> 或设 GRADLE_HOME / PATH');
+  console.error('[mobile:android] 找不到 gradle：用 --gradle=<path> 或设 GRADLE_HOME / PATH');
   process.exit(1);
 }
 const javaExe = process.platform === 'win32' ? 'java.exe' : 'java';
@@ -339,15 +344,21 @@ function verifyApk(apk, env) {
     console.error('[apk] 拒绝 Android Debug 证书签名的 APK');
     process.exit(1);
   }
-  const apkCert = signerText.match(/SHA-256[^:\r\n]*:\s*([0-9a-f:]{64,95})/i)?.[1]
+  const apkCert = signerText
+    .match(/SHA-256[^:\r\n]*:\s*([0-9a-f:]{64,95})/i)?.[1]
     ?.replace(/:/g, '')
     .toLowerCase();
   const fixedCert = certificateSha256(keytool);
-  if (!apkCert || apkCert !== fixedCert) {
+  if (fixedCert !== expectedCertSha256 || apkCert !== fixedCert) {
     console.error('[apk] APK 签名证书 SHA-256 与固定 JKS 不一致');
     process.exit(1);
   }
-  return { applicationId, versionName: actualVersionName, versionCode: actualVersionCode, cert: fixedCert };
+  return {
+    applicationId,
+    versionName: actualVersionName,
+    versionCode: actualVersionCode,
+    cert: fixedCert,
+  };
 }
 
 const env = Object.assign({}, process.env);
@@ -357,7 +368,7 @@ if (!isValidJavaHome(env.JAVA_HOME)) {
   else delete env.JAVA_HOME;
 }
 console.log(
-  `[apk] 通道=${channel} · variant=${variant} · 正式签名=${releaseAvailable ? '有' : '无'} · gradle=${gradle.cmd} · JAVA_HOME=${env.JAVA_HOME || '(自带)'}`,
+  `[mobile:android] 通道=${channel} · variant=${variant} · 正式签名=${releaseAvailable ? '有' : '无'} · gradle=${gradle.cmd} · JAVA_HOME=${env.JAVA_HOME || '(自带)'}`,
 );
 // 参数都是本文件内的字面量，拼成一条命令交给 shell（避免 spawnSync 的 shell+args 弃用告警）
 const gradleTask = variant === 'release' ? 'assembleRelease' : 'assembleDebug';
@@ -365,12 +376,15 @@ const gradleTask = variant === 'release' ? 'assembleRelease' : 'assembleDebug';
 // 依赖未缓存过的新机器上会构建失败，去掉该参数联网跑一次即可）。
 const gradleOffline = process.argv.includes('--offline') ? ' --offline' : '';
 const gradleProfile = customBody ? ` -PpccBodyProfile=${CUSTOM_BODY}` : '';
-const built = spawnSync(`${gradle.cmd} ${gradleTask} --console=plain${gradleProfile}${gradleOffline}`, {
-  cwd: androidDir,
-  stdio: 'inherit',
-  env: env,
-  shell: true,
-});
+const built = spawnSync(
+  `${gradle.cmd} ${gradleTask} --console=plain${gradleProfile}${gradleOffline}`,
+  {
+    cwd: androidDir,
+    stdio: 'inherit',
+    env: env,
+    shell: true,
+  },
+);
 if (built.status !== 0) process.exit(built.status || 1);
 
 // ③ 产物归档：先反查 manifest 与签名并硬校验，再复制到分支本地目录。
@@ -382,9 +396,9 @@ const apk = resolve(apkDir, variant === 'release' ? 'app-release.apk' : 'app-deb
 if (!existsSync(apk)) {
   const unsigned = resolve(apkDir, 'app-release-unsigned.apk');
   if (existsSync(unsigned)) {
-    console.error('[apk] Release 产物未签名：先运行 node scripts/init-release-key.mjs');
+    console.error('[mobile:android] Release 产物未签名：先运行 node scripts/init-release-key.mjs');
   } else {
-    console.error(`[apk] 构建完成但找不到产物: ${apk}`);
+    console.error(`[mobile:android] 构建完成但找不到产物: ${apk}`);
   }
   process.exit(1);
 }
@@ -407,6 +421,16 @@ if (publishApk) {
   const shaTag = sha.slice(0, 8);
   const apkName = `pocketcc-${version}-${shaTag}.apk.bin`;
   const manifestFile = resolve(ossOut, 'apk.json');
+
+  // custom-main 同号按摘要识别新包，但不能用较低版本覆盖现有待上传清单。
+  if (existsSync(manifestFile)) {
+    const previous = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    if (versionCode < previous.versionCode) {
+      console.error(`[apk] custom-main 版本 ${version} 低于现有待上传件，请提高版本号`);
+      process.exit(1);
+    }
+  }
+
   for (const name of readdirSync(ossOut)) {
     if (name.startsWith('pocketcc-') && name !== apkName) rmSync(resolve(ossOut, name));
   }

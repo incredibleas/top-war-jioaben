@@ -43,16 +43,3 @@ export const REWARD_AFTER_END_DELAY_MS = 5000;
 
 /** @type {number} 领奖/兑换轮询间隔（毫秒） */
 export const REWARD_POLL_MS = 60000;
-
-/**
- * @type {number} 空投每日窗口开始时刻（相对服务器日界秒偏移）
- * 报文实证：1024 窗口 1797512400~1797516000 = 当天 21:00~22:00（serverDayStartMs 起算 21h）。
- */
-export const AIRDROP_DAILY_START_OFFSET_SEC = 21 * 3600;
-
-/**
- * @type {number} 空投每日窗口结束时刻（相对服务器日界秒偏移）
- * 报文实证：1024 窗口 1797512400~1797516000 = 当天 21:00~22:00（serverDayStartMs 起算 22h）。
- * 用于未观察到真实 1024 窗口时推断日窗结束（含跨午夜补处理前一天窗口）。
- */
-export const AIRDROP_DAILY_END_OFFSET_SEC = 22 * 3600;
