@@ -250,17 +250,21 @@ export function inferFacility(kind, x, y) {
  * 单类取田（等价于「下田前信息获取」闭环）：遗迹 901 复验、机械 901+1034、普通 906 应答即校验。
  * aboveLow 是「同族内低位下限（矿脉级×10 + 设施级，严格大于）」，由 lowFloorOf 从 curRank 反推；
  * 遗迹田无下限需求（恒 6 级），普通田会把它整除成等级下限。
+ * needTroops 只喂机械田的剩余容量闸（force_capacity − army_size >= 本次实发兵数），其它种类忽略。
  * @param {string} kind 种类编码
  * @param {number} family 资源家族编码
  * @param {Set<string>} taken 本轮已占用/已派点键
  * @param {number} [aboveLow] 低位下限（严格大于）：机械/普通升级探测用，0=不限
+ * @param {number} [needTroops] 本次实发兵数（机械田剩余容量判据）
+ * @param {boolean} [forceProbe] 遗迹田是否强制定点复验
  * @returns {Promise<object|null>} {kind,x,y,level,facility,family,itemId,marchType,rank}
  */
-async function pickKind(kind, family, taken, aboveLow, forceProbe) {
+async function pickKind(kind, family, taken, aboveLow, needTroops, forceProbe) {
   var c;
   var above = aboveLow | 0;
   if (kind === KIND.RELIC) c = await relic.pick(family, taken, blacklist.has, !!forceProbe);
-  else if (kind === KIND.TOWER) c = await tower.pick(family, taken, blacklist.has, above);
+  else if (kind === KIND.TOWER)
+    c = await tower.pick(family, taken, blacklist.has, above, needTroops);
   else {
     // 普通田没有设施级，低位 = 等级×10，故整除后就是 pickHigher 要的「等级严格大于」下限
     var oreAbove = Math.floor(above / 10);
@@ -362,12 +366,14 @@ async function pickNormalAny(fams, taken, curRank, budget) {
  * @param {number|number[]} families 本行可选家族（归一化行里的 families）
  * @param {string[]} kinds 允许的种类（allowedKinds 产出，已有序）
  * @param {Set<string>} taken 本轮已占用/已派点键
- * @param {{familyBudget?:number}} [opt] familyBudget = 本拍普通田最多探几个家族
+ * @param {{familyBudget?:number, needTroops?:number}} [opt] familyBudget = 本拍普通田最多探几个家族；
+ *   needTroops = 本次实发兵数（机械田剩余容量闸）
  * @returns {Promise<object|null>} 同 pickKind
  */
 export async function pickBest(families, kinds, taken, opt) {
   var fams = sortFamilies(families);
   var budget = (opt && opt.familyBudget) | 0;
+  var need = (opt && opt.needTroops) | 0;
   for (var i = 0; i < kinds.length; i++) {
     var kind = kinds[i];
     if (kind === KIND.NORMAL) {
@@ -386,7 +392,7 @@ export async function pickBest(families, kinds, taken, opt) {
     }
     var tfams = towerFamsWithPeek(fams, taken, null);
     for (var ti = 0; ti < tfams.length; ti++) {
-      var tv = await pickKind(KIND.TOWER, tfams[ti], taken, 0);
+      var tv = await pickKind(KIND.TOWER, tfams[ti], taken, 0, need);
       if (tv) return tv;
     }
   }
@@ -405,7 +411,7 @@ export async function pickRelicBest(families, taken, forceProbe) {
   var fams = relicFamsOf(sortFamilies(families));
   for (var i = 0; i < fams.length; i++) {
     if (!(relic.peek(fams[i], taken, blacklist.has) | 0)) continue;
-    var c = await pickKind(KIND.RELIC, fams[i], taken, 0, !!forceProbe);
+    var c = await pickKind(KIND.RELIC, fams[i], taken, 0, 0, forceProbe);
     if (c) return c;
   }
   return null;
@@ -449,7 +455,8 @@ export function wantsNormalProbe(cur) {
  * @param {number|number[]} families 本行可选家族
  * @param {string[]} kinds 允许的种类（allowedKinds 产出）
  * @param {Set<string>} taken 本轮已占用/已派点键
- * @param {{normalProbe?:boolean, familyBudget?:number}} [opt] normalProbe=false → 不允许发 906（由调用方的行级/拍级节流决定）
+ * @param {{normalProbe?:boolean, familyBudget?:number, needTroops?:number}} [opt] normalProbe=false → 不允许发 906（由调用方的行级/拍级节流决定）；
+ *   needTroops = 撤田重派将实发的兵数（机械田剩余容量闸）
  * @returns {Promise<object|null>} 更优候选（同 pickKind）；无更优回 null
  */
 export async function findUpgrade(cur, families, kinds, taken, opt) {
@@ -458,6 +465,7 @@ export async function findUpgrade(cur, families, kinds, taken, opt) {
   var curRank = rankOf(cur);
   var noProbe = !!(opt && opt.normalProbe === false);
   var budget = (opt && opt.familyBudget) | 0;
+  var need = (opt && opt.needTroops) | 0;
   for (var i = 0; i < kinds.length; i++) {
     var kind = kinds[i];
     if (kind === KIND.NORMAL) {
@@ -486,7 +494,7 @@ export async function findUpgrade(cur, families, kinds, taken, opt) {
       var fam = tfams[ti];
       if (maxRankOf(KIND.TOWER, fam) <= curRank) continue;
       // 机械田带同族低位下限（与 peek 的口径同源：矿脉级×10 + 设施级）：跨种类/跨到更高优先家族时下限自动归 0
-      var c = await pickKind(KIND.TOWER, fam, taken, lowFloorOf(KIND.TOWER, fam, curRank));
+      var c = await pickKind(KIND.TOWER, fam, taken, lowFloorOf(KIND.TOWER, fam, curRank), need);
       if (c && c.rank > curRank) return c;
     }
   }
