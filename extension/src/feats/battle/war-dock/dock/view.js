@@ -265,6 +265,10 @@ const STYLE = `
 .pop .unit .un { min-width: 0; overflow-wrap: anywhere; }
 .pop .unit .uv { color: #9fb9d2; white-space: nowrap; }
 .pop .unit .uv b { color: #eaf2fb; }
+/* 缺口兵种行来源标签：某兵种目标含补位格份额时在名称后标注（预设补员计划） */
+.pop .unit .utag { display: inline-block; margin-left: 5px; padding: 0 5px; border-radius: 999px; font-size: 9px;
+  line-height: 14px; color: #9cd2ff; background: rgba(88, 176, 255, .16); border: 1px solid rgba(88, 176, 255, .4);
+  white-space: nowrap; vertical-align: 1px; }
 /* 军阵/计划标题行内嵌的迷你英雄头像（30px，缺失置灰打点；统一头顶裁切） */
 .pop .heroes { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
 .pop .hero { position: relative; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
@@ -406,6 +410,33 @@ const STYLE = `
 .pop .fcell .cnum { position: absolute; right: 4px; bottom: 4px; font-size: 10px; font-weight: 600;
   color: #ffd166; background: rgba(8, 18, 30, .88); border: 1px solid rgba(255, 209, 102, .38);
   border-radius: 999px; padding: 0 5px; line-height: 14px; font-variant-numeric: tabular-nums; }
+/* 狂鲨军阵补位格行（九宫格下方，仅军阵提供补位容量时渲染；未配置时虚线弱化） */
+.pop .fextra { display: flex; align-items: center; gap: 6px; margin-top: 6px; min-height: 30px;
+  padding: 2px 6px 2px 8px; border: 1px solid rgba(121, 193, 255, .28); border-radius: 8px; min-width: 0;
+  background: linear-gradient(90deg, rgba(88, 176, 255, .13), rgba(88, 176, 255, .04)); }
+.pop .fextra .flabel { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 10px;
+  font-weight: 600; color: #9cd2ff; letter-spacing: .4px; white-space: nowrap; }
+.pop .fextra .flabel::before { content: ""; width: 4px; height: 4px; border-radius: 50%;
+  background: #79c1ff; box-shadow: 0 0 5px rgba(121, 193, 255, .9); }
+.pop .fextra .funit { margin-left: auto; display: flex; align-items: center; gap: 4px; min-width: 0;
+  max-width: 100%; padding: 1px 5px 1px 2px; border-radius: 999px; background: rgba(8, 18, 30, .55);
+  border: 1px solid rgba(255, 255, 255, .1); }
+.pop .fextra .uico { position: relative; flex: none; display: grid; place-items: center; width: 22px; height: 22px; }
+.pop .fextra .uico img { width: 22px; height: 22px; display: none; object-fit: contain;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .5)); }
+.pop .fextra .uico.hasicon img { display: block; }
+.pop .fextra .uico.hasicon .uph { display: none; }
+.pop .fextra .uico .uph { font-size: 11px; line-height: 1; font-weight: 700; color: #9fd0ff; }
+.pop .fextra .uico.tank .uph { color: #ffd166; }
+.pop .fextra .fname { font-size: 10px; color: #dce9f7; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; min-width: 0; }
+.pop .fextra .flv { font-size: 9px; color: #9fb9d2; white-space: nowrap; flex: none; }
+.pop .fextra .cnum { font-size: 10px; font-weight: 600; color: #ffd166; white-space: nowrap; flex: none;
+  font-variant-numeric: tabular-nums; }
+.pop .fextra.unset { border-style: dashed; border-color: rgba(255, 255, 255, .14); background: rgba(255, 255, 255, .02); }
+.pop .fextra.unset .flabel { color: #8fa8c0; }
+.pop .fextra.unset .flabel::before { background: #5f7282; box-shadow: none; }
+.pop .fextra .fempty { margin-left: auto; font-size: 10px; color: #7f93a6; white-space: nowrap; }
 .pop .bar { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .1); overflow: hidden; margin: 2px 0 8px; }
 .pop .bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, #58b0ff, #79c1ff); }
 .pop .bar.good i { background: linear-gradient(90deg, #6fae3a, #a5e06a); }

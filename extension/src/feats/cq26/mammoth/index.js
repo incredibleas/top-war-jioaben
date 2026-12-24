@@ -59,7 +59,7 @@
 import { createLog } from '../../../core/log.js';
 import { reactor } from '../../../core/reactor.js';
 import { gameData, bits } from '../../../core/game-api.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createCycle } from '../../../core/cycle.js';
 import { battlePresetOptions } from '../../../core/preset-label.js';
@@ -465,7 +465,7 @@ async function dispatchLeg(nowSec) {
     return;
   }
   var plan = new Battle().plan().preset(MCFG.preset).adjust().build();
-  if (!plan.armyListNew || !plan.armyListNew.length) {
+  if (!plan || marchTroopCount(plan) <= 0) {
     log.info('preset #%d has no dispatchable troops, skip dispatch.', MCFG.preset);
     return;
   }

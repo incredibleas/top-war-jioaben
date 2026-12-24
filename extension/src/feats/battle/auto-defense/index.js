@@ -513,7 +513,8 @@ async function strategyAttack(snap) {
         'enemy base in zone ' + offz + ', not current zone, cross-zone unreachable, defer flank',
       stop: false,
     };
-  var marchData = new Battle().plan().preset(cfg.preset).adjust().build();
+  // 显式 autoFill:false：满编闸要识别残阵（补位会把残阵补成满编而绕过闸门）
+  var marchData = new Battle().plan().preset(cfg.preset).adjust({ autoFill: false }).build();
   if (!marchData.armyListNew.length)
     return {
       result: 'fail',
@@ -666,7 +667,8 @@ async function strategyCounter(snap) {
         'enemy base in zone ' + offz + ', not current zone, cross-zone unreachable, defer counter',
       stop: false,
     };
-  var marchData = new Battle().plan().preset(cfg.preset).adjust().build();
+  // 显式 autoFill:false：满编闸要识别残阵（补位会把残阵补成满编而绕过闸门）
+  var marchData = new Battle().plan().preset(cfg.preset).adjust({ autoFill: false }).build();
   if (!marchData.armyListNew.length)
     return {
       result: 'fail',

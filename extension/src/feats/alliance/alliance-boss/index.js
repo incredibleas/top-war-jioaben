@@ -68,7 +68,7 @@ import { createComponentLoadout } from '../../../core/component-loadout.js';
 import { executePreparedAttack, getSharedLoadoutCoordinator } from '../../../core/loadout-lease.js';
 import { l10n, gameData, gameConf } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { item } from '../../../core/item.js';
 import { createCycle } from '../../../core/cycle.js';
@@ -906,7 +906,7 @@ async function attackFlow(boss) {
 
   // 战斗预设 → armyListNew/heroList/trapList/formationV2/extraArmy（已按可派额度与军阵状态过滤）
   var plan = new Battle().plan().preset(cfg.preset).adjust().build();
-  if (!plan.armyListNew.length) {
+  if (marchTroopCount(plan) <= 0) {
     log.debug('preset %d has no dispatchable army, skip. bossId=%d', cfg.preset, boss.bossId);
     return;
   }

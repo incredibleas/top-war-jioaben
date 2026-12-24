@@ -907,6 +907,7 @@ async function helpBreeding(visit, myUid) {
       var text = rejectText(ret);
       log.info('help rejected. uid=%s;code=%d;data=%s', uid, ret.code, text);
       if (text.indexOf(REJECT_HELP_EXHAUSTED) >= 0) {
+        rollDay();
         ledger.helpExhausted = todayStr();
         persistLedger();
         log.info('daily help exhausted today, help paused until tomorrow.');
@@ -1140,6 +1141,7 @@ async function applyNewBeasts(beasts, visit, inflight, nowSec, nowMs) {
       var text = rejectText(ret);
       log.info('apply rejected. uid=%s;code=%d;reason=%s', target, ret.code, text || '(none)');
       if (text.indexOf(REJECT_APPLY_EXHAUSTED) >= 0) {
+        rollDay();
         ledger.exhausted = todayStr();
         persistLedger();
         log.info('daily apply exhausted today, only claim/help will run.');
@@ -1186,6 +1188,8 @@ async function cycleRun() {
     log.debug('breed func not open (activity not started?), idle until next check.');
     return IDLE_INTERVAL_MS;
   }
+  if (!ledgerLoaded) loadLedger(); // 读失败/读盘晚于首拍时补起，单飞内部自行去重
+  rollDay(); // 跨 0 点长驻先把 ledger.day 收敛到今日，再读/写当日耗尽标记
   var nowMs = Date.now();
   var nowSec = gameData.serverTime() || Math.floor(nowMs / 1000);
   var myUid = gameData.strUid();
@@ -1295,6 +1299,7 @@ function planNextDelay(mainList, inflight, claim) {
  * @param {object} ev net 事件 {cmd,status,data,ord,ts,raw}；data 是 breedData 业务体
  */
 function onBreedingPush(ev) {
+  rollDay(); // 跨 0 点推送先清昨日耗尽标记，再按今日额度判断是否提前解除
   var snap = snapshotBreedData(ev && ev.data);
   if (snap) {
     breedData = snap;

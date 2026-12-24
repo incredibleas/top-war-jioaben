@@ -122,7 +122,7 @@ import { defense } from '../../../core/defense.js';
 import { CMD_MOVE_CITY_POSITION } from '../auto-defense/constants.js';
 import { reactor } from '../../../core/reactor.js';
 import { isTypingTarget } from '../../../core/hotkeys.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { item } from '../../../core/item.js';
 import { SKIN_MARCH_GAP_MS } from '../../../core/march-rhythm.js';
@@ -2672,7 +2672,7 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
         return;
       }
 
-      if (!marchData.armyListNew.length) {
+      if (marchTroopCount(marchData) <= 0) {
         log.warn('no army to dispatch, abort. key=%s;step=%d;kind=%s', spec.key, i + 1, step.kind);
         return;
       }

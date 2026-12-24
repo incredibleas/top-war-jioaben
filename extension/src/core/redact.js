@@ -5,6 +5,8 @@
 //     以及 msg 里被 printf 拼进来的片段（dashcam 历史清洗也复用它）。
 // 键名按「去掉 _ - 空格后小写」比对，故 server_info_token / serverInfoToken 同判；
 // 另按后缀兜底任意前缀的 token/secret 类键（如 watchToken、csrf_token），避免漏掉新玩法字段。
+// webgameqqCode（QQ 登录佐证，内含 access_token）按敏感键整值脱敏；登录表单的另一形态
+// `code=%7B%22access_token%22%3A%22...%22%7D`（URL 编码 JSON）由 ENCODED_RE 单独覆盖。
 const KEYS = [
   'serverInfoToken',
   'serverToken',
@@ -13,6 +15,7 @@ const KEYS = [
   'loginToken',
   'clueToken',
   'sessionToken',
+  'webgameqqCode',
   'token',
   'password',
   'passwd',
@@ -25,9 +28,11 @@ const KEYS = [
 
 const KEY_SET = new Set(KEYS.map((k) => k.replace(/[_\-\s]/g, '').toLowerCase()));
 /** 后缀命中即视为敏感：只认键尾，避免把 tokenExpire 这类普通字段也当凭证。 */
-const KEY_SUFFIX_RE = /(?:token|secret|password|passwd|pwd|cookie|authorization|sessionkey)$/;
+const KEY_SUFFIX_RE =
+  /(?:token|secret|password|passwd|pwd|cookie|authorization|sessionkey|webgameqqcode)$/;
 /** 文本正则里的键片段（JSON 键可带任意前缀，但必须以敏感后缀收尾）。 */
-const KEY_TAIL = '(?:token|secret|password|passwd|pwd|cookie|authorization|sessionkey)';
+const KEY_TAIL =
+  '(?:token|secret|password|passwd|pwd|cookie|authorization|sessionkey|webgameqqcode)';
 
 /** @type {RegExp} 序列化文本里的 plain JSON：`"serverInfoToken":"..."` */
 const PLAIN_RE = new RegExp(`("[^"]*${KEY_TAIL}"\\s*:\\s*")(?:\\\\.|[^"\\\\])*("?)`, 'gi');
@@ -38,16 +43,22 @@ const ESCAPED_RE = new RegExp(
   'gi',
 );
 
-/** @type {RegExp} 非 JSON 的 `token=...` / `token: ...` 形态（printf 拼进 msg 的片段） */
+/** @type {RegExp} URL 编码 JSON（QQ 登录表单的 code 参数）：`%22access_token%22%3A%22...%22` */
+const ENCODED_RE = new RegExp(
+  `((?:%22|")(?:[A-Za-z0-9_.-]*${KEY_TAIL})(?:%22|")\\s*(?:%3A|:)\\s*(?:%22|"))([^&"\\s]*?)(%22|&|"|\\s|$)`,
+  'gi',
+);
+
+/** @type {RegExp} 非 JSON 的 `token=...` / `token: ...` 形态（printf 拼进 msg 的片段；值含 URL 编码 %） */
 const BARE_RE = new RegExp(
-  `((?:[A-Za-z0-9_.-]*${KEY_TAIL})\\b\\s*[=:]\\s*)([A-Za-z0-9+/=_-]{16,})(?![A-Za-z0-9+/=_-])`,
+  `((?:[A-Za-z0-9_.-]*${KEY_TAIL})\\b\\s*[=:]\\s*)([A-Za-z0-9+/=%_-]{16,})(?![A-Za-z0-9+/=%_-])`,
   'gi',
 );
 
 /** @type {RegExp} 裸日志里的 Bearer 凭证（Authorization 头被 printf 拼进 msg 时） */
 const BEARER_RE = /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{16,})(?![A-Za-z0-9._~+/=-])/gi;
 
-const MARKER_RE = /token|secret|password|cookie|authorization|bearer/i;
+const MARKER_RE = /token|secret|password|cookie|authorization|bearer|webgameqqcode/i;
 
 /**
  * 键名是否敏感（忽略大小写、下划线/横线/空白；敏感后缀兜底）
@@ -73,6 +84,7 @@ export function redactJsonText(text) {
   return s
     .replace(PLAIN_RE, '$1***$2')
     .replace(ESCAPED_RE, '$1***$2')
+    .replace(ENCODED_RE, '$1***$3')
     .replace(BARE_RE, '$1***')
     .replace(BEARER_RE, '$1***');
 }

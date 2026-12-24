@@ -604,11 +604,12 @@ function buildPlanFromPool(presets, usedThisCycle) {
 
 /**
  * 按预设号组 MarchData（纯本地读 + adjust 排除在途）；兵全在外/英雄未释放回 null。
+ * 显式 autoFill:false：保持「1 预设=1 路并发、整队在外顺延下一预设」的选择语义，不换兵补位。
  * @param {number} preset 战斗预设号（1~8）
  * @returns {object|null} MarchData
  */
 function buildPlan(preset) {
-  var plan = new Battle().plan().preset(preset).adjust().build();
+  var plan = new Battle().plan().preset(preset).adjust({ autoFill: false }).build();
   if (!plan.armyListNew.length) return null; // 该部队兵已全在外
   if (plan.presetHasHeroes && !plan.heroList.length) return null; // 英雄未释放
   return plan;

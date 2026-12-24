@@ -327,7 +327,8 @@ function markUsedUp() {
 
 /**
  * 当前面板展示的「今日」点赞进度：已赞 N/10。
- * 纯展示函数：不触发日期改写与落盘；未读回时借这次渲染补发一次加载并显示占位符。
+ * 未读回时借这次渲染补发一次加载并显示占位符（dailyLoaded 闸门在前，未读回不触发日期改写/落盘）；
+ * 已读回后读前踢一次跳日归零（同 auto-hunt todayText 口径）：0 点驻留面板/额度用尽睡到重置点时即收敛。
  * @returns {string}
  */
 function formatToday() {
@@ -335,6 +336,7 @@ function formatToday() {
     ensureDailyLoaded();
     return '—';
   }
+  rollDateIfNeeded();
   return '已赞 ' + (daily.used | 0) + '/' + LIKE_DAILY_MAX;
 }
 

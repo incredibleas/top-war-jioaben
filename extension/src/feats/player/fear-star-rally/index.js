@@ -259,12 +259,13 @@ function normalize(raw) {
 /**
  * 从池里挑第一个「能出兵」的战斗预设并组 MarchData（纯本地读预设 + adjust 排除在途，零发包）。
  * armyListNew 空多半意味着该部队已在外；配了英雄但可派英雄为空是回城推送与英雄释放的竞争窗口——均视为该预设本轮不可用、顺延下一。
+ * 显式 autoFill:false：保持「整队在外顺延下一预设」的选择语义，不换兵补位。
  * @param {number[]} presets 预设池（1~8）
  * @returns {object|null} MarchData 或 null（全池无兵）
  */
 function buildPlanFromPool(presets) {
   for (var i = 0; i < presets.length; i++) {
-    var plan = new Battle().plan().preset(presets[i]).adjust().build();
+    var plan = new Battle().plan().preset(presets[i]).adjust({ autoFill: false }).build();
     if (!plan.armyListNew.length) continue; // 该部队兵已全在外
     if (plan.presetHasHeroes && !plan.heroList.length) continue; // 英雄未释放
     return plan;

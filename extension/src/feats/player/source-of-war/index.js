@@ -222,7 +222,7 @@ async function run(ctx) {
   if (!reconciled.confirmed)
     log.warn('loadout reconcile unavailable; new attacks remain fail-closed.');
   reward.start(ctx); // 订阅 21923/21924 + 试领一轮 + 排全天低频轮询
-  await attack.start(ctx); // 订阅 10019 + 读回当日额度 + 首个 tick 立即判位/攻打
+  await attack.start(ctx); // 订阅 10019/21924 + 首个 tick 立即判位/攻打
 }
 
 // ─────────── 注册 ───────────

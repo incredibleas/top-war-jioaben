@@ -84,7 +84,7 @@ import { createLog } from '../../../core/log.js';
 import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
 import { bus, EVT } from '../../../core/bus.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createCycle } from '../../../core/cycle.js';
 import {
@@ -360,15 +360,13 @@ function presetArgs(p) {
 }
 
 /**
- * 行军载荷实发兵数：armyListNew 各项 armyNum 之和（机械田剩余容量闸的 needTroops）。
- * @param {{armyListNew?:Array<{armyNum?:number}>}} plan Battle 投影结果（MarchData；缺字段按空算）
+ * 行军载荷实发兵数（机械田剩余容量闸的 needTroops）：直接复用 core 口径 marchTroopCount
+ * （armyListNew 之和 + 补位格 extraArmy.armyNum）。
+ * @param {object} plan Battle 投影结果（MarchData；缺字段按空算）
  * @returns {number}
  */
 function marchTroops(plan) {
-  var list = (plan && plan.armyListNew) || [];
-  var sum = 0;
-  for (var i = 0; i < list.length; i++) sum += list[i].armyNum | 0;
-  return sum;
+  return marchTroopCount(plan);
 }
 
 // ── 下田时段归一与判定 ──────────────────────────────────────────────
@@ -507,7 +505,7 @@ function rowPresetHeroes(row) {
   if (!row) return [];
   var pa = presetArgs(row.preset);
   try {
-    var plan = new Battle().plan().preset(pa.index, pa.type).adjust().build();
+    var plan = new Battle().plan().preset(pa.index, pa.type).adjust({ autoFill: false }).build();
     return plan.presetHeroIds || [];
   } catch (err) {
     return [];
@@ -1208,8 +1206,9 @@ async function dispatchRows(rows, allow, taken) {
     }
 
     // 预设可用性（纯本地读，零发包）：armyListNew 为空多半意味这支部队已在外（正在下田/采集）→ 本行其实已被占用，静默跳过
+    // 显式 autoFill:false：采集预设靠「整队在外→空」判占用，补位会破坏该判据并在外再派
     var pa = presetArgs(row.preset);
-    var plan = new Battle().plan().preset(pa.index, pa.type).adjust().build();
+    var plan = new Battle().plan().preset(pa.index, pa.type).adjust({ autoFill: false }).build();
     if (!plan.armyListNew.length) {
       log.debug(
         'row %d preset #%d(%s#%d) army already out, skip.',

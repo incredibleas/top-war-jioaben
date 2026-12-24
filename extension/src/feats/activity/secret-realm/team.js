@@ -219,6 +219,8 @@ export class TeamEngine {
   #gateLogged = null;
   /** 场次闸最近一次拦截原因（同原因不重复打，防 2s/60s 拍刷屏） */
   #sessionLogged = null;
+  /** 印石季硬闸日志闩：进入印石季打一行、离开时重置（该季不发任何组队包） */
+  #cq26Logged = false;
   /** 各写动作连续业务拒绝计数：同动作连续 2 次拒绝即熔断到阶段边界，成功即清零 */
   #rejectStreak = new Map();
   /** 熔断截止时刻：到期前整拍睡，不发任何组队包（跨窗口自然过期） */
@@ -530,6 +532,22 @@ export class TeamEngine {
   async #tick() {
     if (!this.#live()) return OFFSCENE_MS;
     if (!this.#env.teamActive()) return OFFSCENE_MS;
+    // 印石（CQ26）季硬闸（阶段0）：本季自动组队暂不支持，整引擎休眠——放在最前，
+    //   绝不进 #refreshActivity(9470/9471)/#autoGoStep/建队/申请/审批/派兵，零组队发包。
+    if (
+      typeof this.#env.secret.isCq26SecretRealm === 'function' &&
+      this.#env.secret.isCq26SecretRealm()
+    ) {
+      if (!this.#cq26Logged) {
+        this.#cq26Logged = true;
+        this.#env.log.info('team: cq26 (yinshi) season unsupported; sleep without team packets.');
+      }
+      return IDLE_POLL_MS;
+    }
+    if (this.#cq26Logged) {
+      this.#cq26Logged = false;
+      this.#env.log.info('team: cq26 season ended; team engine resumed.');
+    }
     const c = this.#cfg();
     // 清单为空只拦队员模式（没有可申请的队长）；队长模式照常建队自己开车——
     //   无队员也能单人对局，审批仍只认勾选 UID（空清单=不审批任何人）。

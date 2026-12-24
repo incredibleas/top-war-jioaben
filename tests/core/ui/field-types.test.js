@@ -181,6 +181,34 @@ test('无 type 顶层字段落 number module 兜底', () => {
   assert.match(html, /value="5"/);
 });
 
+test('secCollapsible / secCollapsed 支持函数 (cfg)：运行时决定可折叠与默认收起', () => {
+  configs['ft-sec'] = { on: true };
+  const f = {
+    fields: [
+      {
+        key: 'note',
+        type: 'note',
+        section: '自动组队',
+        secCollapsible: (c) => c.on === true,
+        secCollapsed: () => true,
+        secSummary: (c) => (c.on ? '印石季暂不支持' : ''),
+        text: '暂未支持',
+      },
+      { key: 'flag', type: 'checkbox', label: '开关', section: '自动组队' },
+    ],
+  };
+  const collapsed = buildFieldsHTML('ft-sec', f);
+  assert.match(collapsed, /class="pc-fsec pc-fsectoggle"/);
+  assert.match(collapsed, /aria-expanded="false"/);
+  assert.match(collapsed, /<span class="pc-fsecsum">印石季暂不支持<\/span>/);
+  assert.match(collapsed, /<div class="pc-fsec-body" hidden>/);
+  configs['ft-sec'] = { on: false };
+  const plain = buildFieldsHTML('ft-sec', f);
+  assert.match(plain, /class="pc-fsec" data-sec="自动组队"/);
+  assert.ok(!plain.includes('pc-fsectoggle'));
+  assert.ok(!plain.includes('pc-fsecsum'));
+});
+
 // ───────────── refreshFieldBox（box module 重渲） ─────────────
 test('refreshFieldBox 负路径：null / 功能未注册 → false', () => {
   assert.equal(refreshFieldBox(null), false);

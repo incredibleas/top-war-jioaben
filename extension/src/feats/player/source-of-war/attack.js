@@ -22,12 +22,12 @@ import { createLog } from '../../../core/log.js';
 import { bus, EVT } from '../../../core/bus.js';
 import { l10n, gameConf } from '../../../core/game-api.js';
 import { isCombat } from '../../../core/mode.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { parseData } from '../../../core/util.js';
 import { safeStringify } from './util.js';
 
-import { CMD_GET_BOSS_INFO_V2, CMD_MARCH_WORLD_POINT } from './constants.js';
+import { CMD_GET_BOSS_INFO_V2, CMD_MARCH_WORLD_POINT, PUSH_SOW_DAY_RESET } from './constants.js';
 import { executePreparedAttack } from './loadout.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag 与领奖链一致，便于聚合阅读） */
@@ -95,11 +95,12 @@ const DEFAULT_COST_ENERGY = 5;
  */
 const ENERGY_SHORT_KEYS = ['100182', 'army_123560', 'world_130507', 'battle_121508'];
 
-
 function heroIds(list) {
-  return (list || []).map(function (x) {
-    return Number(x && typeof x === 'object' ? x.heroId != null ? x.heroId : x.id : x) | 0;
-  }).filter(Boolean);
+  return (list || [])
+    .map(function (x) {
+      return Number(x && typeof x === 'object' ? (x.heroId != null ? x.heroId : x.id) : x) | 0;
+    })
+    .filter(Boolean);
 }
 
 export function marchIdFromRet(ret) {
@@ -111,11 +112,17 @@ export function marchIdFromRet(ret) {
 
 export function matchesDispatchedMarch(m, target, wantedHeroes) {
   if (!m || !m.id || (m.type | 0) !== MARCH_TYPE || !m.target) return false;
-  if (Number(m.target.x) !== Number(target.x) || Number(m.target.y) !== Number(target.y)) return false;
+  if (Number(m.target.x) !== Number(target.x) || Number(m.target.y) !== Number(target.y))
+    return false;
   const actual = heroIds(m.heroIds);
   const wanted = heroIds(wantedHeroes);
   if (!actual.length) return true;
-  return actual.length === wanted.length && wanted.every(function (id) { return actual.indexOf(id) >= 0; });
+  return (
+    actual.length === wanted.length &&
+    wanted.every(function (id) {
+      return actual.indexOf(id) >= 0;
+    })
+  );
 }
 
 /**
@@ -200,8 +207,9 @@ export class AttackFlow {
     this.justAttacked = false;
     /** @type {number} 英雄互斥拒后暂缓再派 902 的墙钟截止时刻（毫秒）；0=未退避 */
     this.heroBusyUntil = 0;
-    // march.onHomeReturn 复播回调需绑 this（全局单点订阅、非 ctx 级）
+    // march.onHomeReturn 复播回调需绑 this（全局单点订阅、非 ctx 级）；21924 push 回调同理
     this.onHomeArrived = this.onHomeArrived.bind(this);
+    this.onSowDayReset = this.onSowDayReset.bind(this);
     /** @type {Function|null} march.onHomeReturn 退订句柄（防重激活重复注册） */
     this._offHomeReturn = null;
   }
@@ -258,6 +266,11 @@ export class AttackFlow {
   formatToday() {
     const count = this.attackCountNow();
     return count === null ? '-' : count + ' / ' + DAILY_LIMIT;
+  }
+
+  // 21924 由游戏更新快照；这里只刷新面板，不另维护一份可能与服务器冲突的日账。
+  onSowDayReset() {
+    if (this.alive()) bus.emit(EVT.UI_REFRESH);
   }
 
   // ── 窗口排表 ──────────────────────────────────────────────────────
@@ -650,7 +663,7 @@ export class AttackFlow {
     // planner 保留 MarchPlan（heroStatus() 是它身上的方法）；plan 是 build() 投影出的 MarchData 普通对象
     var planner = new Battle().plan().preset(preset).adjust();
     var plan = planner.build();
-    if (!plan.armyListNew.length) {
+    if (marchTroopCount(plan) <= 0) {
       log.debug('preset %d has no dispatchable army, skip. bossId=%d', preset, boss.bossId);
       return;
     }
@@ -693,7 +706,9 @@ export class AttackFlow {
     }
     // 上一队仍在行军时，结算推送可能还未到，不能用同一份额度再派一队。
     if (before.some((m) => Number(m.type) === MARCH_TYPE)) return;
-    const beforeIds = before.map(function (m) { return String(m.id); });
+    const beforeIds = before.map(function (m) {
+      return String(m.id);
+    });
     const outcome = await executePreparedAttack(
       {
         coordinator: this.loadout,
@@ -701,7 +716,11 @@ export class AttackFlow {
           if (!this.alive() || this.quotaLeft() <= 0) return { ok: false };
           const pushed = [];
           const offInfo = march.onInfo(function (m) {
-            if (beforeIds.indexOf(String(m.id)) < 0 && matchesDispatchedMarch(m, boss, plan.heroList)) pushed.push(m);
+            if (
+              beforeIds.indexOf(String(m.id)) < 0 &&
+              matchesDispatchedMarch(m, boss, plan.heroList)
+            )
+              pushed.push(m);
           });
           try {
             const ret = await march.attack({
@@ -717,14 +736,23 @@ export class AttackFlow {
         resolveMarchId: async function (ret, sent) {
           var id = marchIdFromRet(ret);
           if (!id) {
-            const pushIds = sent.pushed.map(function (m) { return String(m.id); }).filter(function (value, i, all) { return all.indexOf(value) === i; });
+            const pushIds = sent.pushed
+              .map(function (m) {
+                return String(m.id);
+              })
+              .filter(function (value, i, all) {
+                return all.indexOf(value) === i;
+              });
             if (pushIds.length === 1) id = pushIds[0];
           }
           if (!id) {
             const after = await march.confirmedList();
             if (after !== null) {
               const diff = after.filter(function (m) {
-                return beforeIds.indexOf(String(m.id)) < 0 && matchesDispatchedMarch(m, boss, plan.heroList);
+                return (
+                  beforeIds.indexOf(String(m.id)) < 0 &&
+                  matchesDispatchedMarch(m, boss, plan.heroList)
+                );
               });
               if (diff.length === 1) id = String(diff[0].id);
             }
@@ -763,7 +791,8 @@ export class AttackFlow {
     if (outcome.status === 'accepted') {
       this.justAttacked = true;
       this.heroBusyUntil = 0;
-      if (!outcome.committed.confirmed) log.warn('march binding ambiguous; lease retained for reconcile.');
+      if (!outcome.committed.confirmed)
+        log.warn('march binding ambiguous; lease retained for reconcile.');
       log.info(
         'attack ok. bossId=%d;type=%d;preset=%d;left=%d;x=%d;y=%d;marchId=%s',
         boss.bossId,
@@ -808,11 +837,11 @@ export class AttackFlow {
   }
 
   /**
-   * 起攻打链：复位在场/在飞态 → 挂 march.onHomeReturn 到家唤醒 → 读回当日额度 → 首个 tick 立即跑（判位/攻打）。
-   * @param {object} _ctx reactor 上下文（本链不消费）
+   * 起攻打链：复位在场/在飞态 → 挂 march.onHomeReturn 到家唤醒 → 订阅 21924 每日重置 → 首个 tick 立即跑（判位/攻打）。
+   * @param {object} ctx reactor 上下文（只用其 on.push 订阅每日重置推送）
    * @returns {Promise<void>}
    */
-  async start(_ctx) {
+  async start(ctx) {
     this.scanning = false;
     this.liveUntil = 0; // 清在场标记，首次扫描重新以 9956 回包 alive/finishTime 认定
     this.lastPushScanAt = 0;
@@ -822,6 +851,9 @@ export class AttackFlow {
     // BOSS 行军到家即补派下一次（全局单点 10019；先退再挂防 resume 重激活重复注册）
     if (this._offHomeReturn) this._offHomeReturn();
     this._offHomeReturn = march.onHomeReturn(this.onHomeArrived);
+    if (ctx && ctx.on && typeof ctx.on.push === 'function') {
+      ctx.on.push(PUSH_SOW_DAY_RESET, this.onSowDayReset);
+    }
     if (!this.alive()) return;
     // 首个 tick 立即跑一次（判位/攻打），之后由 scheduleNext 按窗口睡/慢扫
     this.scheduleNext(0);

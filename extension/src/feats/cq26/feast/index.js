@@ -1529,10 +1529,14 @@ function phaseStatusText() {
 
 /**
  * 状态区「今日礼盒」：已领礼盒数 / 礼盒点位总数。
+ * 读前踢一次跳日归零（同 auto-hunt todayText 口径）：0 点驻留面板或停拍时读路径补踢一次，
+ * 清掉昨日 claimedAuth/claimedOpt 并收敛到新一天；仅在 CQ26 开放且服务器时刻有效时调用。
  * @returns {string}
  */
 function giftStatusText() {
   if (!gameData.cq26IsOpen()) return '—';
+  var nowSec = Math.floor(gameData.serverTime() || 0);
+  if (nowSec > 0) rolloverState(nowSec);
   return mergeClaimed(claimedAuth, claimedOpt).size + '/' + GIFT_COUNT;
 }
 

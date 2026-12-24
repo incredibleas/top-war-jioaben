@@ -1,0 +1,513 @@
+<meta charset="utf-8">
+<div id="wd-extra">
+<style>
+#wd-extra{
+  font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;font-size:13px;line-height:1.45;color:#e8eef7;
+  --mut:#8fa8c0;--ln:rgba(255,255,255,.16);--ok:#a5e06a;--warn:#ffd166;--bad:#ffb08f;--info:#79c1ff;--acc:#7fb8e6;
+}
+#wd-extra *{box-sizing:border-box}
+#wd-extra [hidden]{display:none!important}
+#wd-extra .wrap{background:#0b141d;border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:16px}
+#wd-extra .head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px;margin-bottom:12px}
+#wd-extra .head h2{margin:0 0 4px;font-size:16px;font-weight:600;color:#eaf2fb}
+#wd-extra .lead{margin:0;font-size:12px;color:var(--mut)}
+#wd-extra .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#wd-extra .ctllabel{font-size:10px;color:var(--mut);margin-right:2px}
+#wd-extra .seg{display:flex;border:1px solid rgba(255,255,255,.16);border-radius:8px;overflow:hidden;background:rgba(255,255,255,.04)}
+#wd-extra .seg button{border:0;background:transparent;color:#a9bfd5;font:inherit;font-size:11px;padding:5px 9px;cursor:pointer;white-space:nowrap}
+#wd-extra .seg button.on{background:rgba(94,179,232,.25);color:#dff0ff;font-weight:600}
+#wd-extra .layout{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:16px;align-items:start}
+@media (max-width:1020px){#wd-extra .layout{grid-template-columns:1fr}}
+#wd-extra .stagewrap{min-width:0;display:flex;flex-direction:column;gap:10px}
+#wd-extra .stage{position:relative;width:100%;max-width:760px;height:560px;margin:0 auto;border-radius:14px;overflow:hidden;
+  border:1px solid rgba(255,255,255,.16);background:
+  radial-gradient(320px 200px at 22% 28%,rgba(52,96,78,.55),transparent 70%),
+  radial-gradient(300px 190px at 76% 36%,rgba(62,84,110,.45),transparent 70%),
+  linear-gradient(160deg,#12212b,#0b141c);
+  box-shadow:0 12px 30px rgba(0,0,0,.3)}
+#wd-extra .stage.svp-360{width:360px;max-width:100%;height:660px}
+#wd-extra .stage.svp-320{width:320px;max-width:100%;height:640px}
+#wd-extra .maplabel{position:absolute;left:10px;top:9px;font-size:10px;color:#cfe8ff;
+  background:rgba(10,18,26,.6);border:1px solid var(--ln);border-radius:20px;padding:1px 8px}
+#wd-extra .vplabel{position:absolute;right:10px;top:9px;font-size:10px;color:#c6d8e8;
+  background:rgba(10,18,26,.6);border:1px solid var(--ln);border-radius:20px;padding:1px 8px;font-variant-numeric:tabular-nums}
+#wd-extra .stagehint{position:absolute;left:50%;top:34px;transform:translateX(-50%);max-width:calc(100% - 20px);
+  font-size:10px;color:#b9cbdc;background:rgba(10,18,26,.66);border:1px solid rgba(255,255,255,.12);
+  border-radius:10px;padding:3px 9px;text-align:center;line-height:1.4}
+
+/* ── 与生产 dock/view.js + preset/view.js 同源的弹层骨架（作用域替代 ShadowDOM） ── */
+#wd-extra .pop{
+  position:absolute;z-index:1;left:50%;top:50%;transform:translate(-50%,-50%);width:300px;height:430px;
+  display:flex;flex-direction:column;overflow:hidden;
+  background:rgba(10,24,40,.95);color:#eaf2fb;
+  border:1px solid rgba(255,255,255,.16);border-radius:10px;
+  box-shadow:0 12px 32px rgba(0,0,0,.5);padding:10px 12px 12px;
+}
+#wd-extra .stage.svp-360 .pop,#wd-extra .stage.svp-320 .pop{
+  left:8px;right:8px;top:auto;bottom:8px;transform:none;width:auto;height:430px;max-height:calc(100% - 16px);
+}
+#wd-extra .pop .hd,#wd-extra .pop .sub,#wd-extra .pop .rows,#wd-extra .pop .acts{flex:none}
+#wd-extra .pop .bd{flex:1 1 auto;min-height:0;overflow:auto}
+#wd-extra .pop .hd{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+#wd-extra .pop .tt{font-size:13px;font-weight:600;margin-bottom:2px;overflow-wrap:anywhere}
+#wd-extra .pop .hd .tt{margin-bottom:0}
+#wd-extra .pop .pill{font-size:9px;line-height:1;padding:3px 6px;border-radius:999px;border:1px solid transparent;white-space:nowrap;font-weight:600}
+#wd-extra .pop .pill.ok{color:#a5e06a;background:rgba(143,209,79,.16);border-color:rgba(143,209,79,.4)}
+#wd-extra .pop .pill.warn{color:#ffb08f;background:rgba(200,80,63,.2);border-color:rgba(255,160,140,.4)}
+#wd-extra .pop .pill.info{color:#9cd2ff;background:rgba(88,176,255,.16);border-color:rgba(88,176,255,.4)}
+#wd-extra .pop .pill.off{color:#c3d0dc;background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18)}
+#wd-extra .pop .sub{color:#8fa8c0;font-size:11px;margin-bottom:8px}
+#wd-extra .pop .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:8px}
+#wd-extra .pop .stats.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+#wd-extra .pop .stats.four .stat{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:6px 4px}
+#wd-extra .pop .stat{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:7px;padding:6px 8px;min-width:0}
+#wd-extra .pop .stat .k{font-size:10px;color:#8fa8c0;line-height:1.3}
+#wd-extra .pop .stat .v{font-size:14px;font-weight:700;color:#eaf2fb;line-height:1.35;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#wd-extra .pop .stats.four .stat .k{font-size:10px}
+#wd-extra .pop .stats.four .stat .v{font-size:13px;white-space:nowrap;overflow-wrap:normal}
+#wd-extra .pop .stat .v.ok{color:#a5e06a}
+#wd-extra .pop .stat .v.warn{color:#ffd166}
+#wd-extra .pop .stat .v.bad{color:#ff8f7e}
+#wd-extra .pop .stat .v.info{color:#79c1ff}
+#wd-extra .pop .rows{display:grid;gap:2px;margin:2px 0 4px}
+#wd-extra .pop .rowline{display:flex;justify-content:space-between;gap:10px;align-items:baseline;font-size:11px;padding:4px 0;border-bottom:1px dashed rgba(255,255,255,.08)}
+#wd-extra .pop .rowline:last-child{border-bottom:0}
+#wd-extra .pop .rowline .rk{color:#8fa8c0;flex:none}
+#wd-extra .pop .rowline .rv{color:#e0ecf8;text-align:right;overflow-wrap:anywhere}
+#wd-extra .pop .rowline .rv.info{color:#79c1ff}
+#wd-extra .pop .section{margin-bottom:8px}
+#wd-extra .pop .section:last-child{margin-bottom:0}
+#wd-extra .pop .bd > .section:last-child{margin-bottom:0}
+#wd-extra .pop .blocktitle{font-size:10px;color:#7fb8e6;font-weight:600;letter-spacing:.4px;margin:0 0 4px}
+#wd-extra .pop .blocktitle.shead{display:flex;align-items:center;gap:5px;font-size:12px;margin-bottom:10px}
+#wd-extra .pop .blocktitle.shead .sp{flex:1}
+#wd-extra .pop .blocktitle.shead .rnum{color:#a9bfd5;font-weight:400;font-size:12px}
+#wd-extra .pop .heroes{display:flex;align-items:center;gap:4px;flex-wrap:nowrap}
+#wd-extra .pop .hero{position:relative;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;overflow:hidden;
+  background:#12283f;border:1px solid rgba(255,255,255,.32);flex:0 0 auto}
+#wd-extra .pop .hero img{width:100%;height:100%;object-fit:cover;object-position:50% 4%;transform:scale(1.14);border-radius:50%;display:block}
+#wd-extra .pop .hero.miss{background:#3a434c;border-color:rgba(255,255,255,.2)}
+#wd-extra .pop .hero .hb{position:absolute;right:-4px;top:-4px;background:#c8503f;color:#fff;border-radius:999px;
+  font-size:9px;line-height:1;padding:1px 4px;border:1px solid rgba(8,18,30,.85)}
+#wd-extra .pop .fmicon{flex:none;display:grid;place-items:center;width:22px;height:22px;border-radius:6px;overflow:hidden;
+  background:rgba(88,176,255,.12);border:1px solid rgba(121,193,255,.3)}
+#wd-extra .pop .fmicon img{width:100%;height:100%;display:none;object-fit:contain}
+#wd-extra .pop .fmicon.hasicon img{display:block}
+#wd-extra .pop .fmicon.hasicon .uph{display:none}
+#wd-extra .pop .fmicon .uph{font-size:11px;line-height:1;font-weight:700;color:#9fd0ff}
+#wd-extra .pop .fgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#wd-extra .pop .fcell{position:relative;height:60px;display:grid;place-items:center;min-width:0;
+  background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.11);border-radius:8px}
+#wd-extra .pop .fcell.empty{background:rgba(255,255,255,.02);border-style:dashed;border-color:rgba(255,255,255,.1);color:#66798c;font-size:9px}
+#wd-extra .pop .fcell .uico{position:relative;display:grid;place-items:center;width:100%;height:100%}
+#wd-extra .pop .fcell .uico img{width:46px;height:46px;display:none;object-fit:contain;filter:drop-shadow(0 3px 6px rgba(0,0,0,.5))}
+#wd-extra .pop .fcell .uico.hasicon img{display:block}
+#wd-extra .pop .fcell .uico.hasicon .uph{display:none}
+#wd-extra .pop .fcell .uico .uph{font-size:18px;line-height:1;font-weight:700;color:#9fd0ff}
+#wd-extra .pop .fcell .uico.tank .uph{color:#ffd166}
+#wd-extra .pop .fcell .cnum{position:absolute;right:4px;bottom:4px;font-size:10px;font-weight:600;color:#ffd166;
+  background:rgba(8,18,30,.88);border:1px solid rgba(255,209,102,.38);border-radius:999px;padding:0 5px;line-height:14px;
+  font-variant-numeric:tabular-nums}
+
+/* ── 新增：补位格行（九宫格下方，仅军阵提供补位容量或预设已配置补位兵时出现） ── */
+#wd-extra .pop .fextra{display:flex;align-items:center;gap:6px;margin-top:6px;min-height:30px;padding:2px 6px 2px 8px;
+  border:1px solid rgba(121,193,255,.28);border-radius:8px;min-width:0;
+  background:linear-gradient(90deg,rgba(88,176,255,.13),rgba(88,176,255,.04))}
+#wd-extra .pop .fextra .flabel{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:10px;font-weight:600;
+  color:#9cd2ff;letter-spacing:.4px;white-space:nowrap}
+#wd-extra .pop .fextra .flabel::before{content:"";width:4px;height:4px;border-radius:50%;background:#79c1ff;box-shadow:0 0 5px rgba(121,193,255,.9)}
+#wd-extra .pop .fextra .funit{margin-left:auto;display:flex;align-items:center;gap:4px;min-width:0;max-width:100%;
+  padding:1px 5px 1px 2px;border-radius:999px;background:rgba(8,18,30,.55);border:1px solid rgba(255,255,255,.1)}
+#wd-extra .pop .fextra .uico{position:relative;flex:none;display:grid;place-items:center;width:22px;height:22px}
+#wd-extra .pop .fextra .uico img{width:22px;height:22px;display:none;object-fit:contain;filter:drop-shadow(0 2px 4px rgba(0,0,0,.5))}
+#wd-extra .pop .fextra .uico.hasicon img{display:block}
+#wd-extra .pop .fextra .uico.hasicon .uph{display:none}
+#wd-extra .pop .fextra .uico .uph{font-size:11px;line-height:1;font-weight:700;color:#9fd0ff}
+#wd-extra .pop .fextra .uico.tank .uph{color:#ffd166}
+#wd-extra .pop .fextra .fname{font-size:10px;color:#dce9f7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#wd-extra .pop .fextra .flv{font-size:9px;color:#9fb9d2;white-space:nowrap;flex:none}
+#wd-extra .pop .fextra .cnum{font-size:10px;font-weight:600;color:#ffd166;white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
+#wd-extra .pop .fextra.unset{border-style:dashed;border-color:rgba(255,255,255,.14);background:rgba(255,255,255,.02)}
+#wd-extra .pop .fextra.unset .flabel{color:#8fa8c0}
+#wd-extra .pop .fextra.unset .flabel::before{background:#5f7282;box-shadow:none}
+#wd-extra .pop .fextra .fempty{margin-left:auto;font-size:10px;color:#7f93a6;white-space:nowrap}
+
+/* ── 新增：缺口兵种行内的补位格来源标签 ── */
+#wd-extra .pop .units{display:grid;gap:4px}
+#wd-extra .pop .unit{display:flex;justify-content:space-between;align-items:baseline;gap:8px;
+  background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);border-radius:7px;padding:4px 8px;
+  font-size:11px;color:#dce9f7}
+#wd-extra .pop .unit .un{min-width:0;overflow-wrap:anywhere}
+#wd-extra .pop .unit .uv{color:#9fb9d2;white-space:nowrap}
+#wd-extra .pop .unit .uv b{color:#eaf2fb}
+#wd-extra .pop .unit .utag{display:inline-block;margin-left:5px;padding:0 5px;border-radius:999px;font-size:9px;line-height:14px;
+  color:#9cd2ff;background:rgba(88,176,255,.16);border:1px solid rgba(88,176,255,.4);white-space:nowrap;vertical-align:1px}
+#wd-extra .pop .chs{display:grid;gap:4px}
+#wd-extra .pop .ch{display:flex;align-items:center;gap:4px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);
+  border-radius:7px;padding:4px 8px;font-size:12px;color:#dce9f7}
+#wd-extra .pop .ch .nm{display:flex;align-items:flex-start;gap:4px;min-width:0;flex:1}
+#wd-extra .pop .ch .nm .ic{flex:none;width:1em;text-align:center;line-height:1.45;font-size:11px;color:#9fc0e0}
+#wd-extra .pop .ch .nm .lb{min-width:0;line-height:1.45;overflow-wrap:anywhere}
+#wd-extra .pop .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
+#wd-extra .pop .acts button{font:inherit;font-size:12px;border-radius:7px;padding:6px 12px;cursor:pointer;
+  border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#e8f2ff;white-space:nowrap}
+#wd-extra .pop .acts .ok{background:linear-gradient(180deg,#ffe08a,#e8a93c);color:#3a2403;border-color:rgba(58,36,4,.4);font-weight:600}
+#wd-extra .pop .acts .close{background:rgba(255,255,255,.08);color:#e8f2ff}
+
+/* 场景/状态切换面板 */
+#wd-extra .states{max-width:760px;width:100%;margin:0 auto;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:10px}
+#wd-extra .sgroup{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:7px}
+#wd-extra .sgroup:last-child{margin-bottom:0}
+#wd-extra .sglabel{flex:none;width:72px;font-size:11px;color:var(--mut)}
+#wd-extra .sbtn{border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);color:#cfe0f0;font:inherit;font-size:11px;border-radius:999px;padding:3px 9px;cursor:pointer;white-space:nowrap}
+#wd-extra .sbtn:hover{background:rgba(255,255,255,.1)}
+#wd-extra .sbtn.on{border-color:#ffd166;background:rgba(255,209,102,.16);color:#ffe6b0;font-weight:600}
+#wd-extra .notes-panel{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:12px}
+#wd-extra .notes-panel h3{margin:0 0 8px;font-size:13px;font-weight:600;color:#eaf2fb}
+#wd-extra .notes-panel h4{margin:10px 0 6px;font-size:12px;font-weight:600;color:#9cd2ff}
+#wd-extra .notes-panel ul,#wd-extra .notes-panel ol{margin:0;padding-left:16px;font-size:11px;color:#c4d4e3;line-height:1.65}
+#wd-extra .notes-panel li{margin-bottom:5px}
+#wd-extra .notes-panel li b{color:#ffd166;font-weight:600}
+#wd-extra .notes-panel code{font-size:10px;color:#9fd0ff;background:rgba(88,176,255,.1);border-radius:3px;padding:0 3px}
+#wd-extra .notes-panel .ask{border-top:1px solid rgba(255,255,255,.12);margin-top:10px;padding-top:8px}
+#wd-extra .metaline{font-size:10px;color:#8fa8c0;margin-top:8px}
+#wd-extra .metaline b{color:#a5e06a;font-weight:600}
+</style>
+
+<div class="wrap">
+  <div class="head">
+    <div>
+      <h2>战备坞 · 战斗预设信息卡「狂鲨军阵补位格」预览</h2>
+      <p class="lead">整改方案配套界面预览（非实现代码）：九宫格下方新增补位格行；补员计划缺口兵种标注补位格来源。切换视口与场景体验。</p>
+    </div>
+    <div class="controls">
+      <span class="ctllabel">视口</span>
+      <div class="seg" data-ctl="vp">
+        <button type="button" data-vp="desktop" class="on">桌面</button>
+        <button type="button" data-vp="360">360</button>
+        <button type="button" data-vp="320">320</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="layout">
+    <div class="stagewrap">
+      <div class="stage" id="stage">
+        <div class="maplabel">大地图</div>
+        <div class="stagehint" id="stagehint">点击下方状态切换卡片</div>
+        <div class="vplabel" id="vplabel">桌面 · 300×430</div>
+        <div class="pop" id="pop" role="dialog" aria-label="战斗预设"></div>
+      </div>
+      <div class="states" id="states"></div>
+      <div class="metaline" id="metaline"></div>
+    </div>
+
+    <aside class="notes-panel">
+      <h3>界面调整要点</h3>
+      <ul>
+        <li><b>信息卡新增「补位格」行</b>：放在九宫格正下方，整行等宽；左侧蓝色「补位格」标签，右侧单位胶囊（兵种图标 + 名称 + Lv + ×N），右端对齐。仅当当前军阵有补位容量（<code>getMaxCoutByPos(30, formationV2) &gt; 0</code>，即狂鲨军阵且补位名额生效）时出现；无容量时预设里保存的旧补位配置不生效也不展示。</li>
+        <li><b>未配置占位</b>：狂鲨军阵提供补位容量但预设里没配补位兵时，显示虚线弱化行「补位格 · 未配置」（不参与目标/缺口统计，仅提示可去游戏内预设配置）。</li>
+        <li><b>无补位格不显示</b>：普通军阵（战鹰/毒蝎）或无军阵时整行隐藏，信息卡与现状完全一致（见「对照 · 无补位格」）。</li>
+        <li><b>行军中同样展示</b>：补位格数量沿用预设配置值（与九宫格一致）；有效/战损合计仍以顶部统计块与标题行「有效 N」为准。</li>
+        <li><b>补员计划缺口行</b>：某兵种目标中含补位格份额时，在兵种名后追加蓝色小标签「补位格 N」；统计块、渠道行、按钮均不变。</li>
+        <li><b>尺寸预算</b>：弹层仍为 300×430（小屏底部抽屉全宽），320/360/桌面实测正文不滚动、无横向溢出。</li>
+      </ul>
+      <div class="ask">
+        <h4>待确认（与整改方案一致）</h4>
+        <ol>
+          <li>统一补位启用范围：<code>.adjust()</code> 默认开启 + 显式关闭 auto-farm（采集）/ auto-defense（满编闸），还是保留显式 <code>.autoFill()</code>？</li>
+          <li>补位格空缺是否只在预设已配置补位兵时触发（推荐），还是军阵有容量就自动补？</li>
+          <li>补位格选兵是否沿用统一规则（原补位兵军种优先 → 等级≤预设上限 → 战力降序；雷神准入同源）？</li>
+          <li>未配置补位容量的虚线「未配置」行是否保留？（推荐保留）</li>
+          <li>秘境三槽 <code>buildMany()</code> 自动补位本轮不做（P1），仅保持已配置补位兵透传，是否 OK？</li>
+        </ol>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+(function () {
+  var root = document.getElementById('wd-extra');
+  var stage = root.querySelector('#stage');
+  var pop = root.querySelector('#pop');
+  var states = root.querySelector('#states');
+  var hint = root.querySelector('#stagehint');
+  var vpLabel = root.querySelector('#vplabel');
+  var metaline = root.querySelector('#metaline');
+  var currentId = 'ready';
+  var vp = 'desktop';
+
+  function hero(n, miss) {
+    return (
+      '<span class="hero' + (miss ? ' miss' : '') + '" title="' + (miss ? '英雄不在可派名单' : '英雄已就位') + '">' +
+      '<img src="assets/hero-' + ((n % 3) + 1) + '.png" alt="">' +
+      (miss ? '<span class="hb">!</span>' : '') +
+      '</span>'
+    );
+  }
+  function heroes(list) {
+    return '<div class="heroes mini">' + list.map(function (h) { return hero(h[0], h[1]); }).join('') + '</div>';
+  }
+  function stat(k, v, tone) {
+    return '<div class="stat">' + (k ? '<div class="k">' + k + '</div>' : '') +
+      '<div class="v' + (tone ? ' ' + tone : '') + '">' + v + '</div></div>';
+  }
+  function stats(list, four) {
+    return '<div class="stats' + (four ? ' four' : '') + '">' +
+      list.map(function (s) { return stat(s[0], s[1], s[2]); }).join('') + '</div>';
+  }
+  function rowline(k, v, tone) {
+    return '<div class="rowline"><span class="rk">' + k + '</span><span class="rv' +
+      (tone ? ' ' + tone : '') + '">' + v + '</span></div>';
+  }
+  function fmicon() {
+    // 生产：图标路径 image/fightFormationAdv/item/icon_<id>，加载前/失败显示「阵」占位
+    return '<span class="fmicon" role="img" aria-label="狂鲨军阵" title="狂鲨军阵"><span class="uph">阵</span></span>';
+  }
+  function fcell(c) {
+    if (!c) return '<div class="fcell empty"><span>空</span></div>';
+    var kind = Number(c.type) === 101 ? 'tank' : 'air';
+    var src = kind === 'tank' ? 'assets/unit-tank.png' : 'assets/unit-air.png';
+    return (
+      '<div class="fcell" title="' + c.name + ' Lv.' + c.level + ' ×' + c.num + '">' +
+      '<span class="uico ' + kind + ' hasicon"><img src="' + src + '" alt=""><span class="uph">' + c.name.slice(0, 1) + '</span></span>' +
+      '<span class="cnum">×' + c.num + '</span></div>'
+    );
+  }
+  function fgrid(cells) {
+    var html = '';
+    for (var i = 0; i < 9; i++) html += fcell(cells[i]);
+    return '<div class="fgrid" role="group" aria-label="出征单位九宫格">' + html + '</div>';
+  }
+  // 新增：补位格行（ex = null 不显示；ex.configured=false 显示未配置虚线行）
+  function fextra(ex) {
+    if (!ex) return '';
+    if (!ex.configured || !ex.cell) {
+      return (
+        '<div class="fextra unset" title="狂鲨军阵提供补位格，可在游戏内战斗预设中配置补位兵">' +
+        '<span class="flabel">补位格</span><span class="fempty">未配置</span></div>'
+      );
+    }
+    var c = ex.cell;
+    var kind = Number(c.type) === 101 ? 'tank' : 'air';
+    var src = kind === 'tank' ? 'assets/unit-tank.png' : 'assets/unit-air.png';
+    return (
+      '<div class="fextra" title="狂鲨军阵 · 补位格 · ' + c.name + ' Lv.' + c.level + ' ×' + c.num + '">' +
+      '<span class="flabel">补位格</span>' +
+      '<span class="funit">' +
+      '<span class="uico ' + kind + ' hasicon"><img src="' + src + '" alt=""><span class="uph">' + c.name.slice(0, 1) + '</span></span>' +
+      '<span class="fname">' + c.name + '</span>' +
+      '<span class="flv">Lv.' + c.level + '</span>' +
+      '<span class="cnum">×' + c.num + '</span>' +
+      '</span></div>'
+    );
+  }
+  function unitRow(name, level, gap, need, extra) {
+    return (
+      '<div class="unit"><span class="un">' + name + ' Lv.' + level +
+      (extra ? '<span class="utag">补位格 ' + extra + '</span>' : '') +
+      '</span><span class="uv">缺 <b>' + gap + '</b> / 目标 ' + need + '</span></div>'
+    );
+  }
+  function routeRow(i, label) {
+    return '<div class="ch"><span class="nm"><span class="ic">' + i + '</span><span class="lb">' + label + '</span></span></div>';
+  }
+  function acts(buttons) {
+    return '<div class="acts">' + buttons + '<button type="button" class="close">关闭</button></div>';
+  }
+
+  var GRID = [
+    { name: '金弓轰炸机', level: 10, type: 201, num: 30 },
+    { name: '金弓轰炸机', level: 10, type: 201, num: 30 },
+    { name: '金弓轰炸机', level: 10, type: 201, num: 30 },
+    { name: '金弓轰炸机', level: 9, type: 201, num: 10 },
+  ];
+  var EXTRA = { configured: true, cell: { name: '重型坦克', level: 9, type: 101, num: 20 } };
+
+  function infoCard(o) {
+    var pill = o.marching
+      ? '<span class="pill info">行军中</span>'
+      : '<span class="pill ok">可派</span>';
+    var sub = o.marching
+      ? '行军 ' + o.covered + ' / 出征 ' + o.target + (o.gap > 0 ? ' · 战损缺 ' + o.gap : '')
+      : '兵员已齐 · 英雄齐全，可随时出征';
+    var four = stats([
+      [o.marching ? '行军' : '可派', String(o.covered), o.marching ? 'info' : 'ok'],
+      [o.marching ? '出征' : '目标', String(o.target), ''],
+      ['缺口', String(o.gap), o.gap > 0 ? 'warn' : 'ok'],
+      ['', o.marching ? '前往' : '基地', o.marching ? 'info' : ''],
+    ], true);
+    var head =
+      '<div class="blocktitle shead">' +
+      (o.formation ? fmicon() + '<span>出征单位</span>' : '<span>军阵 · 出征单位</span>') +
+      '<span class="sp"></span>' +
+      heroes([[0, false], [1, false], [2, false]]) +
+      '<span class="rnum">' + (o.marching ? '有效 ' : '共 ') + (o.marching ? o.covered : o.target) + '</span></div>';
+    var body =
+      '<div class="section">' + head + fgrid(o.cells) + fextra(o.extra) + '</div>';
+    return (
+      '<div class="hd"><span class="tt">战斗预设 · ' + o.name + '</span>' + pill + '</div>' +
+      '<div class="sub">' + sub + '</div>' + four +
+      '<div class="bd">' + body + '</div>' +
+      acts(o.marching ? '<button type="button" class="ok">定位队列</button>' : '')
+    );
+  }
+
+  var SCENARIOS = {
+    ready: {
+      label: '信息卡 · 已配置补位兵',
+      tip: '可派态：九宫格下新增补位格行（蓝色标签 + 单位胶囊）；顶部「共 120」含补位格 20。',
+      meta: '数据：target=120 / covered=120；cells 4 格（100）+ extra 重型坦克 Lv.9 ×20',
+      render: function () {
+        return infoCard({
+          name: '战斗3', formation: true, marching: false,
+          target: 120, covered: 120, gap: 0, cells: GRID, extra: EXTRA,
+        });
+      },
+    },
+    unset: {
+      label: '信息卡 · 补位格未配置',
+      tip: '狂鲨军阵有补位容量（extraCapacity>0）但预设未配置补位兵：虚线弱化行「补位格 · 未配置」，不占缺口统计。',
+      meta: '数据：extraCapacity=1 / extraArmy=null；target=100 / covered=100',
+      render: function () {
+        return infoCard({
+          name: '战斗3', formation: true, marching: false,
+          target: 100, covered: 100, gap: 0, cells: GRID,
+          extra: { configured: false, cell: null },
+        });
+      },
+    },
+    march: {
+      label: '信息卡 · 行军中',
+      tip: '行军中态：补位格行同样展示（数量沿用配置值，与九宫格一致）；有效 116 含补位兵有效数。',
+      meta: '数据：target=120 / covered=116 / gap=4；heroes 3 齐；主按钮「定位队列」',
+      render: function () {
+        return infoCard({
+          name: '战斗3', formation: true, marching: true,
+          target: 120, covered: 116, gap: 4, cells: GRID, extra: EXTRA,
+        });
+      },
+    },
+    plan: {
+      label: '补员计划 · 缺补位兵',
+      tip: '补员计划：缺口兵种行在兵种名后新增蓝色标签「补位格 20」；顶部统计块与渠道行不变。',
+      meta: '数据：缺口=30（重型坦克 Lv.9 缺 20 全来自补位格；金弓轰炸机 Lv.10 缺 10）',
+      render: function () {
+        return (
+          '<div class="hd"><span class="tt">补员计划 · 战斗3</span></div>' +
+          '<div class="sub">按渠道顺序逐个执行 · 执行时自动接力</div>' +
+          stats([
+            ['可派', '90', 'warn'],
+            ['目标', '120', ''],
+            ['缺口', '30', 'bad'],
+          ]) +
+          '<div class="rows">' + rowline('行军状态', '基地', '') + '</div>' +
+          '<div class="bd">' +
+          '<div class="section"><div class="blocktitle">缺口兵种</div><div class="units">' +
+          unitRow('重型坦克', 9, 20, 20, 20) +
+          unitRow('金弓轰炸机', 10, 10, 100, 0) +
+          '</div></div>' +
+          '<div class="section"><div class="blocktitle">补员渠道（按顺序接力）</div><div class="chs">' +
+          routeRow(1, '重伤治疗') + routeRow(2, '训练 · 雷神特训') + routeRow(3, '背包/兵卡') +
+          '</div></div>' +
+          '</div>' +
+          acts('<button type="button" class="ok">执行补员</button>')
+        );
+      },
+    },
+    none: {
+      label: '对照 · 无补位格',
+      tip: '普通军阵或无军阵（补位容量=0）：不渲染补位格行，卡片与现状完全一致。',
+      meta: '数据：formation 无补位容量；cells 4 格共 100；target=100',
+      render: function () {
+        return infoCard({
+          name: '战斗3', formation: false, marching: false,
+          target: 100, covered: 100, gap: 0, cells: GRID, extra: null,
+        });
+      },
+    },
+  };
+
+  var ORDER = ['ready', 'unset', 'march', 'plan', 'none'];
+  var META_VP = {
+    desktop: '桌面 · 弹层 300×430',
+    '360': '360 视口 · 底部抽屉 344px 宽',
+    '320': '320 视口 · 底部抽屉 304px 宽',
+  };
+
+  function renderStates() {
+    states.innerHTML =
+      '<div class="sgroup"><span class="sglabel">卡片状态</span>' +
+      ORDER.map(function (id) {
+        return '<button type="button" class="sbtn' + (id === currentId ? ' on' : '') +
+          '" data-scn="' + id + '">' + SCENARIOS[id].label + '</button>';
+      }).join('') +
+      '</div>';
+  }
+
+  function measure() {
+    var bd = pop.querySelector('.bd');
+    var popRect = pop.getBoundingClientRect();
+    var overflowX = pop.scrollWidth > pop.clientWidth + 1;
+    var scrollY = bd ? bd.scrollHeight - bd.clientHeight : 0;
+    var sc = SCENARIOS[currentId];
+    metaline.innerHTML =
+      '当前：' + META_VP[vp] + ' · 弹层实测 <b>' + Math.round(popRect.width) + '×' + Math.round(popRect.height) +
+      '</b> · 正文 ' + (scrollY > 1 ? '<b style="color:#ffb08f">滚动 ' + Math.ceil(scrollY) + 'px</b>' : '<b>无滚动</b>') +
+      ' · 横向 ' + (overflowX ? '<b style="color:#ffb08f">溢出</b>' : '<b>无溢出</b>') +
+      '<br>' + sc.meta;
+  }
+
+  function render() {
+    var sc = SCENARIOS[currentId];
+    pop.innerHTML = sc.render();
+    hint.textContent = sc.tip;
+    if (vpLabel) vpLabel.textContent = META_VP[vp];
+    renderStates();
+    measure();
+  }
+
+  root.querySelector('.controls').addEventListener('click', function (e) {
+    var btn = e.target.closest ? e.target.closest('[data-vp]') : null;
+    if (!btn) return;
+    vp = btn.getAttribute('data-vp');
+    stage.classList.remove('svp-360', 'svp-320');
+    if (vp === '360') stage.classList.add('svp-360');
+    if (vp === '320') stage.classList.add('svp-320');
+    root.querySelectorAll('[data-vp]').forEach(function (b) {
+      b.classList.toggle('on', b === btn);
+    });
+    render();
+  });
+
+  states.addEventListener('click', function (e) {
+    var btn = e.target.closest ? e.target.closest('[data-scn]') : null;
+    if (!btn) return;
+    currentId = btn.getAttribute('data-scn');
+    render();
+  });
+
+  pop.addEventListener('click', function (e) {
+    var close = e.target.closest ? e.target.closest('.close') : null;
+    if (close) hint.textContent = '点击下方状态切换卡片（预览中关闭按钮仅作展示）';
+  });
+
+  // 供截图脚本切换状态：?vp=320&scn=ready
+  try {
+    var q = new URLSearchParams(location.search);
+    var qv = q.get('vp');
+    if (qv === '360' || qv === '320' || qv === 'desktop') vp = qv;
+    var qs = q.get('scn');
+    if (qs && SCENARIOS[qs]) currentId = qs;
+  } catch (e) {}
+
+  if (vp === '360') stage.classList.add('svp-360');
+  if (vp === '320') stage.classList.add('svp-320');
+  root.querySelectorAll('[data-vp]').forEach(function (b) {
+    b.classList.toggle('on', b.getAttribute('data-vp') === vp);
+  });
+  render();
+})();
+</script>
+</div>

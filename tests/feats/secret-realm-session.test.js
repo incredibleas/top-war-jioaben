@@ -4,8 +4,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { dayIndex, daySessionMs, sessionGate, sunLocked, effectiveDay, sessionStatusText } =
-  await import('../../extension/src/feats/activity/secret-realm/session.js');
+const {
+  dayIndex,
+  daySessionMs,
+  sessionGate,
+  sunLocked,
+  effectiveDay,
+  sessionStatusText,
+  cq26RevealText,
+  cq26TeamOpenText,
+  cq26FightText,
+  cq26StealText,
+  cq26TicketText,
+} = await import('../../extension/src/feats/activity/secret-realm/session.js');
 
 const NOW = 1_791_000_000_000;
 /** 周六场（已过）、周日场（未来 1h）；两场相隔 23h 与实机一致 */
@@ -151,4 +162,53 @@ test('sessionStatusText：报名状态前置 + 两场时刻，已过场次标 (�
     '战备开始后未登记应提示截止',
   );
   assert.equal(sessionStatusText(snap({ battlesMs: [] }), NOW), '未报名 · 周六 — · 周日 —');
+});
+
+test('cq26 时间轴文案：区域揭晓/开放组队/本场开战沿用 MM-DD HH:mm，已过标 (已过)', () => {
+  assert.equal(cq26RevealText(null, NOW), '—');
+  assert.equal(cq26TeamOpenText(null, NOW), '—');
+  assert.equal(cq26FightText(null, NOW), '—');
+  const past = cq26RevealText(snap({ generateSecretMs: NOW - 1000 }), NOW);
+  assert.match(past, /^\d{2}-\d{2} \d{2}:\d{2}\(已过\)$/);
+  const future = cq26TeamOpenText(snap({ teamStartMs: NOW + 3600e3 }), NOW);
+  assert.match(future, /^\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(cq26FightText(snap({ fightMs: 0 }), NOW), '—');
+  assert.equal(cq26RevealText(snap({ generateSecretMs: 0 }), NOW), '—');
+});
+
+test('cq26StealText：同/跨日窗口 + 未开始/进行中(可夺宝)/已结束', () => {
+  assert.equal(cq26StealText(null, NOW), '—');
+  assert.equal(cq26StealText({ stealBeginMs: 0, stealEndMs: 1, canSteal: false }, NOW), '—');
+  const b = new Date(2026, 11, 26, 21, 0, 0).getTime();
+  const e = new Date(2026, 11, 26, 21, 30, 0).getTime();
+  assert.equal(
+    cq26StealText({ stealBeginMs: b, stealEndMs: e, canSteal: false }, b - 1000),
+    '12-26 21:00–21:30（未开始）',
+  );
+  assert.equal(
+    cq26StealText({ stealBeginMs: b, stealEndMs: e, canSteal: true }, b + 1000),
+    '12-26 21:00–21:30（进行中 · 可夺宝）',
+  );
+  assert.equal(
+    cq26StealText({ stealBeginMs: b, stealEndMs: e, canSteal: false }, b + 1000),
+    '12-26 21:00–21:30（进行中）',
+  );
+  assert.equal(
+    cq26StealText({ stealBeginMs: b, stealEndMs: e, canSteal: true }, e),
+    '12-26 21:00–21:30（已结束）',
+  );
+  const e2 = new Date(2026, 11, 27, 0, 30, 0).getTime();
+  assert.equal(
+    cq26StealText({ stealBeginMs: b, stealEndMs: e2, canSteal: false }, b + 1000),
+    '12-26 21:00–12-27 00:30（进行中）',
+  );
+});
+
+test('cq26TicketText：余量为 N 张；读不到回 —（不拿 0 冒充）', () => {
+  assert.equal(cq26TicketText(null), '—');
+  assert.equal(cq26TicketText({ itemId: 0, count: null }), '—');
+  assert.equal(cq26TicketText({ itemId: 1, count: 3 }), '3 张');
+  assert.equal(cq26TicketText({ itemId: 1, count: 0 }), '0 张');
+  assert.equal(cq26TicketText({ itemId: 1, count: -2 }), '0 张');
+  assert.equal(cq26TicketText({ itemId: 1, count: '2.9' }), '2 张');
 });

@@ -229,6 +229,11 @@ export class StealEngine {
     Promise.resolve(storage.data.get(STEAL_BLOCKED_NAME))
       .then((saved) => {
         this.#stealBlockedLoading = false;
+        if (this.#stealBlockedDay !== today) {
+          // 在飞读盘跨 0 点：旧日回执作废，按新日重新读（避免把昨日拉黑并入新日集合）
+          this.#loadStealBlocked();
+          return;
+        }
         this.#stealBlockedLoaded = true;
         if (
           saved &&
@@ -538,6 +543,7 @@ export class StealEngine {
    */
   #markTouched(cmd, d) {
     if (!d || d.id == null || d.uid == null) return;
+    this.#rollStealDay(); // 跨 0 点手动操作先收敛拉黑日界，避免写入昨日集合随 roll 清掉
     var key = idKey(d.id) + '|' + d.uid;
     if (cmd === CMD_STEAL) {
       if (this.#stealBlockedToday.has(key)) return;
@@ -689,6 +695,7 @@ export class StealEngine {
     // 业务规则：每个裂隙矿自己只能偷 1 次（下次刷新可能再遇到），无论成败当日都拉黑不再偷（只拉黑偷取线）。
     //   成功（已捣一份）与 code=3（mine_cave72：已被别人偷光/已偷过）同样归“今日不该再碰”，
     //   故两者都拉黑并落盘，跨 reload 不再重试同一批死矿。
+    this.#rollStealDay();
     this.#stealBlockedToday.add(idKey(task.id) + '|' + task.uid);
     this.#persistStealBlocked();
     if (ret.ok) {

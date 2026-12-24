@@ -9,6 +9,7 @@ import {
   renderMarchChoiceHtml,
   renderPlanHtml,
   renderInfoHtml,
+  fextraHtml,
 } from '../../extension/src/feats/battle/war-dock/preset/view.js';
 import { renderReportHtml } from '../../extension/src/feats/battle/war-dock/troop/view.js';
 
@@ -790,4 +791,126 @@ test('renderInfoHtml：行军状态回退读 marches[0]，无坐标时标注行�
   assert.match(byList, /<div class="stat"><div class="v info">返回<\/div><\/div>/);
   const noCoord = renderInfoHtml(Object.assign({}, base, { marches: [] }));
   assert.match(noCoord, /<div class="stat"><div class="v info">行军中<\/div><\/div>/);
+});
+
+test('fextraHtml：无容量返回空串；未配置虚线占位；已配置单位胶囊（含图标/等级/数量/title）', () => {
+  assert.equal(fextraHtml(null), '');
+  assert.equal(fextraHtml({ hasSlot: false, configured: false, slotCap: 0, cell: null }), '');
+
+  const unset = fextraHtml({ hasSlot: true, configured: false, slotCap: 30, cell: null });
+  assert.match(
+    unset,
+    /<div class="fextra unset" title="狂鲨军阵提供补位格，可在游戏内战斗预设中配置补位兵"><span class="flabel">补位格<\/span><span class="fempty">未配置<\/span><\/div>$/,
+  );
+  assert.equal(unset.includes('utag'), false);
+
+  const ready = fextraHtml({
+    hasSlot: true,
+    configured: true,
+    slotCap: 30,
+    cell: { name: '重型坦克', level: 9, type: 101, iconPath: 't9', num: 20 },
+  });
+  assert.match(ready, /title="狂鲨军阵 · 补位格 · 重型坦克 Lv\.9 ×20"/);
+  assert.match(ready, /aria-label="狂鲨军阵 · 补位格 · 重型坦克 Lv\.9 ×20"/);
+  assert.match(ready, /<span class="flabel">补位格<\/span><span class="funit">/);
+  assert.match(
+    ready,
+    /<span class="uico tank"><img data-ipath="t9" hidden alt=""><span class="uph">重<\/span><\/span><span class="fname">重型坦克<\/span><span class="flv">Lv\.9<\/span><span class="cnum">×20<\/span>/,
+  );
+  // 非坦克兵种走 air 占位色；缺图标路径时只保留首字占位
+  const air = fextraHtml({
+    hasSlot: true,
+    configured: true,
+    slotCap: 30,
+    cell: { name: '金弓轰炸机', level: 10, type: 301, iconPath: '', num: 30 },
+  });
+  assert.match(air, /<span class="uico air"><span class="uph">金<\/span><\/span>/);
+  assert.equal(air.includes('<img'), false);
+});
+
+test('renderInfoHtml：狂鲨补位格行三态（已配置 / 未配置 / 无容量不渲染）且位于九宫格之后', () => {
+  const base = {
+    kind: 'presetQueue',
+    name: '战斗3',
+    ready: true,
+    marching: false,
+    target: 120,
+    covered: 120,
+    gap: 0,
+    heroMissing: 0,
+    heroes: [],
+    cells: [{ name: '金弓轰炸机', level: 10, type: 301, iconPath: 'a10', num: 100 }],
+  };
+  const ready = renderInfoHtml(
+    Object.assign({}, base, {
+      extra: {
+        hasSlot: true,
+        configured: true,
+        slotCap: 30,
+        cell: { name: '重型坦克', level: 9, type: 101, iconPath: 't9', num: 20 },
+      },
+    }),
+  );
+  assert.match(ready, /<div class="fextra" title="狂鲨军阵 · 补位格 · 重型坦克 Lv\.9 ×20"/);
+  assert.match(ready, /<div class="fcell empty">[\s\S]*<\/div><div class="fextra" /);
+
+  const unset = renderInfoHtml(
+    Object.assign({}, base, {
+      target: 100,
+      covered: 100,
+      extra: { hasSlot: true, configured: false, slotCap: 30, cell: null },
+    }),
+  );
+  assert.match(unset, /<div class="fextra unset" title="狂鲨军阵提供补位格/);
+  assert.match(unset, /<span class="fempty">未配置<\/span>/);
+
+  const none = renderInfoHtml(
+    Object.assign({}, base, {
+      target: 100,
+      covered: 100,
+      extra: { hasSlot: false, configured: false, slotCap: 0, cell: null },
+    }),
+  );
+  assert.equal(none.includes('fextra'), false);
+});
+
+test('renderPlanHtml：缺口兵种行 extraNeed>0 时名称后标注「补位格 N」', () => {
+  const plan = {
+    kind: 'presetQueue',
+    name: '战斗3',
+    target: 120,
+    counters: { combat: 90, gap: 30, need: 120, producing: 0 },
+    items: [
+      {
+        armyId: 20,
+        name: '重型坦克',
+        level: 9,
+        gap: 20,
+        need: 20,
+        have: 0,
+        extraNeed: 20,
+        plan: { routes: [] },
+      },
+      {
+        armyId: 10,
+        name: '金弓轰炸机',
+        level: 10,
+        gap: 10,
+        need: 100,
+        have: 90,
+        extraNeed: 0,
+        plan: { routes: [] },
+      },
+    ],
+  };
+  const html = renderPlanHtml({ plan, exec: { canExec: true, pending: false } });
+  assert.match(
+    html,
+    /<div class="unit"><span class="un">重型坦克 Lv\.9<span class="utag">补位格 20<\/span><\/span><span class="uv">缺 <b>20<\/b> \/ 目标 20<\/span><\/div>/,
+  );
+  assert.match(
+    html,
+    /<div class="unit"><span class="un">金弓轰炸机 Lv\.10<\/span><span class="uv">缺 <b>10<\/b> \/ 目标 100<\/span><\/div>/,
+  );
+  assert.equal((html.match(/class="utag"/g) || []).length, 1);
 });

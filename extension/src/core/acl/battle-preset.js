@@ -60,6 +60,28 @@ export const battlePreset = {
     }
   },
   /**
+   * 军阵补位格（pos=30）名额：Buff ReplenishArmyCount(useFormationV2Id=formationV2)。
+   * 非狂鲨/无军阵/符号不可用/抛错一律 0（调用方据此判断补位格是否存在，不展示不计目标）。
+   * @param {number} formationV2 军阵 id（0=无军阵）
+   * @returns {number} 补位格上限（0=无补位容量）
+   */
+  extraCapacity(formationV2) {
+    var fid = formationV2 | 0;
+    if (!fid) return 0;
+    var inst = marchStorage();
+    if (!inst || typeof inst.getMaxCoutByPos !== 'function') return 0;
+    try {
+      var n = inst.getMaxCoutByPos(30, fid, []) | 0;
+      return n > 0 ? n : 0;
+    } catch (e) {
+      log.warn(
+        'battlePreset.extraCapacity threw: replenish slot capacity unavailable; treat as 0.',
+        e,
+      );
+      return 0;
+    }
+  },
+  /**
    * 多队列共享资源批量重算（秘境三槽）。**必须一次喂完整数组**：游戏会按数组顺序消耗
    * 同一份兵力池、英雄名单和军阵名额；拆成三次 recalc 会让三个槽各自都判成“资源可用”而超发。
    * 与 recalc 一样只改写调用方自建副本，空数组直接回空、不调用游戏方法。

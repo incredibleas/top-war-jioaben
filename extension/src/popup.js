@@ -41,10 +41,12 @@ const GAME_LOGIN = GAME_HOME + '?' + LOGIN_PARAM + '=1';
 /**
  * 注入入口（MAIN world 执行）：读取当前登录凭证与 DataCenter UID（自包含，不引用本包闭包）。
  * token 优先取 loginFlowArgs.serverInfoToken（角色级），退回 app_serverToken，再扫同形别名键。
- * @returns {{token: string|null, liveUid: string|null, source: string}}
+ * webgameqqCode 读本标签隔离后的 app_webgameqqCode（token-shim 按 data-pcc-qqcode 属性预置；
+ * 旧壳无隔离时透传共享键），供 QQ 账号入库配对回放。
+ * @returns {{token: string|null, liveUid: string|null, source: string, webgameqqCode: string|null}}
  */
 function captureMain() {
-  var out = { token: null, liveUid: null, source: '' };
+  var out = { token: null, liveUid: null, source: '', webgameqqCode: null };
   var read = function (key) {
     var v = localStorage.getItem('topwar_' + key);
     if (v == null) return null;
@@ -91,6 +93,12 @@ function captureMain() {
         break;
       }
     }
+  }
+  try {
+    var qq = read('app_webgameqqCode');
+    if (typeof qq === 'string' && qq) out.webgameqqCode = qq;
+  } catch (e) {
+    // 读取失败按无 code 处理：入库仅缺回放佐证，不影响 token 捕获
   }
   try {
     if (typeof __require === 'function') {
@@ -880,6 +888,10 @@ async function probe() {
         const rec = normalizeRecord({
           uid: p.uid,
           serverInfoToken: captured.token,
+          webgameqqCode:
+            p.platform === 'webgameqq'
+              ? captured.webgameqqCode || (old && old.webgameqqCode) || undefined
+              : undefined,
           lastLoginTime: Math.max(Number(old && old.lastLoginTime) || 0, p.issuedAt || now),
           savedAt: now,
         });

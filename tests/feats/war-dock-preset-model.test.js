@@ -51,6 +51,57 @@ test('computePresetStatus：目标含 extraArmy，缺口按可派数 + 本预设
   assert.equal(own.deficient.length, 0);
 });
 
+test('computePresetStatus：extraCap=0 时补位兵不计目标/缺口/extraNeed', () => {
+  const preset = {
+    armys: [{ armyId: 10, num: 100 }],
+    extraArmy: { armyId: 20, armyNum: 30 },
+  };
+  const st = computePresetStatus(preset, {
+    specOf,
+    available: { 10: 100, 20: 0 },
+    extraCap: 0,
+  });
+  assert.equal(st.target, 100);
+  assert.equal(st.covered, 100);
+  assert.equal(st.gap, 0);
+  assert.equal(st.deficient.length, 0);
+});
+
+test('computePresetStatus：extraCap>0 计入目标并标注 deficient.extraNeed（同兵种叠加只标补位份额）', () => {
+  const preset = {
+    armys: [{ armyId: 10, num: 100 }],
+    extraArmy: { armyId: 20, armyNum: 30 },
+  };
+  const st = computePresetStatus(preset, {
+    specOf,
+    available: { 10: 100, 20: 10 },
+    extraCap: 30,
+  });
+  assert.equal(st.target, 130);
+  assert.equal(st.covered, 110);
+  assert.equal(st.gap, 20);
+  assert.equal(st.deficient.length, 1);
+  assert.equal(st.deficient[0].armyId, 20);
+  assert.equal(st.deficient[0].extraNeed, 30);
+
+  const same = computePresetStatus(
+    {
+      armys: [{ armyId: 10, num: 100 }],
+      extraArmy: { armyId: 10, armyNum: 30 },
+    },
+    { specOf, available: { 10: 50 }, extraCap: 30 },
+  );
+  assert.equal(same.target, 130);
+  assert.equal(same.deficient[0].need, 130);
+  assert.equal(same.deficient[0].extraNeed, 30);
+  assert.equal(same.deficient[0].gap, 80);
+
+  // 未传 extraCap 保持原语义（extra 照旧计入，extraNeed 仍可用）
+  const legacy = computePresetStatus(preset, { specOf, available: { 10: 100, 20: 10 } });
+  assert.equal(legacy.target, 130);
+  assert.equal(legacy.deficient[0].extraNeed, 30);
+});
+
 test('computePresetStatus：其他队伍拉走兵员不回加，仍提示缺口', () => {
   const preset = { armys: [{ armyId: 10, num: 100 }], extraArmy: null };
   const st = computePresetStatus(preset, {

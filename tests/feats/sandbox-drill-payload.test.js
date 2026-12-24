@@ -32,11 +32,20 @@ const world = {
   cellCap: 100,
   /** @type {Object<number, boolean>} armyId → 是否已外派（行军中） */
   marched: {},
+  /** 狂鲨军阵补位名额（pos30）；0=无补位容量 */
+  extraCap: 0,
+  /** 预设军阵 code（>0 才有补位容量） */
+  formationV2: 0,
+  /** @type {Object<number, number>} 可派兵池（含补位兵）；缺省时各兵按 cellCap 发满 */
+  pool: null,
 };
 
 const presetCtl = {
   getPreMarchByIndex(index) {
     return world.presets[index] || null;
+  },
+  getFormationV2ByIndex() {
+    return world.formationV2 || 0;
   },
 };
 
@@ -68,6 +77,9 @@ const heroCtlShell = {
  * checkMarch=false（arena 口径）时不看外派，按格容量发满。
  */
 const marchStorageShell = {
+  getMaxCoutByPos(pos, fid) {
+    return pos === 30 && fid && world.extraCap > 0 ? world.extraCap : 0;
+  },
   checkPreMarchExtraList(entries, opts) {
     const checkMarch = !opts || opts.checkMarch !== false;
     entries.forEach((entry) => {
@@ -76,6 +88,7 @@ const marchStorageShell = {
       (entry.armyInfo || []).forEach((a) => {
         if ((a.num | 0) <= 0) return;
         if (checkMarch && world.marched[a.armyId]) return;
+        if (world.pool && (world.pool[a.armyId] | 0) <= 0) return;
         out.push({
           armyId: a.armyId,
           num: Math.min(world.cellCap, 100),
@@ -84,6 +97,17 @@ const marchStorageShell = {
         });
       });
       entry.armyInfo = out;
+      if (entry.extraArmy && entry.extraArmy.armyId) {
+        if (entry.formationV2 && world.extraCap > 0) {
+          const avail = world.pool
+            ? world.pool[entry.extraArmy.armyId] | 0
+            : Math.min(world.cellCap, 100);
+          const take = Math.min(world.extraCap, avail);
+          entry.extraArmy = take > 0 ? { armyId: entry.extraArmy.armyId, armyNum: take } : null;
+        } else {
+          entry.extraArmy = null;
+        }
+      }
     });
   },
 };
@@ -113,6 +137,9 @@ const { sandboxArena } = await import('../../extension/src/feats/player/sandbox-
 
 beforeEach(() => {
   world.marched = {};
+  world.extraCap = 0;
+  world.formationV2 = 0;
+  world.pool = null;
   world.presets = [
     {
       Armys: [{ ArmyId: 11, Num: 50, Pos: 0 }],
@@ -137,4 +164,39 @@ test('对照：排除在途口径会剔光外派兵/英雄（旧行为即“不�
   const d = new Battle().plan().preset(1).adjust().build();
   assert.deepEqual(d.armyListNew, []);
   assert.deepEqual(d.heroList, []);
+});
+
+test('仅狂鲨补位兵在场（九宫格被重算剔空）：空兵闸按 marchTroopCount 放行并附 extraArmy', () => {
+  world.extraCap = 30;
+  world.formationV2 = 9001;
+  world.pool = { 11: 0, 14: 100 };
+  world.presets = [
+    {
+      Armys: [{ ArmyId: 11, Num: 50, Pos: 0 }],
+      HeroIds: [1],
+      extraArmy: [{ ArmyId: 14, Num: 20 }],
+    },
+  ];
+  const r = sandboxArena.buildChallenge({ presetIndex: 1, enemyType: 101 });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.body.armyListNew, []);
+  assert.deepEqual(r.body.extraArmy, { armyId: 14, armyNum: 30 });
+  // extraArmy 强引用的是 recalcData 投影出的副本，不是 raw 预设数组
+  assert.equal(Array.isArray(r.body.extraArmy), false);
+});
+
+test('九宫格与补位格皆空：仍判 empty-army', () => {
+  world.extraCap = 30;
+  world.formationV2 = 9001;
+  world.pool = { 11: 0, 14: 0 };
+  world.presets = [
+    {
+      Armys: [{ ArmyId: 11, Num: 50, Pos: 0 }],
+      HeroIds: [1],
+      extraArmy: [{ ArmyId: 14, Num: 20 }],
+    },
+  ];
+  const r = sandboxArena.buildChallenge({ presetIndex: 1, enemyType: 101 });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'empty-army');
 });

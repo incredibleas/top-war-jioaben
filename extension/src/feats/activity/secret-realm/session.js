@@ -170,6 +170,77 @@ export function sessionDayText(snap, day, nowMs) {
   return clockText(daySessionMs(snap, day), nowMs);
 }
 
+// ─────────────────────── 印石（CQ26）只读状态行文案（阶段0） ───────────────────────
+
+/**
+ * 区域揭晓时刻（印石 `baseActivityInfo.generateSecretTimeSec`，api 已转毫秒）。
+ * @param {object|null} snap activitySnapshot
+ * @param {number} nowMs 当前毫秒
+ * @returns {string} MM-DD HH:mm，已过补 (已过)；无快照/无该时刻回 '—'
+ */
+export function cq26RevealText(snap, nowMs) {
+  return snap ? clockText(snap.generateSecretMs, nowMs) : '—';
+}
+
+/**
+ * 开放组队时刻（印石 `baseActivityInfo.teamStartTimeSec`，api 已转毫秒）。
+ * @param {object|null} snap activitySnapshot
+ * @param {number} nowMs 当前毫秒
+ * @returns {string}
+ */
+export function cq26TeamOpenText(snap, nowMs) {
+  return snap ? clockText(snap.teamStartMs, nowMs) : '—';
+}
+
+/**
+ * 本场开战时刻（`fightTime`，毫秒；已过补 (已过)）。
+ * @param {object|null} snap activitySnapshot
+ * @param {number} nowMs 当前毫秒
+ * @returns {string}
+ */
+export function cq26FightText(snap, nowMs) {
+  return snap ? clockText(snap.fightMs, nowMs) : '—';
+}
+
+/**
+ * 夺宝窗口文案：`MM-DD HH:mm–HH:mm（未开始 / 进行中[ · 可夺宝] / 已结束）`。
+ *   窗口起止取 `CQ26Controller.status.stealBeginTime/stealEndTime`（api 已转毫秒）；
+ *   进行中且 `theftData.canSteal.citySpecId` 非零时补「可夺宝」（与游戏 CQ26ActivityPabMain 同口径）。
+ * @param {object|null} status secretRealm.cq26Status() 快照
+ * @param {number} nowMs 当前毫秒
+ * @returns {string} 缺数据回 '—'
+ */
+export function cq26StealText(status, nowMs) {
+  if (!status || !(status.stealBeginMs > 0) || !(status.stealEndMs > 0)) return '—';
+  const b = status.stealBeginMs;
+  const e = status.stealEndMs;
+  const db = new Date(b);
+  const de = new Date(e);
+  const sameDay =
+    db.getFullYear() === de.getFullYear() &&
+    db.getMonth() === de.getMonth() &&
+    db.getDate() === de.getDate();
+  const start = clockText(b, 0);
+  const end = sameDay ? pad2(de.getHours()) + ':' + pad2(de.getMinutes()) : clockText(e, 0);
+  const now = Number(nowMs) || 0;
+  let phase;
+  if (now < b) phase = '未开始';
+  else if (now < e) phase = '进行中' + (status.canSteal ? ' · 可夺宝' : '');
+  else phase = '已结束';
+  return start + '–' + end + '（' + phase + '）';
+}
+
+/**
+ * 门票余量文案：`N 张`；门票道具 id/数量读不到回 '—'（不拿 0 冒充）。
+ * @param {{count:number|null}|null} ticket secretRealm.cq26Ticket() 快照
+ * @returns {string}
+ */
+export function cq26TicketText(ticket) {
+  if (!ticket || ticket.count == null) return '—';
+  const n = Number(ticket.count);
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) + ' 张' : '—';
+}
+
 /**
  * 兼容聚合文案：报名状态 + 两场时刻（保留给旧调用/测试；展开面板已拆成三行状态字段）。
  * @param {object|null} snap activitySnapshot

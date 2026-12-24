@@ -44,6 +44,7 @@ const {
   segAt,
   dayStartMs,
   planRefresh,
+  troopFromPlan,
   SCHED,
   DEFAULT_SCAN_SEGS,
 } = mod;
@@ -384,4 +385,56 @@ test('migrate(v3→v4)：删 refreshCap/refreshPreset 与静默旧键，战力�
   assert.equal(out.ratioCountered, 0.8, '负数回填默认 0.8');
   assert.equal(out.scanMode, 'custom');
   assert.deepEqual(out.scanSegs, [{ start: '09:00', end: '18:00', iv: 60 }]);
+});
+
+// ── troopFromPlan：6476 载荷投影（含狂鲨补位格 extraArmyPos）─────────────
+test('troopFromPlan：无兵（九宫格与补位格皆空）返回 null', () => {
+  assert.equal(troopFromPlan(null), null);
+  assert.equal(
+    troopFromPlan({ armyListNew: [], heroList: [], formationV2: 9001, extraArmy: {} }),
+    null,
+  );
+});
+
+test('troopFromPlan：九宫格投影保留 heroCap/skinId；无补位兵时不带 extraArmyPos', () => {
+  const t = troopFromPlan({
+    armyListNew: [
+      { pos: 0, armyId: 11, armyNum: 50, heroCap: 3, skinId: 7 },
+      { pos: 3, armyId: 12, armyNum: 20 },
+    ],
+    heroList: [169, 170],
+    formationV2: 9001,
+    extraArmy: {},
+  });
+  assert.deepEqual(t, {
+    heroList: [{ heroId: 169 }, { heroId: 170 }],
+    armyPosList: [
+      { pos: 0, armyId: 11, armyNum: 50, heroCap: 3, skinId: 7 },
+      { pos: 3, armyId: 12, armyNum: 20 },
+    ],
+    formationV2: 9001,
+  });
+});
+
+test('troopFromPlan：有补位兵时带 extraArmyPos:{pos:0,armyId,armyNum}', () => {
+  const t = troopFromPlan({
+    armyListNew: [{ pos: 0, armyId: 11, armyNum: 50 }],
+    heroList: [169],
+    formationV2: 9001,
+    extraArmy: { armyId: 14, armyNum: 30 },
+  });
+  assert.deepEqual(t.extraArmyPos, { pos: 0, armyId: 14, armyNum: 30 });
+  assert.equal(t.armyPosList.length, 1);
+});
+
+test('troopFromPlan：仅补位兵在场也判有兵（marchTroopCount 口径），九宫格空数组照常投影', () => {
+  const t = troopFromPlan({
+    armyListNew: [],
+    heroList: [],
+    formationV2: 9001,
+    extraArmy: { armyId: 14, armyNum: 30 },
+  });
+  assert.ok(t);
+  assert.deepEqual(t.armyPosList, []);
+  assert.deepEqual(t.extraArmyPos, { pos: 0, armyId: 14, armyNum: 30 });
 });

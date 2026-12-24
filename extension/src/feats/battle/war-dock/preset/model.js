@@ -194,16 +194,20 @@ export function assignMarches(presets, marches) {
 
 /**
  * 预设目标需求按 armyId 汇总（Armys + extraArmy；机甲格单独处理）。
+ * env.extraCap 为当前军阵补位格名额（battlePreset.extraCapacity）：>0 时 extraArmy 才计入目标/缺口
+ * （军阵换回非狂鲨或名额为 0 时旧补位配置不生效）；未传时保持原语义。
+ * deficient[].extraNeed 为该兵种需求中来自补位格的份额（供补员计划卡「补位格 N」标注）。
  * env.march 为本预设分配到的匹配行军：其随队机甲视作已出征（不再补位），
  * 有效战斗单位（PowerLack 扣 1）计入覆盖并单独汇总 marchCovered/marchGap（战损口径）。
  * @param {object} preset ACL 归一预设
- * @param {object} env {specOf, mechaCanFight, candidates, available, ownMarch, march}
+ * @param {object} env {specOf, mechaCanFight, candidates, available, ownMarch, march, extraCap?}
  * @returns {object}
  */
 export function computePresetStatus(preset, env) {
   var specOf = (env && env.specOf) || (() => null);
   var mechaCanFight = (env && env.mechaCanFight) || (() => false);
   var available = (env && env.available) || Object.create(null);
+  var extraActive = env && env.extraCap != null ? env.extraCap > 0 : true;
   var march = (env && env.march) || null;
   var marchHealthy = Object.create(null);
   if (march) {
@@ -225,6 +229,7 @@ export function computePresetStatus(preset, env) {
     tempAvail[id] = Number(available[id]) || 0;
   });
   var needByArmy = Object.create(null);
+  var extraNeedByArmy = Object.create(null);
   var target = 0;
   var healthyMecha = 0;
   var unfillable = 0;
@@ -287,9 +292,10 @@ export function computePresetStatus(preset, env) {
     addNeed(cell.armyId, cell.num);
   }
   var extra = preset && preset.extraArmy;
-  if (extra && extra.armyId > 0 && extra.armyNum > 0) {
+  if (extraActive && extra && extra.armyId > 0 && extra.armyNum > 0) {
     target += extra.armyNum;
     addNeed(extra.armyId, extra.armyNum);
+    extraNeedByArmy[extra.armyId] = (extraNeedByArmy[extra.armyId] || 0) + extra.armyNum;
   }
   var covered = healthyMecha + mechaMarch;
   var deficient = [];
@@ -311,6 +317,7 @@ export function computePresetStatus(preset, env) {
         need: need,
         have: have,
         gap: need - got,
+        extraNeed: extraNeedByArmy[armyId] || 0,
       });
     }
   });

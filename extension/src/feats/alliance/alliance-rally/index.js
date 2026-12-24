@@ -66,7 +66,7 @@ import { gameConf, gameData, l10n } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
 import { bus, EVT } from '../../../core/bus.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createSnapshotPool } from '../../../core/snapshot-pool.js';
 import { battlePresetOptions } from '../../../core/preset-label.js';
@@ -777,8 +777,54 @@ function catalogRows() {
  */
 function ensureTableConsulted() {
   if (tableGatedGroups || !l10n.tableReady()) return; // 已反查过 / 表现在也读不出：两种情形都不必再试
+  var wasFallback = !!(catalogCache && catalogCache.fellBack);
   catalogCache = null;
-  catalog();
+  var c;
+  try {
+    c = catalog();
+  } catch (err) {
+    log.warn('rally catalog consult threw. %s', (err && err.message) || String(err));
+    return;
+  }
+  if (wasFallback && c && !c.fellBack) {
+    // 启动早期回落留下的种子目录已恢复成表行：重推配置，让当前推送的 cfg.targets 与目录同帧对齐
+    log.info('rally catalog recovered from table fallback, reapplying targets.');
+    bus.emit(EVT.UI_REFRESH, { rebuild: 'allianceRally' });
+  }
+}
+
+/** @type {number} 回落态自愈最多重试次数（12 × 5s = 60s，覆盖表加载窗口后即止） */
+const CATALOG_RECOVERY_MAX_ATTEMPTS = 12;
+
+/**
+ * 回落态短 TTL 自愈：仅当目录当前是种子回落时，按 CATALOG_RETRY_MS 重试反查，最多
+ *   CATALOG_RECOVERY_MAX_ATTEMPTS 次；恢复后广播 rebuild 重推配置（不恢复则保持旧行为）。
+ * 托管在 ctx.setTimeout 上：pause 自动清，不会跨停用残留；恢复后即停，不是常驻轮询。
+ * @param {object} ctx reactor 上下文
+ * @param {number} [attempt] 已重试次数
+ */
+function scheduleCatalogRecovery(ctx, attempt) {
+  if (!ctx || typeof ctx.setTimeout !== 'function') return;
+  if (!catalogCache || !catalogCache.fellBack) return;
+  var n = attempt | 0;
+  if (n >= CATALOG_RECOVERY_MAX_ATTEMPTS) return;
+  ctx.setTimeout(function () {
+    if (!aliveFn()) return;
+    var fellBack = true;
+    try {
+      catalogCache = null;
+      var c = catalog();
+      fellBack = !!(c && c.fellBack);
+    } catch (err) {
+      log.warn('rally catalog retry threw. %s', (err && err.message) || String(err));
+    }
+    if (fellBack) {
+      scheduleCatalogRecovery(ctx, n + 1);
+      return;
+    }
+    log.info('rally catalog recovered from table fallback, reapplying targets.');
+    bus.emit(EVT.UI_REFRESH, { rebuild: 'allianceRally' });
+  }, CATALOG_RETRY_MS);
 }
 
 /**
@@ -1150,10 +1196,10 @@ function rollDateIfNeeded() {
     dailyState.pending = {};
     countSyncAt = 0;
     persistDaily();
-    // 跳日后异步补拉服务器当日计数；推迟到微任务避免在 refreshServerCounts 自身调用 roll 时重入发两笔
+    // 跳日后仍在运行才异步补拉；推迟到微任务避免在 refreshServerCounts 自身调用 roll 时重入发两笔
     if (!countSyncInFlight)
       Promise.resolve().then(function () {
-        refreshServerCounts(true);
+        if (aliveFn()) refreshServerCounts(true);
       });
   }
 }
@@ -1349,17 +1395,22 @@ function announceDailyLimit(key, label) {
     limit,
   );
   behavior.notice(
-    '「' + (label || key) + '」集结' +
+    '「' +
+      (label || key) +
+      '」集结' +
       (count >= limit ? '已达今日上限' : '暂缓加入') +
-      '（' + (usesRewards ? '奖励 ' : '加入 ') + (count ?? '-') + '/' + limit + '）',
+      '（' +
+      (usesRewards ? '奖励 ' : '加入 ') +
+      (count ?? '-') +
+      '/' +
+      limit +
+      '）',
   );
 }
 
 /**
  * 双计数目标显示今日奖励/加入，其余目标只显示加入次数。
- * 纯展示函数：不再调 rollDateIfNeeded——首次渲染（mountUI→get）早于异步读盘完成，
- * 旧实现在 UI 路径上触发日期改写+落盘尝试，弹出误报的 skip-save warn。
- * 未读回时借这次渲染补发一次加载，并显示占位符（计数读回后随面板下次刷新更新）。
+ * 未读回时补发加载并显示占位符；已读回才判跳日，避免首次渲染抢先落盘，也不在跨日后显示旧账。
  * @param {string} key 目标 key
  * @returns {string}
  */
@@ -1368,6 +1419,7 @@ function formatToday(key) {
     ensureDailyLoaded();
     return '-';
   }
+  rollDateIfNeeded();
   if (aliveFn()) refreshServerCounts(); // 打开/重刷面板时节流补拉一次（5s 单飞），跨设备加入不必等本地推送
   return todayText(dailyState, key);
 }
@@ -1460,9 +1512,10 @@ async function joinFlow(key, teamId, expireTime, label) {
   var dailyLimit = (cfg.targets[key] && cfg.targets[key].dailyLimit) | 0;
   var marchData;
   if (preset > 0) {
-    // 战斗预设整队参战：排除在途、容量按重算器校准；不可用（无兵 / 英雄全外派）跳过本次，不回退单兵
-    marchData = new Battle().plan().preset(preset).adjust().build();
-    if (!marchData.armyListNew.length) {
+    // 战斗预设整队参战：排除在途、容量按重算器校准；不可用（无兵 / 英雄全外派）跳过本次，不回退单兵。
+    // 显式 autoFill:false：保留「预设兵不可用→放弃本次」原语义，不换兵补位参战
+    marchData = new Battle().plan().preset(preset).adjust({ autoFill: false }).build();
+    if (marchTroopCount(marchData) <= 0) {
       log.info(
         'preset has no army, abandon. target=%s;teamId=%s;preset=%d',
         targetName,
@@ -1519,12 +1572,15 @@ async function joinFlow(key, teamId, expireTime, label) {
       dailyState.pending[teamId] = { key, at: Date.now() };
     }
     bumpDailyCount(key);
+    var leadArmyId = marchData.armyListNew.length
+      ? marchData.armyListNew[0].armyId
+      : (marchData.extraArmy && marchData.extraArmy.armyId) || 0;
     log.info(
       'join ok. target=%s;teamId=%s;preset=%d;armyId=%d;today=%d;limit=%d',
       targetName,
       teamId,
       preset,
-      marchData.armyListNew[0].armyId,
+      leadArmyId,
       dailyState.counts[key] | 0,
       dailyLimit,
     );
@@ -1554,29 +1610,33 @@ async function joinFlow(key, teamId, expireTime, label) {
 
 /**
  * 发送 1204 加入集结。永不 reject。
+ * 与游戏 RealNBattleModel.Join_PVP_AllianceAssembly 对齐：有补位兵时条件附 extraArmy（{armyId, armyNum}）。
  * @param {string} teamId 集结队伍 id
  * @param {object} marchData Battle 产出的 MarchData
  * @returns {Promise<Ret>} code=1204 状态码
  */
 async function sendJoin(teamId, marchData) {
-  return net.sendGuarded(
-    CMD_ASSEMBLY_JOIN,
-    {
-      marchType: MARCH_TYPE_JOIN,
-      teamId: teamId,
-      armyList: marchData.armyListNew,
-      armyListNew: marchData.armyListNew,
-      heroList: marchData.heroList,
-      trapList: marchData.trapList,
-      formation: 0,
-      formationV2: marchData.formationV2,
+  var body = {
+    marchType: MARCH_TYPE_JOIN,
+    teamId: teamId,
+    armyList: marchData.armyListNew,
+    armyListNew: marchData.armyListNew,
+    heroList: marchData.heroList,
+    trapList: marchData.trapList,
+    formation: 0,
+    formationV2: marchData.formationV2,
+  };
+  if (marchData.extraArmy && marchData.extraArmy.armyId) {
+    body.extraArmy = {
+      armyId: marchData.extraArmy.armyId,
+      armyNum: marchData.extraArmy.armyNum | 0,
+    };
+  }
+  return net.sendGuarded(CMD_ASSEMBLY_JOIN, body, {
+    onError: function (err) {
+      log.warn('join send error. teamId=%s', teamId, err);
     },
-    {
-      onError: function (err) {
-        log.warn('join send error. teamId=%s', teamId, err);
-      },
-    },
-  );
+  });
 }
 
 /**
@@ -1624,6 +1684,7 @@ function run(ctx) {
   ensureDailyLoaded();
   refreshServerCounts(); // 启动即校准服务器当日集结计数（已读回时立即发；未读回由加载回调补发）
   syncTargets(); // cfg.targets 以当前目录为准补齐（新行默认未勾选）
+  scheduleCatalogRecovery(ctx); // 表加载时序导致回落时，恢复后重推配置（pause 自动清定时器）
   ctx.on.push(CMD_PUSH_ASSEMBLY_CREATED, onAssemblyCreated);
   offMarchInfo?.();
   offMarchInfo = march.onInfo((m) => {
