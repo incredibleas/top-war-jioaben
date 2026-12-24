@@ -245,7 +245,7 @@ export async function mountUI() {
   }
 
   refreshFieldVisibility(panel); // 条件字段（fd.showIf）初始态：按当前配置把不该出现的行收起
-  refreshTreeGates(panel); // 活动型类别（CQ26印石）初始可点态；游戏符号未就绪时下面开面板还会再核一次
+  refreshTreeGates(panel); // 活动型类别（印石活动）初始可点态；游戏符号未就绪时下面开面板还会再核一次
   refreshFeatureAvailability(panel); // 功能卡片/子项的可用性（场景/战斗模式/活动闸）初始置灰态
   refreshTreeCounts(panel); // 类别 TAB 与组卡片头启用计数（on/total）初始态
 

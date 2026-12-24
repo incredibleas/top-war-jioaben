@@ -59,7 +59,7 @@ function patchKvk(overrides) {
 test('菜单清理：KVK TAB 恰好 4 张卡片且顺序/label 精确，夺宝运输已移除', () => {
   const kvkMenu = MENU.find((n) => n.id === 'kvk');
   assert.ok(kvkMenu);
-  assert.equal(kvkMenu.label, 'KVK 设置');
+  assert.equal(kvkMenu.label, '四国八国');
   assert.equal(kvkMenu.gate, 'kvkOpen');
   assert.deepEqual(
     kvkMenu.children.map((c) => c.id),
