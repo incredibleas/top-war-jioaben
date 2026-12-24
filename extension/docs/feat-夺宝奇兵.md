@@ -538,7 +538,7 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 
 **UI 精简**：删布尔/文本开关 `autoEvent/useProphet/useLucky/luckyItemWhitelist/skillPriority/pickRewardPos/useDefense/flushLastRound/roundMax/useCopy/copyPreferProphet`（`autoEvent` 语义并入「feat 运行即全自动」，P4 三项默认开、无开关）；仅留两个 `sortlist` 用户可选项：
 
-- `skillPool`（`checkable` + `offKey=skillPoolOff`，`all=SKILL_IDS` 全量 28、`resolve=skillName`）→ 生效值 = order 剔 off（`activeSortlist`）→ `cfg.skillPool`（勾选 + 拖拽优先级，pickSkill 选位 / COPY 择目标共用）；`defaults.skillPool=SKILL_IDS.slice()` 保证面板未开过时引擎也有全池。
+- `skillPool`（`checkable` + `offKey=skillPoolOff`，`all=SKILL_IDS` 全量 28、`resolve=skillName`）→ 生效值 = order 剔 off（`activeSortlist`）→ `cfg.skillPool`（勾选 + 拖拽优先级，pickSkill 选位 / COPY 择目标共用）；`defaults.skillPool=SKILL_DEFAULT_POOL`（`skills.js` 出厂族代表序：幸运降临>预料先知>完美镜像>动态隐形>毫发难伤>铜墙铁壁>自由闪现>数据转换>全量刷新>安全锁定>百战不倒>诱敌来袭>固定增强>战场变换>火线急救>天外守护，仅新账号生效、旧存档保序）保证面板未开过时引擎也有全池。
 - `luckyRewards`（`checkable` + `offKey=luckyRewardsOff`，`all=csHunt.readRewardPool()` 道具 id、`resolve` 出道具名）→ `cfg.luckyRewards`（幸运判定白名单）；池取自 `cross_treasure_pool`，经本轮新增 ACL 只读符号 `csHunt.readRewardPool()`（feat 不裸 `game.get`）。
 - `normalize` 幂等（reactor 双调 `toModuleCfg`+`configure` 不变）；`run` 日志相应精简。
 
@@ -799,22 +799,22 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 
 **日志**：`overflow-burn: burned 幸运降临(18). round=9 held 2 + 9 > 10 (family window cannot digest the rest in remaining rounds)`，sendPB 标签 `overflow-burn`；真机按 `overflow-burn` 关键字即可核对是否补烧成功。
 
-## 24. 陪跑找队退避：整池空转一圈升一档 5→10→15→20s 封顶（用户口径，2026-11-22）
+## 24. 陪跑找队退避：整池空转一圈升一档 5→10s 封顶（用户口径，2026-11-22 定档 / 2026-12-24 收顶）
 
 **旧行为**：`#joinTeam` 每拍固定 5s（`JOIN_POLL_MS`），游标走完全池自然回卷，**没有圈数计数也没有降频** —— 空场期（池里没人开车）会以 5s 一发 7530 无限持续，8 人池约每 40s 重扫一遍整池。
 
-**新口径**：以「整池走完一圈仍无可加之队」为一个升档单位，每圈 +一个 `JOIN_POLL_MS`，封顶 `JOIN_POLL_CAP_MS=20000` → **5s → 10s → 15s → 20s（此后不再增长）**。升档只在真打过 7530 且无果的链路上发生（池空 / 全无效 uid 的分支本拍不发搜索，按当前档重排、不计圈）。
+**新口径**：以「整池走完一圈仍无可加之队」为一个升档单位，每圈 +一个 `JOIN_POLL_MS`，封顶 `JOIN_POLL_CAP_MS=10000` → **5s → 10s（此后不再增长）**。升档只在真打过 7530 且无果的链路上发生（池空 / 全无效 uid 的分支本拍不发搜索，按当前档重排、不计圈）。封顶由 20s 收到 10s 的原因：名单放到 15/20+ 人后，一圈耗时 = 档位 × 人数，20s 封顶下 20 人一圈要 400s，新开的队最坏要 6~7 分钟才被轮到；收顶后减半。
 
 **实现要点**（`engine-team.js`）：
 
 - `#joinGap() = min(JOIN_POLL_MS × (#joinIdleRounds + 1), JOIN_POLL_CAP_MS)`，即档位 = 空转圈数 + 1；
 - `#joinIdleRounds`（空转圈数）+ `#joinRoundMark`（本圈锚点下标）：游标单调前移，故「本拍搜到的下标 ≤ 锚点」等价于刚走完一圈（尾部无效项被跳过而直接回绕也能命中，不依赖 `cursor===0`）；池被编辑变短（`mark >= n`）即重新锚定，不误升档；
-- **归零三处**：发出 7522 申请（已锁定目标队）、散队/换队 `#clearTeam`（新一局找队重回首档，不沿用上一局的 20s）、`stop()`；
-- 顶部的节流闸改为按当前档判定，且被推送 `#wake` 早醒时返回「本档剩余」（下限 `JOIN_GAP_FLOOR_MS=300ms` 防紧循环），不再退回 `IDLE_TICK_MS=60s` 长睡 —— 否则 20s 封顶会被 60s 兜底冲淡、升档形同虚设。
+- **归零三处**：发出 7522 申请（已锁定目标队）、散队/换队 `#clearTeam`（新一局找队重回首档，不沿用上一局的封顶档）、`stop()`；
+- 顶部的节流闸改为按当前档判定，且被推送 `#wake` 早醒时返回「本档剩余」（下限 `JOIN_GAP_FLOOR_MS=300ms` 防紧循环），不再退回 `IDLE_TICK_MS=60s` 长睡 —— 否则 10s 封顶会被 60s 兜底冲淡、升档形同虚设。
 
-**收益账**：稳态下 8 人池一圈 = 8 × 20s = 160s（旧为 40s），7530 频率降到首档的 1/4；同时保留逐成员轮转，新开车队伍最迟 160s 内会被搜到（另受 21371/21373 推送即时 `#wake` 补扫加速）。
+**收益账**：稳态下 8 人池一圈 = 8 × 10s = 80s（旧为 40s），7530 频率降到首档的 1/2；大名单下 20 人一圈 = 200s，新开车队伍最迟 200s 内会被搜到（另受 21371/21373 推送即时 `#wake` 补扫加速）。
 
-**日志**：升档时 info 一行 `join-team: pool swept N round(s) with no joinable team, back off next search to Xs (cap 20s)`；真机按 `pool swept` 关键字即可核对退避是否按档上行。
+**日志**：升档时 info 一行 `join-team: pool swept N round(s) with no joinable team, back off next search to Xs (cap 10s)`；真机按 `pool swept` 关键字即可核对退避是否按档上行。
 
 ## 25. 队伍失联自愈与启动时序（真机事故修复，2026-11-27）
 
@@ -929,12 +929,12 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 
 **报文与协议**（录制 `dashcam/store/rec/11819197501063/dashcam-rec-20261214T1812xx-夺宝材料运输.ndjson` 三份 + 18:18 长录制）：
 
-| 协议                                                | 形态与语义                                                                                                                                                  | 实证                                                              |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| 7989 GET_SNATCH_TREASURE_SHIP_INFO                  | V1 send，req `{}`；resp 直接是信息体 `{x,y,canMarch,myScore,myServerScore,receiveList,overReceive,…}`。x/y=飞船地块；myScore=个人交付材料累计；receiveList=已领个人档 specId；overReceive=已领无限宝箱次数 | 多份录制逐条                                                      |
-| 902 MARCH_WORLD_POINT（marchType=160）              | `{marchType:160,x,y,armyList:[],armyListNew:[],heroList:[],trapList:[],ext:{treasureShipNum:N}}`；N=本次运往飞船的材料数（客户端运输滑条默认全量）           | 三份录制 N=1/1/14/33；运 14/33 后 myScore 4→18→51                 |
-| 7991 RECEIVE_SNATCH_TREASURE_SHIP_REWARD            | V1 send，req `{specId}`；specId=treasure_build_personal_reward 行 id，-1=无限个人宝箱。resp `{reward}`（客户端以 reward 存在判成功）                          | 公开客户端 CSHuntController.receiveSnatchPersonalReward 逐字       |
-| 21454 SNATCH_TREASURE_SHIP_RED_POINT                | push `{redCount}`；客户端 handler `updateRewardRed(redCount)`，红点=可领个人奖励数                                                                           | 长录制 18:31 运送 33 材料后推 `{"redCount":2}`                     |
+| 协议                                     | 形态与语义                                                                                                                                                                                                 | 实证                                                         |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| 7989 GET_SNATCH_TREASURE_SHIP_INFO       | V1 send，req `{}`；resp 直接是信息体 `{x,y,canMarch,myScore,myServerScore,receiveList,overReceive,…}`。x/y=飞船地块；myScore=个人交付材料累计；receiveList=已领个人档 specId；overReceive=已领无限宝箱次数 | 多份录制逐条                                                 |
+| 902 MARCH_WORLD_POINT（marchType=160）   | `{marchType:160,x,y,armyList:[],armyListNew:[],heroList:[],trapList:[],ext:{treasureShipNum:N}}`；N=本次运往飞船的材料数（客户端运输滑条默认全量）                                                         | 三份录制 N=1/1/14/33；运 14/33 后 myScore 4→18→51            |
+| 7991 RECEIVE_SNATCH_TREASURE_SHIP_REWARD | V1 send，req `{specId}`；specId=treasure_build_personal_reward 行 id，-1=无限个人宝箱。resp `{reward}`（客户端以 reward 存在判成功）                                                                       | 公开客户端 CSHuntController.receiveSnatchPersonalReward 逐字 |
+| 21454 SNATCH_TREASURE_SHIP_RED_POINT     | push `{redCount}`；客户端 handler `updateRewardRed(redCount)`，红点=可领个人奖励数                                                                                                                         | 长录制 18:31 运送 33 材料后推 `{"redCount":2}`               |
 
 **配置表**（公开客户端 SnatchTreasureRewardNode / WorldCrossServerShipPanel 读法逐字）：
 

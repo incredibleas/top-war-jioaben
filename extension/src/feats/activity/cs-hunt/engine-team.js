@@ -37,7 +37,7 @@
  *   - 玩法模式 cfg.mode：'main'（主跑，要奖励耗次数）/ 'helper'（陪跑，op:2 不耗次数）；角色不再靠单列开关，而是 mode 驱动；
  *     面板另有各场模式矩阵（9 键 follow/main/helper）：#cfg() 按当前场次解析有效模式（格覆盖否则跟随主设置）并按 team.id 按局锁存；
  *   - 无队且不该自己开车（仅 helper）→ 逐个玩家池成员用 630 PLAYER_INFO 取名 → 7530 按名（likeName）搜该玩家创建的未满队 → 7522 申请入队（不再扫 7526）；main 一律自己建队开车；
- *     每拍只搜 1 个成员，整池空转一圈升一档退避 5→10→15→20s 封顶（#joinGap，用户口径 2026-11-22；申请到队/散队即回落首档）；
+ *     每拍只搜 1 个成员，整池空转一圈升一档退避 5→10s 封顶（#joinGap，用户口径 2026-12-24；申请到队/散队即回落首档）；
  *   - 次数不足且勾了 useBeaconWhenShort → 走通用使用物品 815 消耗定位信标(47001001) 补次数（§7-6 已报文关闭）。
  */
 import { CODE_NOT_SENT, rejectText } from '../../../core/util.js';
@@ -110,14 +110,16 @@ const INFO_REFRESH_MS = 90000;
 const TEAM_POLL_MS = 20000;
 /** @type {number} 队长兜底拉申请池（7528）的最小间隔（毫秒）：审批主路是 21374 推送，此仅节流补漏，杜绝逐拍刷屏（真机实录曾 3 秒内 95 次 7528） */
 const APPLY_LIST_POLL_MS = 20000;
+/** @type {number} 队伍人数上限（主表 max_ppl_num=5，含队长）：满员期不再排「同意」决策，等有人离队后由 7528 兜底重列再放行 */
+const TEAM_MAX_MEMBERS = 5;
 /** @type {number} 预警式防御 630 敌战力缓存鲜度窗（毫秒）：窗内同 uid 不重查，免每拍打 630；查无/异常亦缓存 0 防同一无果 uid 反复打网络 */
 const POWER_CACHE_MS = 60000;
 /** @type {number} 无队找队时按名搜队（630→7530→7522）每拍只搜 1 个池成员的最小间隔（毫秒）：游标轮转，杜绝一趟连打整池网络（2026-10-25 定 5s：单拍只发 1 次 7530，8 人池扫一圈 ~40s）。
- *   此值为**首档**：整池走完一圈仍无可加之队即升一档（+5s），封顶 JOIN_POLL_CAP_MS（用户口径 2026-11-22：5→10→15→20s）；
+ *   此值为**首档**：整池走完一圈仍无可加之队即升一档（+5s），封顶 JOIN_POLL_CAP_MS（用户口径 2026-12-24：5→10s 封顶）；
  *   发出 7522 申请或散队即回落首档。 */
 const JOIN_POLL_MS = 5000;
-/** @type {number} 找队无果退避封顶（毫秒）：空场期把 7530 频率压到首档的 1/4，又不致漏掉刚开车的队 */
-const JOIN_POLL_CAP_MS = 20000;
+/** @type {number} 找队无果退避封顶（毫秒）：封顶只翻一倍，大名单下仍能较快轮回到新开的队（用户口径 2026-12-24：10s） */
+const JOIN_POLL_CAP_MS = 10000;
 /** @type {number} 被推送早醒时「本档剩余时间」重排的下限（毫秒）：防 gap-sinceLast 接近 0 时退化成紧循环 */
 const JOIN_GAP_FLOOR_MS = 300;
 /** @type {number} 同一目标定位信标消耗的最小间隔（毫秒）：防 21375 未到时逐拍重复消耗（每次都是真道具） */
@@ -274,12 +276,13 @@ export class TeamEngine {
    * @type {boolean}
    */
   #selfReadySeen = false;
-  /** @type {Set<string>} 已成功发出 7523 决策的 uid（防同一申请重复审批；跨 7528 兜底复核去重） */
+  /** @type {Set<string>} 已获服务器受理（7523 code=0）的 uid（防同一申请重复审批；跨 7528 兜底复核去重） */
   #approved = new Set();
   /**
    * 待发送的入队申请决策队列 `uid → op`（1=同意/2=拒绝）。21374 推送为主路直接入队，7528 兜底拉取补入队；
    *   由 tick 的 #drainApplyPending 串行 await 逐条发 7523（#sendPB 同 cmd 在途去重，await 到应答即放行下一条），
    *   发送成功才移出并记入 #approved——修复旧版「同步循环连发多 7523、除首条外全被在途去重吞掉却已标已处理」致卡人。
+   *   业务拒（如满员）不记 #approved：申请仍在服务器列表，7528 兜底会重列再审，避免申请人此后再申请被永久跳过。
    * @type {Map<string, number>}
    */
   #applyPending = new Map();
@@ -639,7 +642,7 @@ export class TeamEngine {
     this.#applyPending.clear();
     this.#noArmyLoggedTeamId = '';
     this.#appliedTeamId = ''; // 队已清空，允许重新找队申请
-    this.#joinIdleRounds = 0; // 新一轮找队从首档 5s 重新起步（不沿用上局的 20s 封顶）
+    this.#joinIdleRounds = 0; // 新一轮找队从首档 5s 重新起步（不沿用上局的 10s 封顶档）
     this.#joinRoundMark = -1;
     this.#teamSince = 0;
     this.#marchRetryAt = 0;
@@ -837,6 +840,8 @@ export class TeamEngine {
   /**
    * 依 rolePool 对某申请 uid 做决策并入待发送队列（推送主路与 7528 兜底共用；幂等：已处理/已排队即跳过）。
    *   池为空=不限角色一律同意；命中池=同意；池外且勾了拒绝=拒绝；池外未勾拒绝=忽略（留在列表，不代答）。
+   *   队伍满员时不排「同意」：此时打 7523 必被服务器拒，且会把申请人误记为已处理——留给 7528 兜底
+   *   在有人离队（memberCount 回落到 <上限）后重列再审。
    * @param {string} uid 申请者 uid（字符串形态）
    */
   #queueApplyDecision(uid) {
@@ -846,11 +851,21 @@ export class TeamEngine {
     var op = 0;
     if (!pool.size || pool.has(uid)) op = 1;
     else if (cfg.rejectOutsidePool) op = 2;
+    if (op === 1 && this.#team && Number(this.#team.memberCount) >= TEAM_MAX_MEMBERS) {
+      log.debug(
+        'team full (%d/%d), hold approval for %s until a slot frees',
+        this.#team.memberCount,
+        TEAM_MAX_MEMBERS,
+        uid,
+      );
+      return;
+    }
     if (op) this.#applyPending.set(uid, op);
   }
 
   /**
-   * 串行发送待审批决策（tick 唯一消费者）：逐条 await 7523，获服务器应答（无论成败）即移出 pending 并记 #approved；
+   * 串行发送待审批决策（tick 唯一消费者）：逐条 await 7523，获服务器应答即移出 pending，**仅 code=0 才记 #approved**；
+   *   业务拒（满员/已被他队收走等）不记账，申请若仍在服务器列表，7528 兜底会重列再审，避免该玩家此后再申请被永久跳过；
    *   仅当未真正发出（在途去重 CODE_NOT_SENT/异常）时中断本轮、保留 pending 待下拍重试——杜绝旧版「连发被吞仍标已处理」致卡人。
    */
   async #drainApplyPending() {
@@ -866,7 +881,14 @@ export class TeamEngine {
       );
       if (ret.code === CODE_NOT_SENT) return; // 未真正发出（在途/异常）：保留 pending 下拍重试
       this.#applyPending.delete(uid);
-      this.#approved.add(uid); // 已获应答（含服务器拒因）即记账，避免对同一 uid 空转重发
+      if (ret.code === 0) this.#approved.add(uid);
+      else
+        log.info(
+          'apply op=%d for uid %s not accepted (code=%s), left retryable for 7528 re-list',
+          op,
+          uid,
+          ret.code,
+        );
     }
   }
 
@@ -958,7 +980,10 @@ export class TeamEngine {
     // 1) 入队申请：先串行发送已决策项（推送/兜底入队），再按节流兜底拉 7528 补漏（主路是 21374 推送，此处仅防漏推）
     if (this.#isLeader()) {
       await this.#drainApplyPending();
-      if (t.memberCount < 5 && Date.now() - this.#lastApplyListAt >= APPLY_LIST_POLL_MS) {
+      if (
+        t.memberCount < TEAM_MAX_MEMBERS &&
+        Date.now() - this.#lastApplyListAt >= APPLY_LIST_POLL_MS
+      ) {
         this.#lastApplyListAt = Date.now();
         await this.#sendPB(REQ_TEAM_APPLY_LIST, { teamId: bits.int64(t.id) }, 'fetch-apply-pool');
       }
@@ -1322,7 +1347,7 @@ export class TeamEngine {
 
   /**
    * 当前找队搜索间隔（毫秒）：首档 JOIN_POLL_MS，整池空转一圈升一档（+一档 = 又一个 JOIN_POLL_MS），
-   *   封顶 JOIN_POLL_CAP_MS（用户口径 2026-11-22：5→10→15→20s 后不再增长）。
+   *   封顶 JOIN_POLL_CAP_MS（用户口径 2026-12-24：5→10s 后不再增长）。
    *   归零时机：发出 7522 申请、散队/换队（#clearTeam）、stop。
    * @returns {number}
    */

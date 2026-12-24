@@ -123,6 +123,15 @@ export const SKILL_GROUP_IDS = SKILL_GROUPS.map(function (g) {
   return g.id;
 });
 
+/**
+ * 面板「科技池」出厂默认优先级（族代表 id，越靠前越优先；用户口径 2026-12-24 定序）：
+ *   幸运降临 > 预料先知 > 完美镜像 > 动态隐形 > 毫发难伤 > 铜墙铁壁 > 自由闪现 > 数据转换 >
+ *   全量刷新 > 安全锁定 > 百战不倒 > 诱敌来袭 > 固定增强 > 战场变换 > 火线急救 > 天外守护。
+ * 只作用于从未存过 `skillPool` 的新账号（旧存档保序不动）。
+ * @type {number[]}
+ */
+export const SKILL_DEFAULT_POOL = [18, 9, 22, 10, 26, 2, 11, 24, 23, 17, 1, 12, 19, 3, 27, 28];
+
 var MEMBER_BY_GROUP = SKILL_GROUPS.reduce(function (m, g) {
   m[g.id] = g.members;
   return m;

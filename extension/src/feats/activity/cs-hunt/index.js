@@ -41,7 +41,7 @@ import { battlePresetOptions } from '../../../core/preset-label.js';
 import { csHunt } from './api.js';
 import { TeamEngine, DEFAULT_WAIT_MIN } from './engine-team.js';
 import { ShipFlow, shipTodaySentMaterials } from './ship.js';
-import { SKILL_GROUP_IDS, groupName, skillGroupRep } from './skills.js';
+import { SKILL_DEFAULT_POOL, SKILL_GROUP_IDS, groupName, skillGroupRep } from './skills.js';
 import {
   SESSION_KEYS,
   sanitizeSessionModes,
@@ -605,7 +605,7 @@ reactor.register({
     preset: 0,
     // 夺宝飞船：材料建造（902 marchType 160）与个人奖励领取（7991）由一个总开关控制；默认关，按需开启
     shipAuto: false,
-    skillPool: SKILL_GROUP_IDS.slice(),
+    skillPool: SKILL_DEFAULT_POOL.slice(),
     // 幸运池只留 rollDice 一组勾选（键与 luckyFieldKey(rollDice) 对应）；旧 luckyPickReward/luckyCodeBox/luckyDefPVE 及全量勾选存档已废弃、不再读
     luckyRollDice: [],
   },
@@ -683,7 +683,7 @@ reactor.register({
       type: 'uidlist',
       label: '指定队员/队长名单',
       section: '组队',
-      max: 10,
+      max: 100,
       itemLabel: '玩家',
       itemCheck: true,
       placeholder: '请输入玩家UID',
