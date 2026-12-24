@@ -56,8 +56,24 @@ function uidListInnerHTML(list, fd) {
 }
 
 /**
- * 装配好友清单容器（.pc-ulist）：为每个 UID 行绑显示态↔输入态状态机（失焦反查名字，写入 friends[idx]），
- * 并接＋/×（结构性改动 → 整块重刷 + 重绑）。bind-only：假定 buildFieldsHTML 已渲染 HTML，只绑监听。
+ * 容器内是否有焦点落在输入框上（正在编辑 UID）。面板在 Shadow DOM 里，document.activeElement 只给宿主，
+ * 须取所属根的同名属性（同 rerenderFeatureCard 口径）。
+ * @param {HTMLElement} box .pc-ulist 容器
+ * @returns {boolean}
+ */
+function isEditingInside(box) {
+  const root = typeof box.getRootNode === 'function' ? box.getRootNode() : null;
+  const active =
+    (root && root.activeElement) ||
+    (typeof document !== 'undefined' ? document.activeElement : null);
+  if (!active || typeof box.contains !== 'function' || !box.contains(active)) return false;
+  return active.tagName === 'INPUT';
+}
+
+/**
+ * 装配好友清单容器（.pc-ulist）：按当前配置数组整块重画行后逐行绑状态机（显示态↔输入态、失焦反查名字），
+ * 并接＋/×（结构性改动 → 重画 + 重绑）。assemble 与 sync 同源：**行集本身就是配置数组**，导入设置 /
+ * 降级补载会整份换掉它，只绑现存行会把旧行（甚至「无玩家」占位）留在面板上（导入后名单「没过去」的成因）。
  * @param {HTMLElement} box .pc-ulist 容器
  * @param {object} ctx 字段上下文（commit 收口 save+apply+log）
  */
@@ -72,11 +88,14 @@ function mountUidList(box, ctx) {
   const arr = c[fd.key];
   const max = fd.max || 10;
   const commit = () => ctx.commit();
+  // 行内正在输入 UID 时整拍跳过：外部回写不该打断未落盘的编辑；也不能退化成「只重绑」——
+  //   同一节点会被绑两次，点一下 × 删两行、勾一次选提交两回。
+  if (isEditingInside(box)) return;
 
-  const rerender = () => {
-    box.innerHTML = uidListInnerHTML(arr, fd);
-    mountUidList(box, ctx);
-  };
+  const rerender = () => mountUidList(box, ctx);
+
+  // 整份清单重画（与首次渲染同一渲染器、同口径）：行集随配置数组走，不重画则外部换过的数组看不见
+  box.innerHTML = uidListInnerHTML(arr, fd);
 
   // ＋ / ×：结构性改动后整块重刷（索引会变，故重绑而非逐控件）
   // ＋新行带 on：itemCheck 字段缺省勾选=入池
