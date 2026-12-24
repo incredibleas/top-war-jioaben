@@ -32,6 +32,7 @@ import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
 import { activityHub } from '../../../core/activity-hub.js';
 import { createClaimRunner } from '../../../core/claim-runner.js';
+import { createDailyLedger } from '../../../core/daily-stats.js';
 
 import {
   CITY_AWARD_UI_TYPES,
@@ -70,8 +71,8 @@ let ctxRef = null;
 let detachHub = null;
 /** @type {function():void|null} hub watch 的退订 */
 let unwatchHub = null;
-/** @type {number} 本次激活已受理的领取数（面板状态行） */
-let claimedSession = 0;
+/** @type {import('../../../core/daily-stats.js').DailyLedger} 当日领取日账（9657 权威确认后计一次，跨页持久、跳日归零） */
+const claimLedger = createDailyLedger('pocketcc.daily.cityAward');
 /** @type {number} 最近一拍算出的待领数（面板状态行） */
 let pendingCount = 0;
 /** @type {Set<string>} 已打过「已知名单外同构活动」观测日志的 showUiType（每次激活重置） */
@@ -119,6 +120,7 @@ async function cycleRun() {
     if (isReceived(activity, entry.uid)) {
       runner.confirm({ cmd: CMD_CITY_GET_REWARD, aid: entry.aid, targetId: entry.uid });
       awaiting.delete(String(entry.aid) + ':' + entry.uid);
+      claimLedger.bump('claim');
       log.info('cmd 9657 confirmed. activityId=%s;targetUid=%s', entry.aid, entry.uid);
       continue;
     }
@@ -159,7 +161,6 @@ async function cycleRun() {
       const ret = await runner.claim(item);
       if (!aliveFn()) return 0;
       if (ret.status === 'ok') {
-        claimedSession++;
         awaiting.set(String(activity.id) + ':' + uid, {
           aid: activity.id,
           uid: uid,
@@ -245,6 +246,7 @@ function install(ctx) {
     log.warn('install failed: pocketcc.net unavailable.');
     return false;
   }
+  claimLedger.ensureLoaded();
   log.info('installed.');
   return true;
 }
@@ -255,7 +257,6 @@ function install(ctx) {
  */
 function run(ctx) {
   ctxRef = ctx;
-  claimedSession = 0;
   pendingCount = 0;
   seenUiTypes.clear();
   awaiting.clear();
@@ -314,9 +315,20 @@ reactor.register({
       type: 'text',
       label: '状态',
       get: function () {
-        if (awaiting.size) return '待确认 ' + awaiting.size + ' 个城市';
-        if (pendingCount > 0) return '待领 ' + pendingCount + ' 个城市';
-        if (claimedSession > 0) return '本次已领 ' + claimedSession + ' 个城市';
+        var daily = claimLedger.loaded() ? claimLedger.get('claim') : 0;
+        var today = daily > 0 ? '今日已领 ' + daily + ' 个城市' : '';
+        if (awaiting.size) {
+          return today
+            ? '待确认 ' + awaiting.size + ' 个城市 · ' + today
+            : '待确认 ' + awaiting.size + ' 个城市';
+        }
+        if (pendingCount > 0) {
+          return today
+            ? '待领 ' + pendingCount + ' 个城市 · ' + today
+            : '待领 ' + pendingCount + ' 个城市';
+        }
+        if (today) return today;
+        if (!claimLedger.loaded()) return '—';
         return '暂无待领';
       },
     },
