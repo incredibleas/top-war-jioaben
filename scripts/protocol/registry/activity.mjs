@@ -790,6 +790,21 @@ export default [
     ],
   },
   {
+    cmd: 9849,
+    dir: 'C2S',
+    note: '活动钻石购买项兑换（ACTIVITY_GOLD_BUY_ITEM，sendPBV2，{activityId,index}）；领域寻宝限购礼包弹窗的 200 钻石免费礼包',
+    src: '公开 H5 客户端 ActivityBuyGiftDiamondItem.onDiamondExchangeBtnClick：NET.sendPBV2(NRequestIdV2.ACTIVITY_GOLD_BUY_ITEM,{activityId,index})；ActivityDomainTreasureMain 把 type_para3 传给 ActivityBuyGiftPop',
+    fields:
+      'req {activityId:活动id, index:type_para3 条目下标} → resp pbAckV2.header.s=0、data.reward（游戏成功后弹 CommonRewardPanel；剩余次数读活动 extra.diamondBuyCount || extra.diamondBuyCountMap[index]）',
+    usages: [
+      {
+        name: 'CMD_ACTIVITY_GOLD_BUY_ITEM',
+        feat: 'domain-treasure-gift',
+        file: 'feats/activity/domain-treasure-gift/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 9895,
     dir: 'C2S',
     note: '26FEB 用户红包查询/领取（REQ_26FEB_RECEIVE_PERSONAL_RED_BAG，sendPBV2，{uuidStr,type}；type=1 查询不耗额度，type=2 领取）',

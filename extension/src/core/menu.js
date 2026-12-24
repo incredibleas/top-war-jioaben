@@ -145,6 +145,7 @@ export const MENU = [
           { id: 'seaTreasure', kind: 'feature', label: '海上夺宝', inlineStatus: true },
           { id: 'mechaTreasure', kind: 'feature', label: '重装母舰', inlineStatus: true },
           { id: 'domainTreasure', kind: 'feature', label: '领域寻宝', inlineStatus: true },
+          { id: 'domainTreasureGift', kind: 'feature', label: '领域寻宝礼包', inlineStatus: true },
           { id: 'maskDance', kind: 'feature', label: '假面舞会', inlineStatus: true },
           {
             id: 'superValueGift',

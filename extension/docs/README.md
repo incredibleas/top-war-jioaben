@@ -50,6 +50,7 @@
 > [`feat-红包自动领取.md`](feat-红包自动领取.md)（`src/feats/activity/red-bag/`，26FEB 联盟红包聊天边沿领取，含「841 无活动实例故不走 hub/9896」的取证状态表）、
 > [`feat-假面舞会.md`](feat-假面舞会.md)（`src/feats/activity/mask-dance/`，2026 万圣节基地宝箱领取，含「协议已实证 + 运行时缺口待探针」的取证状态表）、
 > [`feat-夺宝奇兵.md`](feat-夺宝奇兵.md)（`src/feats/activity/cs-hunt/`，事件/技能/组队/战斗装配四面板的逐行源码核验与方案定稿）、
+> [`feat-领域寻宝礼包.md`](feat-领域寻宝礼包.md)（`src/feats/activity/domain-treasure-gift/`，领域寻宝限购礼包的每日 200 钻石免费礼包自动兑换：9849 PBV2、type_para3 条目与 extra 配额口径、日戳防重与置灰规则）、
 > [`快捷攻击-XL2钢铁战车.md`](快捷攻击-XL2钢铁战车.md)（`src/feats/battle/quick-attack/index.js` 注册表 `xl2` 场景，**不是独立 feat**：我方/敌方两个钢铁战车面板按 `_isEnemy` 分流 267/268，含录制逐键对过的载荷表与「未实证项」清单）、
 > [`feat-夺宝飞船轮次.md`](feat-夺宝飞船轮次.md)（`src/feats/system/map/` 夺宝飞船 tab 轮次列，三级时间锚点 139 arrive / 21380 entry / 雪花 t0 + 38/50/61s 区间推算，含外来船锚点覆盖率实测与降级链）。
 >
