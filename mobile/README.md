@@ -195,8 +195,8 @@ adb install -r mobile/out/android/snapshot/pocketcc.apk
 
 1. **启动预取**：`bridge-mobile.js` 在 `document_start` 就拉 `latest.json` + 正文，尽量赶在 `shell.js` 取包（`document_idle`，超时 4s）之前把缓存备好；
 2. 决策 `pickBundle` → 下载正文 → `verifyIntegrity`（SHA-256 比对 + ECDSA P-256 验签）→ **两关全过才写 IndexedDB**，任何不匹配一律丢弃并记 `sha-mismatch`/`sig-mismatch`（清单缺 `sig` 记 `no-sig`，不回落 HMAC）；
-3. 壳 exec 成功后发 `update-cmd: check`（受 60s 最小间隔、自动检查开关与熔断约束）；新包**重启 App 生效**（运行期不热替换）；
-4. 页面常驻每 4 小时轮询一次；面板「立即检查」走 `refresh`（force，绕过熔断与最小间隔）；连续 3 次失败熔断，`refresh` 可复活。
+3. 壳 exec 成功后发 `update-cmd: check`（受 60s 最小间隔与自动检查开关约束）；新包**重启 App 生效**（运行期不热替换）；
+4. 页面常驻每 4 小时轮询一次；面板「立即检查」走 `refresh`（force，绕过最小间隔并清掉「同一份坏正文不再重下」记忆）；检查不因连续失败而停摆，下一轮照常重试。
 
 ## APK 在线更新
 

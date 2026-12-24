@@ -22,11 +22,9 @@ import {
   STATE_KEY,
   WAKE_MIN_INTERVAL_MS,
   assertUrl,
-  bumpFuse,
   chooseReady,
   configured,
   digestHex,
-  fuseState,
   identityOf,
   isIntegrityReason,
   isRevoked,
@@ -35,8 +33,10 @@ import {
   parseShell,
   pendingIdentity,
   pickBundle,
+  rejectKeyOf,
   shellUrl,
   shouldCheck,
+  shouldRememberReject,
   tagsFor,
   verifyCachedBundle,
   verifyIntegrity,
@@ -67,8 +67,14 @@ const PROBE_RETRY_MS = 5000;
 /** @type {number} 串行打开时单个标签等待加载完成的上限（毫秒） */
 const TAB_LOAD_TIMEOUT_MS = 10000;
 
-/** @type {{autoCheck:boolean, dismissedId:string, blockedId:string, shellDismissedId:string}} 升级偏好（全局，冷启动 SW 也要读得到）；两个「版本号」位现在按**发布身份**记账（快照通道下同号不同摘要互不误伤） */
-let pref = { autoCheck: true, dismissedId: '', blockedId: '', shellDismissedId: '' };
+/** @type {{autoCheck:boolean, dismissedId:string, blockedId:string, shellDismissedId:string, rejected:{key:string, reason:string}}} 升级偏好（全局，冷启动 SW 也要读得到）；两个「版本号」位现在按**发布身份**记账（快照通道下同号不同摘要互不误伤）；rejected 记「上次验签没过的那一条清单条目」，仅用于跳过同一份坏正文的重复下载 */
+let pref = {
+  autoCheck: true,
+  dismissedId: '',
+  blockedId: '',
+  shellDismissedId: '',
+  rejected: { key: '', reason: '' },
+};
 
 /** @type {object} 对外快照（面板/角标/欢迎页共用；字段口径见 snapshot()） */
 let snap = {
@@ -81,7 +87,6 @@ let snap = {
   readySha: '',
   pendingId: '',
   checkedAt: 0,
-  failCount: 0,
   lastErr: '',
   notes: '',
   // 壳更新提醒（shell.json）的已拉取事实：与远程体状态机无关，失败也不改上面任何字段
@@ -192,13 +197,16 @@ async function loadOnce() {
         blockedId: String(p.blockedId || p.blockedVer || ''),
         // 壳提醒的「稍后」按发布身份记账（快照通道下同号换包仍会再提），与远程体的 dismissedId 互不静默
         shellDismissedId: String(p.shellDismissedId || ''),
+        rejected:
+          p.rejected && typeof p.rejected === 'object'
+            ? { key: String(p.rejected.key || ''), reason: String(p.rejected.reason || '') }
+            : { key: '', reason: '' },
       };
     }
     const s = o[STATE_KEY];
     if (s && typeof s === 'object') {
       snap = Object.assign(snap, s, {
         checkedAt: Number(s.checkedAt) || 0,
-        failCount: Math.max(0, Number(s.failCount) || 0),
         shellLatest: String(s.shellLatest || ''),
         shellLatestId: String(s.shellLatestId || ''),
         shellFile: String(s.shellFile || ''),
@@ -208,6 +216,8 @@ async function loadOnce() {
       // pendingVer / sha256 不是当前快照的字段（状态口径是 pendingId / runningSha / readySha），读进来即抹掉，不让废弃键长青
       delete snap.pendingVer;
       delete snap.sha256;
+      // failCount 是旧版熔断计数：口径已废弃（检查永不因失败停摆），读到即抹掉，不让它随 publish 重新落盘
+      delete snap.failCount;
     }
   } catch (e) {
     console.warn('[pocketcc bg] update state load failed', e);
@@ -231,7 +241,6 @@ function snapshot() {
     dismissedId: pref.dismissedId,
     blockedId: pref.blockedId,
     shellDismissedId: pref.shellDismissedId,
-    fuseTripped: fuseState(snap.failCount).tripped,
     revoked: isRevoked(snap.reason),
   });
 }
@@ -373,11 +382,11 @@ async function serveBundle(prefer) {
 }
 
 /**
- * 记一轮成功：失败计数清零、检查时刻刷新，并按是否真下载了新版落到 ready/uptodate。
+ * 记一轮成功：检查时刻刷新，并按是否真下载了新版落到 ready/uptodate。
+ * 成功即清「被拒条目」记忆——通道恢复可用后，历史拒绝不该再影响任何后续发布。
  * @param {string} reason 决策原因
  */
 function roundOk(reason) {
-  snap.failCount = bumpFuse(snap.failCount, true);
   snap.checkedAt = Date.now();
   snap.reason = reason;
   snap.lastErr = '';
@@ -387,51 +396,43 @@ function roundOk(reason) {
       : isRevoked(reason)
         ? STATE.FAILED
         : STATE.UPTODATE;
+  if (pref.rejected.key) {
+    pref.rejected = { key: '', reason: '' };
+    void savePref();
+  }
 }
 
 /**
- * 记一轮失败：推进熔断计数，达到阈值即停用远程通道（下轮 alarms 自愈或由手动检查复活）。
+ * 记一轮失败：只刷新检查时刻与失败原因，不设任何跨轮闸门——下一轮照常检查、照常重试。
  * 网络类只 info，验签类必须 warn——后者是被篡改的唯一信号。
  * @param {Error} e 带 reason 的错误
  */
 function roundFail(e) {
   const reason = (e && e.reason) || 'network';
-  snap.failCount = bumpFuse(snap.failCount, false);
   snap.checkedAt = Date.now();
   snap.state = STATE.FAILED;
   snap.reason = reason;
   snap.lastErr = why(e);
-  const fuse = fuseState(snap.failCount);
   if (isIntegrityReason(reason)) {
     console.warn('[pocketcc bg] update integrity rejected (%s): %s', reason, snap.lastErr);
   } else {
     console.info('[pocketcc bg] update check failed (%s): %s', reason, snap.lastErr);
   }
-  if (fuse.tripped) {
-    console.warn('[pocketcc bg] update channel fused after %d consecutive failures', fuse.fails);
-    snap.reason = 'fused';
-  }
 }
 
 /**
  * 跑一轮检查：清单 → 决策 → 下载 → 验签 → 只写缓存（不碰正在运行的代码）。
- * @param {{force?:boolean}} [opts] force：手动检查/启动补检，绕过熔断与自动开关
+ * 检查永不因历史失败而停摆：每一轮都真去拉一次清单（4h 定时 + 唤醒闸 60s 已是天然限流），
+ * 唯一的「刹车」是同一份验签未过的正文不重复下载——发布端任意字段变化即自动重试。
  * @returns {Promise<object>} 新快照
  */
-function runCheck(opts) {
-  const force = !!(opts && opts.force);
+function runCheck() {
   if (checking) return checking;
   checking = (async () => {
     await loadOnce();
     if (!configured()) {
       snap.state = STATE.UNCONFIGURED;
       snap.reason = 'unconfigured';
-      return publish();
-    }
-    const fuse = fuseState(snap.failCount);
-    if (fuse.tripped && !force) {
-      snap.state = STATE.FAILED;
-      snap.reason = 'fused';
       return publish();
     }
     snap.state = STATE.CHECKING;
@@ -457,9 +458,25 @@ function runCheck(opts) {
         // 快照通道下同一版本号可能挂着好几份正文，故带 file 精确定位标签（按 file 找不着自动回落按版本）
         const tags = tagsFor(latest, d.ver, d.file);
         if (!tags.sha256 || !tags.sig) throw fail(`no integrity tag for v${d.ver}`, 'no-tag');
+        const key = rejectKeyOf(d.ver, tags.sha256, tags.sig);
+        // 同一条目上一轮已验签不过：清单照拉、时刻照记，但不再重复下载同一份正文；
+        // 沿用上次的失败归类，玩家侧横幅与日志口径保持「校验未通过」而不是一句看不懂的新词。
+        if (pref.rejected.key && pref.rejected.key === key) {
+          throw fail(
+            `same rejected bundle v${d.ver} not re-downloaded`,
+            pref.rejected.reason || 'no-sig',
+          );
+        }
         const text = await timedText(fileUrl, BUNDLE_TIMEOUT_MS, 'bundle');
         const v = await verifyIntegrity(text, d.ver, tags);
-        if (!v.ok) throw fail(`verify ${v.reason}`, v.reason || 'no-crypto');
+        if (!v.ok) {
+          const reason = v.reason || 'no-crypto';
+          if (shouldRememberReject(reason)) {
+            pref.rejected = { key: key, reason: reason };
+            void savePref();
+          }
+          throw fail(`verify ${reason}`, reason);
+        }
         cached = {
           v: CACHE_SCHEMA,
           ver: d.ver,
@@ -478,9 +495,8 @@ function runCheck(opts) {
         snap.notes = String(latest.notes || '');
         roundOk(d.reason);
       } else {
-        // block-shell / block-unsupported：清单已停止支持本机，属人为吊销而非故障，不计入熔断
+        // block-shell / block-unsupported：清单已停止支持本机，属人为吊销而非故障，下轮照常重查直到发布端放宽
         snap.checkedAt = Date.now();
-        snap.failCount = 0;
         snap.state = STATE.FAILED;
         snap.reason = d.reason;
         snap.lastErr = '';
@@ -505,7 +521,7 @@ function runCheck(opts) {
 /**
  * 拉壳更新清单（shell.json），把「最新壳版本 / zip 相对路径 / 说明」写进快照。
  * 这是季度级的软提醒，与远程体状态机完全解耦：失败只 console.debug，
- * 不写 lastErr、不计 failCount、不改 state——shell.json 缺失/损坏绝不能连累远程体升级。
+ * 不写 lastErr、不动 state——shell.json 缺失/损坏绝不能连累远程体升级。
  * @param {{force?:boolean}} [opts] force：面板手动检查跳过 12h 软闸；失败不记 shellCheckedAt，随下轮 alarm 重试
  * @returns {Promise<object>} 当前快照
  */
@@ -567,13 +583,19 @@ async function runCmd(cmd, args) {
   await loadOnce();
   const a = args || {};
   if (cmd === 'state') return snapshot();
-  // refresh：面板上的手动检查，一定真去拉一次清单；check：壳 exec 后的例行补检，受最小间隔与熔断约束，不把每次刷新页面都变成一次 OSS 请求
+  // refresh：面板上的手动检查，连带强拉壳清单；check：壳 exec 后的例行补检。两者都真去拉一次清单，
+  // 频率由 alarms（4h）与唤醒闸（60s）控制——检查本身不因历史失败而停摆。
   if (cmd === 'refresh') {
+    // 手动检查＝人工否决自动刹车：清掉「同一份不再重下」的记忆，当场再试一次（发布端修好了但没换键时也有出路）
+    if (pref.rejected.key) {
+      pref.rejected = { key: '', reason: '' };
+      await savePref();
+    }
     // 壳清单与远程体并行强拉：两者互不阻塞，任一侧失败不影响另一侧
     runShellCheck({ force: true }).catch(() => {});
-    return runCheck({ force: true });
+    return runCheck();
   }
-  if (cmd === 'check') return runCheck({});
+  if (cmd === 'check') return runCheck();
   if (cmd === 'clear') {
     await dropCache();
     snap.state = configured() ? STATE.IDLE : STATE.UNCONFIGURED;
@@ -654,7 +676,7 @@ function wakeCheck(opts) {
       ) {
         return undefined;
       }
-      return runCheck({});
+      return runCheck();
     })
     .catch((e) => console.info('[pocketcc bg] wake check skipped:', why(e)));
 }
@@ -926,7 +948,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm && alarm.name === ALARM) {
-    runCheck({});
+    runCheck();
     runShellCheck({});
   }
   if (alarm && alarm.name === WD_ALARM) wdCheck();

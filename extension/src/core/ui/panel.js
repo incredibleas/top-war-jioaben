@@ -570,7 +570,6 @@ export function updateSysBody(s, r, view = 'main') {
     : SOURCE_ZH.none;
   const ready = s.readyVer ? `v${identityOf(s.readyVer, s.readySha)}` : SOURCE_ZH.none;
   const pending = s.pendingId ? `v${s.pendingId}（刷新即生效）` : '无';
-  const fuse = s.fuseTripped ? '（连续失败已暂停，手动检查可恢复）' : '';
   // 正式用户不显示这一行（对他们是常量、是噪音）；非正式通道必须显形，免得把 dev 包当正式版排查问题
   const chan =
     CHANNEL_NAME === 'release'
@@ -618,7 +617,7 @@ export function updateSysBody(s, r, view = 'main') {
     hostRow +
     row(
       '最近检查',
-      `${fmtCheckedAt(s.checkedAt)}${s.lastErr ? ' · 失败：' + s.lastErr : ''}${fuse}`,
+      `${fmtCheckedAt(s.checkedAt)}${s.lastErr ? ' · 失败：' + s.lastErr : ''}`,
       s.lastErr || '',
     ) +
     `<label class="pc-row"><span>自动检查更新</span><input type="checkbox" class="pc-fchk pc-upd-auto"${
