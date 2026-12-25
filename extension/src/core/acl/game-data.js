@@ -2731,6 +2731,42 @@ export const gameData = {
     return null;
   },
   /**
+   * 猛犸突袭「当前有没有场次」的零发包权威态投影（与游戏世界图 BOSS 节点显隐判据同源）。
+   * 源码锚点 CQ26DBWorldNode.updateUI 逐字：节点仅在
+   *   `getTowerInfo(DEFENSE_BOSS).status > PBEnumSeriesFrostTowerStatus_NOT_OPEN` **且**
+   *   `defenseBossData.turnStatus ∉ {None, Over}` 时显示；游戏随后只在点开该面板才发 2171。
+   * 两路内存源：
+   *   `ctrl.defenseBossData.turnStatus`（ICQ26DefenseBossStatus 0..5，由 push 22031 onPushInfoChange 维护）；
+   *   `ctrl.info.towerInfoList[towerId=2].status`（PBEnumSeriesFrostTowerStatus 0..4，由 22002/22003/22008 维护，
+   *   22031 的 updateTempInfo 也会增量合并）。
+   * 报文实证 12-25 录制：无场次期 22002 push 里 towerId=2 为 `status:1`（NOT_OPEN）、22031 push
+   *   `turnStatus:0`，同窗 2171 空请求被服务器按 s=3/common_159995 硬拒。
+   * @returns {{turnStatus:number,towerStatus:number}|null} turnStatus∈0..5；towerStatus=-1 表示 info 里
+   *   尚无该塔条目（INIT 未达，无从判定）；控制器/defenseBossData 不可用回 **null**（调用方降级为直接读 2171）
+   */
+  cq26DbTurnState() {
+    var p = this._cq26();
+    var ctrl = p ? p.ctrl : null;
+    var db = ctrl ? ctrl.defenseBossData : null;
+    if (!db) return null;
+    var ts = Number(db.turnStatus);
+    if (!(ts >= 0 && ts <= 5)) ts = 0;
+    var tw = -1;
+    var info = ctrl.info;
+    var list = info ? info.towerInfoList : null;
+    if (Array.isArray(list)) {
+      for (var i = 0; i < list.length; i++) {
+        var t = list[i];
+        if (!t || Number(t.towerId) !== 2) continue;
+        var st = Number(t.status);
+        if (st >= 0 && st <= 4) tw = st;
+        break;
+      }
+    }
+    // 刻意新建标量对象、不外泄游戏 defenseBossData/info 引用（同 cq26DbTowerPos 口径）
+    return { turnStatus: ts, towerStatus: tw };
+  },
+  /**
    * 猛犸突袭「波次奖励」配置行投影（`series_frost_monsterReward`，只取 id/wave 两列）。
    * 源码锚点 CQ26DBMainRewardCell.sendToGetReward 逐字：整表遍历，`wave>0 && wave<=selfServerDefWave &&
    *   selfGainWaveRewardSpecIdList.indexOf(id)<0` 者入 2178 的 `waveRewardSpecIdList`（一次打包全领，
