@@ -195,18 +195,18 @@ test('enter 172 野怪：固定驻留 driveStayMonsterMs，不重路由', () => 
   assert.equal(p.workDeadline, 0);
 });
 
-test('enter 173 井：非空井最短驻留 2s，默认上限 8s，可配置但不能低于最短驻留', () => {
+test('enter 173 井：非空井最短驻留 4s，默认上限 8s，可配置但不能低于最短驻留', () => {
   const f = facts();
   const p = enter(C.PAB_RESOURCE, f);
   assert.equal(p.workMode, 'empty');
-  assert.equal(p.workUntil, f.now + 2000);
+  assert.equal(p.workUntil, f.now + 4000);
   assert.equal(p.workDeadline, f.now + 8000);
   for (const [resourceDwellMs, expected] of [
     [12000, 12000],
-    [1000, 2000],
+    [1000, 4000],
   ]) {
     const configured = enter(C.PAB_RESOURCE, { ...f, d: { resourceDwellMs } });
-    assert.equal(configured.workUntil, f.now + 2000);
+    assert.equal(configured.workUntil, f.now + 4000);
     assert.equal(configured.workDeadline, f.now + expected);
   }
 });
@@ -220,8 +220,9 @@ test('tick 173 井：从到达起按未领取件数动态驻留，未知或仅�
     const s = enter(C.PAB_RESOURCE, f);
     for (const [unclaimed, ms] of [
       [0, limit],
-      [1, 2000],
-      [3, 3500],
+      [1, 4000],
+      [3, 4000],
+      [4, 4300],
       [8, 7500],
       [9, Math.min(limit, 8300)],
       [20, limit],

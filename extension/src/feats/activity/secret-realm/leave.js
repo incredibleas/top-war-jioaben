@@ -7,6 +7,7 @@ import {
   TABLE_BEAST,
 } from './constants.js';
 import { goalComplete } from './pilot-select.js';
+import { sortPetsForExit } from './leave-pets.js';
 
 const WATCH_MS = 1000;
 const IDLE_MS = 30000;
@@ -112,11 +113,19 @@ export class LeaveEngine {
       const quality = raw == null || raw === '' ? NaN : Number(raw);
       if (!Number.isSafeInteger(quality) || quality <= 0) return null;
       ids.add(id);
-      rows.push({ id: pet.id, quality });
+      rows.push({
+        id: pet.id,
+        quality,
+        mainBuff: pet.mainBuff,
+        baseBuff: pet.baseBuff,
+        potential: pet.potential,
+      });
     }
-    // 同品质依靠稳定排序保留背包顺序，并保留原始 Int64 供 protobuf 编码。
-    rows.sort((a, b) => b.quality - a.quality);
-    return rows.slice(0, capacity).map((p) => p.id);
+    // 未开智能筛选保持旧口径；同品质稳定排序保留背包顺序，并保留原始 Int64 供 protobuf 编码。
+    const sorted = env.cfg().leave?.smart
+      ? sortPetsForExit(rows, env.cfg().leave.armyOrder)
+      : rows.sort((a, b) => b.quality - a.quality);
+    return sorted.slice(0, capacity).map((p) => p.id);
   }
 
   #stillCurrent(original, checkTrigger) {
