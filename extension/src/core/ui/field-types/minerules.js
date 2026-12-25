@@ -58,8 +58,7 @@ function mineRulesInnerHTML(list, fd, cfg) {
     `<span class="pc-rngtitle">${escAttr(fd.label || '采集规则')}</span>` +
     `<button class="pc-mradd" type="button" title="添加一条规则" aria-label="添加一条规则">＋</button>` +
     `</div>` +
-    (rows ||
-      '<div class="pc-rnghint">未添加规则 = 不采集；点＋添加的行即生效，同时会暂停总开关，配好后手动重新打开</div>') +
+    (rows || '<div class="pc-rnghint">空 = 不采集；加行即生效，总开关会暂停、需手动恢复</div>') +
     (fd.hint ? `<div class="pc-rnghint">${escAttr(fd.hint)}</div>` : '')
   );
 }

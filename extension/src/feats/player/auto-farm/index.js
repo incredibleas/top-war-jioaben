@@ -2066,7 +2066,7 @@ reactor.register({
       type: 'farmrules',
       familyOptions: RULE_OPTS.familyOptions,
       presetOptions: RULE_OPTS.presetOptions,
-      hint: '一行=一支队伍匹配资源：优先级 种类（遗迹>机械>普通）>家族（雷神>石油=粮食>金矿）>等级；发现更优会撤田换田，遗迹田站上后永不撤回。',
+      hint: '一行=一队：优先级 种类（遗迹>机械>普通）>家族（雷神>石油=粮食>金矿）>等级；更优则换田，遗迹田永不撤。',
       // 地图级（不是赛季级）：KVK 图上没有遗迹田，机械/普通都有；永恒八国整季可来回切图，渲染时动态取值
       get kvkMap() {
         return onKvkMap();

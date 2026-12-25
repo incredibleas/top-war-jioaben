@@ -205,11 +205,8 @@ function farmRulesInnerHTML(list, fd) {
     `<button class="pc-fradd" type="button" title="添加一支队伍" aria-label="添加一支队伍">＋</button>` +
     `</span>` +
     `</div>` +
-    (rows ||
-      '<div class="pc-rnghint">未添加队伍 = 不下田；点＋添加的行即生效，同时会暂停总开关，配好后手动重新打开</div>') +
-    (kvkMap
-      ? '<div class="pc-rnghint">KVK 地图没有遗迹田（遗迹只由本服图刷新）：遗迹不可选，机械/普通照常</div>'
-      : '') +
+    (rows || '<div class="pc-rnghint">空 = 不下田；加行即生效，总开关会暂停、需手动恢复</div>') +
+    (kvkMap ? '<div class="pc-rnghint">KVK 图无遗迹田，遗迹不可选</div>' : '') +
     (fd.hint ? `<div class="pc-rnghint">${escAttr(fd.hint)}</div>` : '')
   );
 }
