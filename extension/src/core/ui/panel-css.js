@@ -1371,7 +1371,8 @@ export const PANEL_CSS = `
     .pc-upd-btns .pc-btn{margin-top:10px;width:auto;flex:1;padding:6px 0;}
         /* 壳更新是主操作：独占一整行置顶，检查/清除两个次要按钮留在下一行平分宽度 */
     .pc-upd-btns .pc-upd-shell{flex:1 1 100%;}
-    /* 卡内二次确认（更新刷新/清除、设置导入）：不再弹独立对话框，原位展开并在确认区里给出取消/确认 */
+    /* 二次确认：更新刷新/清除仍在卡内原位展开；设置导入改为卡内 dialog 弹窗（见下 .pc-cfg-confirm），
+       两者共用 .pc-inlineconfirm 的内容结构与提示条 */
     .pc-inlineconfirm{margin-top:10px;padding:10px 11px;border-radius:10px;
       border:1px solid rgba(var(--pc-w),.14);background:rgba(var(--pc-w),.03);}
     .pc-inlineq{margin:0 0 8px;font-size:var(--pc-fs-l2);font-weight:600;color:var(--pc-title);line-height:1.4;}
@@ -1379,7 +1380,14 @@ export const PANEL_CSS = `
     .pc-inlineconfirm .pc-dlgbanner:last-child{margin-bottom:0;}
     .pc-inlineconfirm .pc-inlineacts{margin-top:10px;}
     .pc-inlineconfirm .pc-inlineacts .pc-btn{margin-top:0;}
-    .pc-cfg-confirm[hidden]{display:none;}
+    /* 设置导入确认：原生 dialog 进 top layer（同等级区间弹层先例），模态遮罩由 ::backdrop 画，
+       点外/Esc 由 wire.js 收起；内容盒沿用 .pc-inlineconfirm 但按浮窗规格抬高对比与投影 */
+    .pc-cfg-confirm{width:min(320px,calc(100vw - 28px));max-width:none;padding:0;margin:auto;border:0;
+      background:transparent;color:inherit;font:inherit;}
+    .pc-cfg-confirm::backdrop{background:rgba(6,8,12,.62);}
+    .pc-cfg-confirm .pc-inlineconfirm{margin-top:0;box-sizing:border-box;width:100%;
+      border:1px solid rgba(var(--pc-w),.16);background:var(--pc-surf-lv);color:var(--pc-fg);
+      border-radius:12px;padding:12px 13px;box-shadow:0 14px 34px rgba(0,0,0,.55);}
     /* 设置备份卡（沿用 .pc-upd-btns 的并排按钮）：说明行弱一点，状态行回显文件名与项数；
        文件名一串不短，word-break 保证窄面板里也能看完；失败态转红（与 .pc-btn-danger 同族色）*/
     .pc-cfg-hint{font-size:var(--pc-fs-s1);line-height:1.5;opacity:.65;}

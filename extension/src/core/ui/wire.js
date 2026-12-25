@@ -510,7 +510,8 @@ function saveTextFile(name, text) {
 /**
  * 「设置备份」交互：导出=读配置 blob → 套信封 → 页面内下载；导入=选文件 → 纯函数校验 → 卡内二次确认
  *   → 整块写回配置 blob → 重读盘并全量重推（即时生效，不必刷页）。
- * 确认区在设置备份卡内原位展开（[data-cfg-confirm]），不再走独立弹窗或原生 confirm。
+ * 确认走卡内 `<dialog>` 模态弹窗（[data-cfg-confirm]，同等级区间弹层的 top-layer 先例）：
+ *   卡内原位展开会被面板滚动埋掉（选完文件看不见确认区），弹窗则始终居中在视口。
  * 全部发生在 MAIN 侧，不动壳；判据（命名、信封、逐键取舍）一律在 core/settings-io.js，本处只做 I/O 与播报。
  * 元素一律现查不缓存：面板整块重建（mountUI 重挂）后旧引用会指向孤儿节点，现查最多得到 null 而不报错。
  * @param {Element} panel 面板根元素
@@ -524,23 +525,25 @@ function wireSettings(panel) {
   /** 卡内导入确认区元素（现查） */
   const confirmBox = () => panel.querySelector('[data-cfg-confirm]');
 
-  /** 收起导入确认区并清空暂存 */
+  /** 收起导入确认弹窗并清空暂存（close 事件里还会兜一次 pendingImport 清理） */
   const hideConfirm = () => {
     pendingImport = null;
     const box = confirmBox();
     if (box) {
-      box.hidden = true;
+      if (typeof box.close === 'function' && box.open) box.close();
+      else box.removeAttribute('open');
       box.innerHTML = '';
     }
   };
 
-  /** 在卡内展开导入确认区，并把焦点放到取消按钮（避免回车误触覆盖） */
+  /** 打开导入确认弹窗，并把焦点放到取消按钮（避免回车误触覆盖） */
   const showConfirm = (pending) => {
     pendingImport = pending;
     const box = confirmBox();
     if (!box) return;
     box.innerHTML = renderImportConfirm(pending);
-    box.hidden = false;
+    if (typeof box.showModal === 'function') box.showModal();
+    else box.setAttribute('open', ''); // 老宿主无 dialog 模态能力：退化为流内展开（仍可点按钮）
     const cancel = box.querySelector('[data-cfg-act="cancel-import"]');
     if (cancel && typeof cancel.focus === 'function') cancel.focus({ preventScroll: true });
   };
@@ -625,7 +628,7 @@ function wireSettings(panel) {
   };
 
   /**
-   * 导入校验：统一在设置备份卡内展开确认区（带覆盖范围与跨账号提醒，不落盘）。
+   * 导入校验：统一弹出设置备份卡内的确认弹窗（带覆盖范围与跨账号提醒，不落盘）。
    * 统一走这条路径，不再退回原生 confirm。
    * @param {File} file 选中的备份件
    * @returns {Promise<void>}
@@ -650,7 +653,6 @@ function wireSettings(panel) {
       curUid: cur,
       parsed,
     });
-    setStatus(`已读取 ${items} 项设置，等待确认`);
   };
 
   /** 打开备份文件选择器（卡内导入入口；文件输入在卡内） */
@@ -660,6 +662,27 @@ function wireSettings(panel) {
     file.value = ''; // 清掉上一次的选择：否则连选同一个文件不再触发 change
     file.click();
   };
+
+  // 弹窗自身的收起路径（Esc / 点遮罩）与「取消」按钮同口径：清暂存、不落盘。
+  // cancel/close 不冒泡，只能直绑 dialog 元素；常驻卡不重建，wireSettings 重挂时重新绑定。
+  const cfgDlg = panel.querySelector('[data-cfg-confirm]');
+  if (cfgDlg) {
+    const cancelImport = () => {
+      if (!pendingImport) return;
+      hideConfirm();
+      setStatus('已取消，未改动任何设置');
+    };
+    cfgDlg.addEventListener('cancel', (e) => {
+      e.preventDefault(); // 阻止 UA 默认收起：统一走 hideConfirm，保证暂存与文案清理同一路径
+      cancelImport();
+    });
+    cfgDlg.addEventListener('click', (e) => {
+      if (e.target === cfgDlg) cancelImport(); // 点在 ::backdrop 区域（dialog 自身无内容处）
+    });
+    cfgDlg.addEventListener('close', () => {
+      pendingImport = null;
+    });
+  }
 
   panel.addEventListener('click', (e) => {
     const el =
