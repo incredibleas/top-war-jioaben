@@ -68,18 +68,29 @@ function hasMarchTargeting(marches, x, y, marchPolicy) {
   return false;
 }
 
+// 仅缩短平台中转时的本地重评间隔，地图请求仍走原有视野节流。
+export function platformRetryMs(win, normalMs) {
+  if (win.mode === 'open') return Math.min(normalMs, 1500);
+  if (win.leftMs < 15000) return Math.min(normalMs, 2000);
+  if (win.leftMs <= 60000) return Math.min(normalMs, 3000);
+  return normalMs;
+}
+
 /**
- * 资源点成本打分（竞品 `r(p, n)`）：越小越"顺路"，选点键 `iNum - r` 越大越好。
- *   `r(p, n) = d(p,起点)/2 + d(p,未领奖BOSS)/5 + (n ? d(p,无香肠店)/6 : 0)`
+ * 资源点成本打分：越小越顺路。临近开打提高目标 BOSS 的方向权重。
  * @param {{x:number,y:number}} p
- * @param {{startPoint:{x:number,y:number}, firstUnrewardedBoss?:{x:number,y:number}|null, nearestNoSausageShop?:{x:number,y:number}|null}} ctx
+ * @param {{startPoint:{x:number,y:number}, firstUnrewardedBoss?:{x:number,y:number}|null, bossLeftMs?:number, nearestNoSausageShop?:{x:number,y:number}|null}} ctx
  * @returns {number}
  */
 export function resourceCost(p, ctx) {
   const s = ctx.startPoint || {};
   let r = dist(p.x, p.y, s.x, s.y) / 2;
   const boss = ctx.firstUnrewardedBoss;
-  if (boss) r += dist(p.x, p.y, boss.x, boss.y) / 5;
+  if (boss) {
+    const left = ctx.bossLeftMs > 0 ? ctx.bossLeftMs : Infinity;
+    const divisor = left < 180000 ? 2 : left <= 300000 ? 3 : left <= 600000 ? 4 : 5;
+    r += dist(p.x, p.y, boss.x, boss.y) / divisor;
+  }
   const shop = ctx.nearestNoSausageShop;
   if (shop) r += dist(p.x, p.y, shop.x, shop.y) / 6;
   return r;
@@ -93,7 +104,7 @@ export function resourceCost(p, ctx) {
  * @param {{
  *   startPoint:{x:number,y:number}, serverTimeSec:number, minNum?:number, maxDist?:number,
  *   isRoundOpen:(esrId:number)=>boolean, marches?:Array, marchedList?:Array, marchPolicy?:number,
- *   firstUnrewardedBoss?:{x:number,y:number}|null, nearestNoSausageShop?:{x:number,y:number}|null,
+ *   firstUnrewardedBoss?:{x:number,y:number}|null, bossLeftMs?:number, nearestNoSausageShop?:{x:number,y:number}|null,
  *   hopMaxDist?:number, preferStrong?:boolean, roundTier?:(esrId:number)=>number,
  *   isExhausted?:(x:number,y:number)=>boolean,
  *   isHot?:(x:number,y:number)=>boolean,

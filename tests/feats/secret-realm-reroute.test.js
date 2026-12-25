@@ -610,6 +610,50 @@ test('平台直转 209 后不再撞台，中转按往返耗时和安全性换点
   }
 });
 
+test('最近档直接换台：解围平台仍排除在途，行军取消后可作为最后候选', async (t) => {
+  const tiles = [
+    tile(50, 50, C.PAB_BOSS_PLANE, [{ uid: '222' }], 22),
+    tile(54, 50, C.PAB_BOSS_PLANE, [], 22),
+    tile(55, 50, C.PAB_BOSS, [], 21),
+  ];
+  const rig = await boot(t, {
+    drive: { bossEngage: 'evade', planePolicy: 1 },
+    base: { pointType: C.PAB_BOSS_PLANE },
+    tiles,
+    bossList: [{ pos: { x: 55, y: 50 }, state: 21, stateEndTime: FB + 600000, bossId: 9003 }],
+  });
+  try {
+    rig.eng.onWarnPush({ data: { num: 1 } });
+    await rig.wake();
+    assert.deepEqual(
+      marches(rig.sent).map((s) => s.data),
+      [{ x: 54, y: 50 }],
+    );
+    rig.eng.onWarnPush({ data: { num: 0 } });
+    rig.base.startPoint = { x: 54, y: 50 };
+    tiles[0] = tile(50, 50, C.PAB_BOSS_PLANE, [], 22);
+    tiles[1] = tile(54, 50, C.PAB_BOSS_PLANE, [{ uid: '333' }], 22);
+    rig.eng.onTilePush({ data: { pointInfos: tiles } });
+    await rig.wake();
+    const march = { marchId: 10, target: { tx: 50, ty: 50 }, info: { leaderUid: '444' } };
+    rig.eng.onMarchPush({ data: { ...march, state: 1 } });
+    rig.eng.onWarnPush({ data: { num: 1 } });
+    await rig.wake();
+    assert.equal(marches(rig.sent).length, 1);
+    rig.eng.onMarchPush({ data: { ...march, state: 0 } });
+    await rig.wake();
+    assert.deepEqual(
+      marches(rig.sent).map((s) => s.data),
+      [
+        { x: 54, y: 50 },
+        { x: 50, y: 50 },
+      ],
+    );
+  } finally {
+    rig.eng.stop();
+  }
+});
+
 test('井中转锁原区，不去异兽；原台解围后优先重选安全新台', async (t) => {
   const tiles = [
     tile(50, 50, C.PAB_BOSS_PLANE, [{ uid: '222' }], 22),

@@ -582,6 +582,33 @@ export const gameData = {
     for (var i = 0; i < list.length; i++) out.push(Number(list[i]) || 0);
     return out;
   },
+  /** 远征快速战斗独立于一键领取总闸。缺失的次数不能当作首次免费。 */
+  adventureSweep() {
+    const u = userData();
+    return {
+      open: taskRelaxTypeOpen(TASK_RELAX_TYPE.ADVENTURE_QUICK_BATTLE),
+      used: u?.AdventureData?.Rcidle,
+      diamonds: u?.Resource?.Gold,
+    };
+  },
+
+  /** 仅用于 1634 成功应答：补齐直发时未经过的原生面板回调。 */
+  applyAdventureSweep(used) {
+    const u = userData();
+    const events = game.get('EventCenter')?.EVENT;
+    const update = game.get('EventId')?.EventId?.AdventureDataUpdate;
+    if (
+      typeof u?.UpdateAdventureRcidleNum !== 'function' ||
+      typeof events?.emit !== 'function' ||
+      update == null
+    ) {
+      return false;
+    }
+    u.UpdateAdventureRcidleNum(used);
+    events.emit(update);
+    return true;
+  },
+
   /** 本人 StrUid（快速登录模式下与数字 UID 不同）；取不到返回 '' */
   strUid() {
     var s = userData() && userData().StrUid;

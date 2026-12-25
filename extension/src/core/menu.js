@@ -84,6 +84,7 @@ export const MENU = [
         ],
       },
       { id: 'heroRecruit', kind: 'feature', label: '英雄招募', showFields: true },
+      { id: 'adventureSweep', kind: 'feature', label: '远征行动', showFields: true },
       { id: 'sandboxDrill', kind: 'feature', label: '沙盘演习', showFields: true },
       { id: 'armoryMaterial', kind: 'feature', label: '军火库生产', showFields: true },
       { id: 'potionCraft', kind: 'feature', label: '机械制药', showFields: true },

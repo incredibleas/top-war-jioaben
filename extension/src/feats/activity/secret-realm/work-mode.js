@@ -23,7 +23,7 @@ import {
   PAB_BOSS_PLANE,
 } from './constants.js';
 
-const RESOURCE_MIN_MS = 2000;
+const RESOURCE_MIN_MS = 4000;
 const RESOURCE_DEFAULT_MS = 8000;
 
 /**

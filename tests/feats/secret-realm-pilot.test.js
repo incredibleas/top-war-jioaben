@@ -34,6 +34,7 @@ const {
   pickBeast,
   beastOwnedByMeOrFree,
   resourceCost,
+  platformRetryMs,
   exitStageWant,
   goalComplete,
   shopStageWant,
@@ -332,6 +333,38 @@ test('resolveHop：hopMaxDist=Infinity 时不封顶→任何距离都直冲（�
   const got = resolveHop([goal], goal, Infinity);
   assert.equal(got, goal);
   assert.ok(!got.waypoint, 'goal.d0<=hopMaxDist 不应挂 waypoint');
+});
+
+test('平台中转重评：临近开打加快，不延长商店重试，开打后不看剩余战斗时长', () => {
+  for (const [leftMs, expected] of [
+    [60001, 5000],
+    [60000, 3000],
+    [15000, 3000],
+    [14999, 2000],
+  ]) {
+    assert.equal(platformRetryMs({ mode: 'lead', leftMs }, 5000), expected);
+  }
+  assert.equal(platformRetryMs({ mode: 'prepare', leftMs: 90000 }, 3000), 3000);
+  assert.equal(platformRetryMs({ mode: 'open', leftMs: 600000 }, 5000), 1500);
+});
+
+test('选井方向：10、5、3 分钟边界按目标倒计时加权，缺目标不扣分', () => {
+  const p = { x: 10, y: 10 };
+  for (const [bossLeftMs, cost] of [
+    [undefined, 12],
+    [600001, 12],
+    [600000, 15],
+    [300000, 20],
+    [180000, 20],
+    [179999, 30],
+    [0, 12],
+  ]) {
+    assert.equal(
+      resourceCost(p, { startPoint: p, firstUnrewardedBoss: { x: 70, y: 10 }, bossLeftMs }),
+      cost,
+    );
+  }
+  assert.equal(resourceCost(p, { startPoint: p, bossLeftMs: 10000 }), 0);
 });
 
 test('resourceCost：打分随"距起点/未领奖BOSS/无香肠店"三锚加权（竞品口径）', () => {

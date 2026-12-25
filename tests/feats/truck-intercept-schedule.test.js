@@ -343,6 +343,72 @@ test('仿真：全天固定 60s 从 00:00 铺到 23:59，间隔恒定', () => {
 });
 
 // ── 注册说明书契约（registry 消费）：面板键 → 运行时键映射 + 版本迁移 ──
+test('卡车设置：发车默认收起且在今日拦截之前，排序保留，发车与拦截可独立启用', async () => {
+  const { configs } = await import('../../extension/src/core/registry.js');
+  const { buildFieldsHTML } = await import('../../extension/src/core/ui/fields.js');
+  const spec = reactor.list().find((s) => s.id === 'truckIntercept');
+  const c = structuredClone(spec.defaults);
+  assert.equal(c.interceptOn, true);
+  assert.equal(c.sendOn, false);
+  assert.equal(c.diamondOn, false);
+  const order = spec.fields.find((f) => f.key === 'sendOrder');
+  assert.equal(order.showIf(c), false);
+  configs[spec.id] = c;
+  const html = buildFieldsHTML(spec.id, spec);
+  assert.ok(html.indexOf('自动发车') >= 0 && html.indexOf('今日拦截') > html.indexOf('自动发车'));
+  assert.match(html, /自动发车.*?pc-fsec-body" hidden/s);
+  assert.match(html, /pc-rmv-up/);
+  c.anyReward = false;
+  assert.equal(order.showIf(c), true);
+  const runtime = spec.toModuleCfg({ ...c, enabled: true, sendOn: true, interceptOn: false });
+  assert.equal(runtime.sendOn, true);
+  assert.equal(runtime.interceptOn, false);
+  assert.deepEqual(runtime.sendOrder, c.sendOrder);
+});
+
+test('仅开启发车时不查战力、不刷拦截列表，关闭后推送只同步计数', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { gameData, l10n } = await import('../../extension/src/core/game-api.js');
+  const { storage } = await import('../../extension/src/core/storage.js');
+  t.mock.method(storage.data, 'get', async () => null);
+  t.mock.method(gameData, 'myUidStr', () => '123');
+  t.mock.method(gameData, 'serverTime', () => 1000);
+  t.mock.method(gameData, 'marchCount', () => ({ max: 4, used: 0 }));
+  t.mock.method(gameData, 'level', () => 100);
+  t.mock.method(l10n, 'tableRow', () => ({ escort_num_max_daily: 5, open_level: 1 }));
+  const spec = reactor.list().find((s) => s.id === 'truckIntercept');
+  const c = { ...spec.defaults, enabled: true, sendOn: true, interceptOn: false, claimOn: false };
+  const calls = [],
+    pushes = [];
+  const ctx = {
+    alive: () => true,
+    on: { push: (id, fn) => pushes.push(fn), resp() {} },
+    net: {
+      install: () => true,
+      sendGuarded: async (cmd) => {
+        calls.push(cmd);
+        return {
+          ok: true,
+          data: { funcType: 1, escortNum: 5, nextRefreshEscortNumTime: 86400000 },
+        };
+      },
+    },
+  };
+  spec.install(ctx);
+  spec.configure(spec.toModuleCfg(c));
+  spec.run(ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [6486]);
+  spec.configure(spec.toModuleCfg({ ...c, sendOn: false }));
+  pushes.forEach((fn) =>
+    fn({ data: { funcType: 1, escortNum: 0, nextRefreshEscortNumTime: 172800000 } }),
+  );
+  t.mock.timers.tick(600000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [6486]);
+  assert.equal(spec.fields.find((f) => f.key === 'sendOn').get(), '已发车 0/5');
+});
+
 test('toModuleCfg：面板顶层 scan* 键归一到运行时 scan.{mode,fixedIv,segs}', () => {
   const spec = reactor.list().find((s) => s.id === 'truckIntercept');
   assert.ok(spec && typeof spec.toModuleCfg === 'function');

@@ -72,6 +72,7 @@ import { viewIdleNow, viewWaitMs, viewFreshWinMs } from './view-throttle.js';
 import { PLANS, matchStages, validatePlan, validateCtxKeys } from './plans.js';
 import {
   pickResource,
+  platformRetryMs,
   pickBeast,
   pickShop,
   pickHopTile,
@@ -502,7 +503,7 @@ export class PilotEngine {
   #fleeXY = '';
   // 与本次撤离的原平台档绑定；换场、到台清档或改从别处出发后不再沿用拒绝记录。
   #fleeTransfer = null;
-  // 区域 isFight 也会写 hotUntil，不能用它判定单个平台危险。
+  // 区域 isFight 不代表单台受袭。威胁解除后仍保留原到期时间，作为选台降级依据。
   #planeDanger = new Map();
   #recentTransit = new Map();
   /**
@@ -715,6 +716,9 @@ export class PilotEngine {
    * @param {string} [key] 触发点键；传入则在短期静默窗内禁止该点再次由在途置威胁
    */
   #clearThreat(key) {
+    // 解除推送可能晚于离台，按受袭坐标记账。仅到达新台的本地清理不算解围。
+    const danger = this.#planeDanger.get(this.#threatKey);
+    if (key && danger) danger.cleared = true;
     this.#threat = false;
     this.#threatNum = 0;
     this.#threatNumAvoided = 0;
@@ -780,7 +784,7 @@ export class PilotEngine {
       this.#markHot(key);
       return { ignore: false, reason: 'warn_foe_uid', key: key, detail: 'foe uid on tile' };
     }
-    // L2 热台：独立战斗证据（21523/isFight/在途/敌方 UID）60s 内 → 不再用「本点无敌人」证伪。
+    // L2 热台：独立战斗证据（21523/在途/敌方 UID）60s 内 → 不再用「本点无敌人」证伪。
     //   只跳过 nofoe，不跳过 selfEcho：1115 到点回声仍需降噪。
     const hot = this.#warnHot(key);
     if (tv.kind === 'nofoe' && !this.#pvpSeen.has(key) && !hot) {
@@ -961,7 +965,7 @@ export class PilotEngine {
   }
 
   /**
-   * 标记 176 平台热窗。只由独立战斗证据调用（21523/isFight/在途/敌方 UID），21534 自身不写。
+   * 标记 176 平台热窗。只由独立战斗证据调用（21523/在途/敌方 UID），21534 自身不写。
    * @param {string} key 点键
    * @param {number} [now] 毫秒
    */
@@ -1689,8 +1693,6 @@ export class PilotEngine {
     if ((type === PAB_BOSS || type === PAB_BOSS_GUARD) && esr != null && esr > 0) {
       this.#bossEsr.set(k, esr);
     }
-    // 独立战斗证据：176 平台 isFight=1 → 热窗（12/12 21:24:44 实战；不依赖 21534）
-    if (type === PAB_BOSS_PLANE && Number(m.isFight) === 1) this.#markHot(k, now);
   }
 
   /**
@@ -2783,43 +2785,46 @@ export class PilotEngine {
     const cfgPol = Number((this.#env.cfg().drive || {}).planePolicy);
     const pol = Number.isFinite(cfgPol) ? cfgPol : Number(tuning.drivePlanePolicy) || 0;
     if (!esr) return null;
-    const busy = returning || pol !== 1 ? this.#marchEndpoints() : null;
+    const strict = returning || pol !== 1;
+    const busy = this.#marchEndpoints();
     const now = Date.now();
     const ups = Number(tuning.driveMapUPS) || 2.8;
     let readyBest = null;
     let bestSec = Infinity;
     let readyScore = -Infinity;
-    let hotReadyBest = null;
-    let hotReadyScore = -Infinity;
+    let bestRisk = Infinity;
     this.#tiles.forEach(function (t) {
       if (t.pt !== PAB_BOSS_PLANE) return;
       if (self.#dayBlack.has(t.k)) return;
       if (self.#paramBlocked(t.k)) return; // 159995 短黑窗内的平台不再选（该点当前不可打，窗过自然恢复）
       if (t.k === curKey) return; // 同点短路由 #dispatch 处理，这里只需给出目标
-      if (busy && (t.teams > 0 || busy.has(t.k))) return;
-      if (self.#planeDanger.get(t.k)?.until > now) return;
+      const danger = self.#planeDanger.get(t.k);
+      const recent = danger?.until > now;
+      if (recent && !danger.cleared) return;
+      if (self.#threat && self.#threatKey === t.k) return;
+      if ((strict || recent) && (t.teams > 0 || busy.has(t.k))) return;
       // 必要上台行程不套用日常单跳上限，但必须明确属于目标区域。
       if (t.esrId !== esr) return;
       const d = dist(t.x, t.y, boss.x, boss.y);
       const score = pol >= 2 ? d : -d; // 0/1=近优先，2=安全（远优先）
       const sec = returning === 'escape' ? Math.ceil(dist(cur.x, cur.y, t.x, t.y) / ups) : 0;
-      if (t.state !== ST_PLANE_MARCH || sec > bestSec) return;
-      if (self.#warnHot(t.k)) {
-        if (score > hotReadyScore) {
-          hotReadyScore = score;
-          hotReadyBest = t;
-        }
-      } else if (
+      if (t.state !== ST_PLANE_MARCH) return;
+      // 普通台优先，其次热点，最后才考虑刚解围的空台。同档按车程和面板策略选。
+      const risk = recent ? 2 : self.#warnHot(t.k) ? 1 : 0;
+      if (risk > bestRisk || (risk === bestRisk && sec > bestSec)) return;
+      if (
+        risk < bestRisk ||
         sec < bestSec ||
         score > readyScore ||
         (score === readyScore && t.k < readyBest.k)
       ) {
+        bestRisk = risk;
         bestSec = sec;
         readyScore = score;
         readyBest = t;
       }
     });
-    return readyBest || hotReadyBest;
+    return readyBest;
   }
 
   /**
@@ -3831,10 +3836,17 @@ export class PilotEngine {
     // 区域一致判定：交给 #bossEngageableHere（见其注释）——缺证放行，撞 142 拒码分流自会兑底。
     const sameArea = this.#bossEngageableHere(curKey, win);
     return {
-      snap: { cur: cur, curKey: curKey, curPt: curPt, boss: win ? win.boss : null },
+      snap: {
+        cur,
+        curKey,
+        curPt,
+        boss: win ? win.boss : null,
+        bossLeftMs: win?.mode === 'prepare' ? win.leftMs : undefined,
+      },
       shopWhy: this.#lastShopWhy,
       teamType: this.#teamType(),
       bossMode: win ? win.mode : null,
+
       onBossPlane: curPt === PAB_BOSS_PLANE,
       bossSameArea: win?.mode === 'lead' ? win.onPlane : sameArea,
       bossFeeding: this.#bossFeeding(),
@@ -3966,7 +3978,9 @@ export class PilotEngine {
         return null;
       }
       case 'resource': {
-        const bossA = this.#bossScoutAnchor() || snap.boss || null;
+        // 倒计时与目标必须来自同一窗口，避免双小 BOSS 时往另一只方向走。
+        const bossA =
+          snap.bossLeftMs <= 600000 ? snap.boss : this.#bossScoutAnchor() || snap.boss || null;
         const y = (params || {}).yield;
         // 三档只差选点参数：严格=产出下限+距离上限100，宽松=不允许「快照明确 0 件」的空井（几秒往返会白烧一整趟 31~44s 行军），默认=不限。
         let minNum;
@@ -4008,6 +4022,7 @@ export class PilotEngine {
             marchedList: this.#marchedListArr(),
             marchPolicy: dCfg.marchPolicy === 'share' ? 1 : 0,
             firstUnrewardedBoss: bossA,
+            bossLeftMs: snap.bossLeftMs,
             nearestNoSausageShop:
               this.#endgame || this.#env.bigBossEnded?.()
                 ? null
@@ -5051,7 +5066,7 @@ export class PilotEngine {
         // 先按最新占用和危险记录重选；仅无其他安全台且威胁已消退时放宽原台记忆。
         const plane = blocked ? null : this.#pickPlane(win.boss, curKey, cur, true);
         const back =
-          blocked || plane || this.#threat ? null : this.#escapePlaneBack(curKey, win.boss);
+          plane && this.#escapeFrom?.x === plane.x && this.#escapeFrom.y === plane.y ? plane : null;
         if (back) {
           this.#note(
             'return-origin|' + tileKey(back.x, back.y),
@@ -5105,7 +5120,8 @@ export class PilotEngine {
                 '; keep counter-attack intent and retry. reason=return_weak_pending',
             );
             this.#heartbeat(now);
-            return Math.max(100, Number(tuning.driveForcedShopRetryMs) || 3000);
+            const retry = Math.max(100, Number(tuning.driveForcedShopRetryMs) || 3000);
+            return transit ? platformRetryMs(win, retry) : retry;
           }
         }
         // 强移后借弱敌资源点落脚才能回攻本体；平台避战仍须先返台。
@@ -5123,7 +5139,7 @@ export class PilotEngine {
             transferring && this.#viewDbg?.center !== tileKey(anchor.x, anchor.y),
           );
           this.#heartbeat(now);
-          return tuning.driveScanMs;
+          return transit ? platformRetryMs(win, tuning.driveScanMs) : tuning.driveScanMs;
         }
         this.#dispatch('return', plane, false, win.boss);
         this.#heartbeat(now);
@@ -5252,30 +5268,6 @@ export class PilotEngine {
       curPt,
       quiet ? null : this.#bossWindow(tickAt, cur, curPt === PAB_SHOP),
     );
-  }
-
-  /**
-   * 平台策略：回原平台候选（从 BOSS 平台被威胁赶走时留档在 #escapeFrom）。
-   *   目标 BOSS 必须仍活着、原平台要过黑名单/区域/占用三筛；任一不满足回 null（调用方回落目标平台）。
-   * @param {string} curKey 当前点键
-   * @returns {{x:number,y:number}|null}
-   */
-  #escapePlaneBack(curKey, boss) {
-    const ef = this.#escapeFrom;
-    if (!ef || !ef.x || !ef.y) return null;
-    const k = tileKey(ef.x, ef.y);
-    if (!k || k === curKey) return null;
-    if (this.#dayBlack.has(k) || this.#paramBlocked(k)) return null;
-    const t = this.#tiles.get(k);
-    if (!t || t.pt !== PAB_BOSS_PLANE) return null;
-    // 不查 isFight：那是「该区 BOSS 正在交战」的区级标志（问题5），回原平台正是要回开打区。
-    if (t.teams > 0 || this.#marchEndpoints().has(k)) return null;
-    if (t.state !== ST_PLANE_MARCH) return null;
-    const area = this.#bossEsrId(boss);
-    if (!area || t.esrId !== area) return null;
-    // 区域证据：原平台 esr 与当初离开时一致（区域不匹配会被 142 拒）
-    if (ef.esrId != null && t.esrId != null && t.esrId !== ef.esrId) return null;
-    return { x: ef.x, y: ef.y };
   }
 
   #fleeDenied(curKey) {
