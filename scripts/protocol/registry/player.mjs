@@ -254,20 +254,6 @@ export default [
     ],
   },
   {
-    cmd: 1029,
-    dir: 'C2S',
-    note: '查战锤集结可搜最高等级（req {}，应答 d 为 JSON {level,rallyMixBossMaxLevel,aprilLevel,rsMinLevel}）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_SEARCH_HAMMER_MAXLEVEL',
-        feat: 'auto-hunt',
-        file: 'feats/player/auto-hunt/constants.js',
-      },
-    ],
-  },
-  {
     cmd: 1031,
     dir: 'C2S',
     note: '本人机械设施权威列表（{list:[塔对象]}，pid=自己 UID 字符串）',
@@ -1276,25 +1262,6 @@ export default [
     usages: [
       {
         name: 'CMD_PUSH_TOWER',
-        feat: 'auto-farm',
-        file: 'feats/player/auto-farm/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 10452,
-    dir: 'S2C',
-    note: 'push 联盟记录增量（建塔/毁塔事件；1031 重拉 kick 源 + 新机械田即时并入活表）',
-    src: '',
-    fields: '',
-    usages: [
-      {
-        name: 'CMD_PUSH_ALLIANCE_RECORD',
-        feat: 'auto-farm',
-        file: 'feats/player/auto-farm/constants.js',
-      },
-      {
-        name: 'PUSH_ALLIANCE_RECORD',
         feat: 'auto-farm',
         file: 'feats/player/auto-farm/constants.js',
       },

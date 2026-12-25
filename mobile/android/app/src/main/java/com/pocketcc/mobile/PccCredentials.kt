@@ -18,12 +18,12 @@ import java.util.Locale
  *
  * 与浏览器 popup 的约定保持一致：
  * - 凭证只读写游戏页 localStorage，零网络外发；
- * - 导出格式是扁平 JSON，值为裸 Base64 token；
+ * - 导出格式是扁平 JSON，值为裸 Base64 token；webgameqq 账号附带 topwar_app_webgameqqCode（裸 code）；
  * - 导入接受扁平 token JSON、扩展单账号 .txt 与「导出全部」v2 .json；
- *   统一归一到 topwar_app_serverToken，多账号文件选一个导入（游戏页只有一个回放位）；
+ *   统一归一到 topwar_app_serverToken，webgameqq 账号一并还原 webgameqqCode，多账号文件选一个导入（游戏页只有一个回放位）；
  * - 写入后刷新页面，由 installAutoLogin 重放。
  *
- * 这里不记录 token 原文，只提示键名/数量/文件名。
+ * 这里不记录 token / code 原文，只提示键名/数量/文件名。
  */
 class PccCredentials(
     private val activity: Activity,
@@ -96,10 +96,13 @@ class PccCredentials(
                 showInfo("导出失败", "凭证 JSON 解析失败。")
                 return@evaluateJavascript
             }
-            if (tokens.length() == 0) {
+            val tokenCount = tokens.keys().asSequence().count { PccCredentialParser.TOKEN_KEY_RE.matches(it) }
+            if (tokenCount == 0) {
                 showInfo("没有可导出的凭证", "游戏页当前没有 topwar_*_serverToken；请先正常登录一次。")
                 return@evaluateJavascript
             }
+            val qqCode = PccCredentialParser.normalizeQQCode(tokens.opt(QQ_CODE_KEY))
+            if (qqCode.isNotEmpty()) tokens.put(QQ_CODE_KEY, qqCode) else tokens.remove(QQ_CODE_KEY)
             val name = "pocketcc-credentials-" +
                 SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".json"
             if (!bridge.saveTextFile(name, tokens.toString(2))) {
@@ -190,7 +193,7 @@ class PccCredentials(
             }
             val who = if (account.name.isNotBlank()) "「${account.name}」" else ""
             confirm("导入登录凭证", "将导入${who}凭证。\n$overwrite$normalized\n继续？") {
-                writeToken(account.token)
+                writeAccount(account)
             }
         }
     }
@@ -240,11 +243,21 @@ class PccCredentials(
         }
     }
 
-    /** 写入 token（补回游戏 LocalStorageUtils 需要的 JSON 字符串壳）并刷新。 */
-    private fun writeToken(token: String) {
+    /**
+     * 写入 token 与 QQ 登录佐证（补回游戏 LocalStorageUtils 需要的 JSON 字符串壳）并刷新；
+     * 非 QQ 或缺少 code 时移除旧 webgameqqCode，避免旧账号 code 与新 token 错配。
+     */
+    private fun writeAccount(account: PccCredentialParser.ParsedAccount) {
         if (!ready()) return
+        val qqCode = account.webgameqqCode
+        val qqWrite = if (qqCode.isNotEmpty()) {
+            "localStorage.setItem('" + QQ_CODE_KEY + "', JSON.stringify(" +
+                JSONObject.quote(qqCode) + "));"
+        } else {
+            "localStorage.removeItem('" + QQ_CODE_KEY + "');"
+        }
         val js = "(function(){localStorage.setItem('" + CANONICAL_KEY + "', JSON.stringify(" +
-            JSONObject.quote(token) + ")); location.reload();})()"
+            JSONObject.quote(account.token) + "));" + qqWrite + "location.reload();})()"
         webView.evaluateJavascript(js, null)
         toast("凭证已写入，正在刷新游戏页")
     }
@@ -330,23 +343,42 @@ class PccCredentials(
         /** 回放源真键：installAutoLogin 只认这个键。 */
         const val CANONICAL_KEY = PccCredentialParser.CANONICAL_KEY
 
+        /** QQ 登录佐证真键：webgameqq 回放必须与 token 同账号配对。 */
+        const val QQ_CODE_KEY = PccCredentialParser.QQ_CODE_KEY
+
         /** 与设置备份共用 2 MiB 上限。 */
         const val MAX_IMPORT_BYTES = 2 * 1024 * 1024
 
         /** 系统对话框主题，避免继承 Fullscreen 主题铺满整屏。 */
         val DIALOG_THEME = android.R.style.Theme_Material_Dialog_Alert
 
-        /** 导出：收集全部 token，剥一层 JSON 字符串壳；只返回剥壳后的裸 token。 */
+        /**
+         * 导出：收集全部 token，剥一层 JSON 字符串壳；只返回剥壳后的裸 token。
+         * 另附当前 webgameqqCode（同样剥壳），导入时由解析器仅挂到 QQ 账号上。
+         */
         val READ_TOKENS_JS = """
             (function(){
               var out={};
+              var hasToken=false;
               for(var i=0;i<localStorage.length;i++){
                 var k=localStorage.key(i);
                 if(!k || !/^topwar_.*_serverToken$/.test(k)) continue;
                 var v=localStorage.getItem(k);
                 if(!v) continue;
+                hasToken=true;
                 try { var inner=JSON.parse(v); out[k]=typeof inner==='string'?inner:v; }
                 catch(e){ out[k]=v; }
+              }
+              if(hasToken){
+                var qq=localStorage.getItem('topwar_app_webgameqqCode');
+                if(qq){
+                  var code=null;
+                  try {
+                    var qi=JSON.parse(qq);
+                    code=typeof qi==='string'?qi:(qi && typeof qi==='object'?qq:null);
+                  } catch(e) { code=qq; }
+                  if(code) out['topwar_app_webgameqqCode']=code;
+                }
               }
               return JSON.stringify(out);
             })()

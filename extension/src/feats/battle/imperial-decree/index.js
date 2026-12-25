@@ -32,7 +32,7 @@ import { gameData, l10n, march as marchApi } from '../../../core/game-api.js';
 import { getUid } from '../../../core/player.js';
 import { reactor } from '../../../core/reactor.js';
 import { chatApi } from '../../../core/chat.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { map, SERVER } from '../../../core/map.js';
 
@@ -307,7 +307,7 @@ async function dispatch(chat, order) {
 
   // 2) 战斗预设造行军数据（Battle 预设号 1 起，内部减 1）
   var marchData = new Battle().plan().preset(order.preset).adjust().build();
-  if (!marchData.armyListNew.length) {
+  if (marchTroopCount(marchData) <= 0) {
     log.info('preset empty, reject. preset=%d;x=%d;y=%d', order.preset, order.x, order.y);
     reply(chat, order, '战斗预设 #' + order.preset + ' 无兵可派');
     return;

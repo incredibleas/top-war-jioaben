@@ -539,7 +539,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.secretWeaponDrop',
   symbols: ['dataCenter', 'uiManager', 'homeMapUtils'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: { enabled: false },
   fields: [

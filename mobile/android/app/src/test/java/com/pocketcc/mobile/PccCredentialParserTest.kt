@@ -17,6 +17,8 @@ class PccCredentialParserTest {
     private fun token(vararg fields: String): String =
         Base64.getEncoder().encodeToString(fields.joinToString(",").toByteArray())
 
+    private val qqCode = """{"access_token":"AT1234567890123456","openid":"OID123","ret":0}"""
+
     @Test
     fun canonicalKeyWinsOverAliases() {
         val alias = token("uid-a", "server-a", "extra")
@@ -229,5 +231,95 @@ class PccCredentialParserTest {
         assertEquals(1, parsed!!.accounts.size)
         assertEquals(canonical, parsed.accounts[0].token)
         assertEquals(PccCredentialParser.CANONICAL_KEY, parsed.sourceKey)
+    }
+
+    @Test
+    fun normalizeQQCodeRequiresAccessTokenAndOpenid() {
+        assertEquals(qqCode, PccCredentialParser.normalizeQQCode("  $qqCode  "))
+        assertEquals("", PccCredentialParser.normalizeQQCode("not-json"))
+        assertEquals("", PccCredentialParser.normalizeQQCode("""{"access_token":"AT","ret":0}"""))
+        assertEquals("", PccCredentialParser.normalizeQQCode("""{"openid":"OID","ret":0}"""))
+        assertEquals("", PccCredentialParser.normalizeQQCode("""{"access_token":"","openid":"OID"}"""))
+        assertEquals("", PccCredentialParser.normalizeQQCode(null))
+        val oversized = """{"access_token":"${"a".repeat(PccCredentialParser.MAX_QQ_CODE_CHARS)}","openid":"o"}"""
+        assertEquals("", PccCredentialParser.normalizeQQCode(oversized))
+    }
+
+    @Test
+    fun collectRecordPreservesWebgameqqCode() {
+        val parsed = PccCredentialParser.collect(
+            mapOf(
+                "serverInfoToken" to roleToken("14179309129759", 4402, "webgameqq"),
+                "platform" to "webgameqq",
+                "webgameqqCode" to " $qqCode ",
+                "Uid" to 14179309129759L,
+            ),
+        )
+        assertNotNull(parsed)
+        val account = parsed!!.accounts[0]
+        assertEquals("14179309129759", account.uid)
+        assertEquals(4402, account.serverId)
+        assertEquals(qqCode, account.webgameqqCode)
+    }
+
+    @Test
+    fun collectV2PreservesWebgameqqCode() {
+        val parsed = PccCredentialParser.collect(
+            mapOf(
+                "v" to 2,
+                "entries" to mapOf(
+                    "14179309129759" to mapOf(
+                        "serverInfoToken" to roleToken("14179309129759", 4402, "webgameqq"),
+                        "webgameqqCode" to qqCode,
+                    ),
+                ),
+            ),
+        )
+        assertNotNull(parsed)
+        assertEquals(qqCode, parsed!!.accounts[0].webgameqqCode)
+    }
+
+    @Test
+    fun collectRecordDropsQQCodeForOtherPlatformOrDirtyValue() {
+        val other = PccCredentialParser.collect(
+            mapOf(
+                "serverInfoToken" to roleToken("14179309129759", 4402, "webgame"),
+                "webgameqqCode" to qqCode,
+            ),
+        )
+        assertEquals("", other!!.accounts[0].webgameqqCode)
+
+        val dirty = PccCredentialParser.collect(
+            mapOf(
+                "serverInfoToken" to roleToken("14179309129759", 4402, "webgameqq"),
+                "webgameqqCode" to "bad",
+            ),
+        )
+        assertEquals("", dirty!!.accounts[0].webgameqqCode)
+    }
+
+    @Test
+    fun collectFlatExportCarriesQQCodeForSelectedQQAccount() {
+        val canonical = roleToken("14179309129759", 4402, "webgameqq")
+        val parsed = PccCredentialParser.collect(
+            mapOf(
+                "topwar_ios_serverToken" to roleToken("11981629951662", 3828, "webgameqq"),
+                PccCredentialParser.CANONICAL_KEY to canonical,
+                PccCredentialParser.QQ_CODE_KEY to qqCode,
+            ),
+        )
+        assertNotNull(parsed)
+        assertEquals(1, parsed!!.accounts.size)
+        assertEquals(canonical, parsed.accounts[0].token)
+        assertEquals(qqCode, parsed.accounts[0].webgameqqCode)
+        assertEquals(PccCredentialParser.CANONICAL_KEY, parsed.sourceKey)
+
+        val nonQQ = PccCredentialParser.collect(
+            mapOf(
+                PccCredentialParser.CANONICAL_KEY to roleToken("14179309129759", 4402, "webgame"),
+                PccCredentialParser.QQ_CODE_KEY to qqCode,
+            ),
+        )
+        assertEquals("", nonQQ!!.accounts[0].webgameqqCode)
     }
 }

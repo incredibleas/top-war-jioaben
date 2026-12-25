@@ -51,6 +51,9 @@ import { ctrlrowType } from './ctrlrow.js';
 import { rallygridType } from './rallygrid.js';
 import { slotgridType } from './slotgrid.js';
 import { dockslotsType } from './dockslots.js';
+import { kvkgatherType } from './kvkgather.js';
+import { kvkarkType } from './kvkark.js';
+import { kvkarkmapType } from './kvkarkmap.js';
 
 /** @type {Map<string, object>} type → 字段类型 module */
 const MODULES = new Map();
@@ -159,3 +162,6 @@ registerType(ctrlrowType);
 registerType(rallygridType);
 registerType(slotgridType);
 registerType(dockslotsType);
+registerType(kvkgatherType);
+registerType(kvkarkType);
+registerType(kvkarkmapType);

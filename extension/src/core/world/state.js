@@ -12,6 +12,10 @@
  * 快照另带两个派生位：watching（真观战，不含秘境——PAB 也占 watchingType 位）、
  * crossMap（mapType 口径的「此刻真在跨服/副本图上」，比 kind 严）。
  *
+ * 地图级查询另给 mapKind()：kind 用的是形态位（跨服赛季整季为真），mapKind 只反查 mapType
+ * （「此刻渲染的是哪张图」）。凡「眼前这张图上有哪些田/塔」这类决策读 mapKind，别读 kind
+ * ——永恒八国整季都能在本服图与 KVK 图之间来回切，两种口径在那段时间窗里是相反的。
+ *
  * 设计取舍与真机验证口径全文见 extension/docs/core/world-state.md。
  *
  * 分层立场：本文件不出现任何游戏符号名（判据一律经 game-api.worldSignals），也不 import reactor
@@ -342,6 +346,18 @@ export function crossMap() {
 }
 
 /**
+ * 当前地图档（mapType 反查口径，不看形态位）：homeland / kvk_c4 / kvk_c8 / kvk_c8s2 / wushuang / pab / …
+ * 与 kind() 的差别正是「跨服赛季开着、人却在本服图」那个窗口：那里 kind 是跨服档、本函数是 homeland。
+ * 未就绪也照读（mapType 由登录报文折算，早于进场景）；表外/读不到一律回 ''（未知），由调用方决定放行方向。
+ * @returns {string} KIND 值或 ''（未知）
+ */
+export function mapKind() {
+  var st = current();
+  var name = st && st.raw ? st.raw.mapTypeName : '';
+  return KIND_OF_MAPTYPE[name] || '';
+}
+
+/**
  * 判「当前 Kind 是否落在给定的档或组里」。空/缺省列表视为放行（与 scenes 门控同约定）。
  * @param {string[]|undefined} list 期望档名或组名（KIND 值 / KIND_GROUPS 键）
  * @param {string} at 当前 Kind（默认读快照）
@@ -403,6 +419,7 @@ export const worldState = {
   place,
   phase,
   crossMap,
+  mapKind,
   matchesKind,
   matchesPlace,
   actionable,

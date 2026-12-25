@@ -767,7 +767,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.heroRecruit',
   symbols: ['dataCenter', 'tableManager', 'tableUtils'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: {
     enabled: false,

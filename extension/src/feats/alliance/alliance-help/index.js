@@ -760,14 +760,14 @@ function run(ctx) {
 
 /**
  * 向 reactor 注册本功能说明书：纯发包（不派行军、不抢队列），不声明 places / offInCombat；
- * kinds:['homeland']（A 档）——进峡谷/天梯/秘境/征服者即 pause、回本服图 resume，口径同联盟礼物。
+ * kinds:['homeland','kvk']（A 档 + KVK 赛季）——进峡谷/天梯/秘境/征服者即 pause、回本服图与 KVK 赛季内 resume，口径同联盟礼物。
  * 当日次数口径（定稿）：额度类读权威——申请次数 AllianceHelpCount/AllianceHelpMax 是
  * UserData.Alliance 当日计数器（含手动），经 inlineStatus 内联到开关行；荣誉分只作内部闸门不上面板（用户定稿）；
  * 计数通道未同步（AllianceHelpMax=0 占位）时显 '—' 不谎报 0。
  */
 reactor.register({
   id: 'allianceHelp',
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   label: '联盟帮助',
   storageKey: 'pocketcc.feat.allianceHelp',
   symbols: ['tableManager', 'dataCenter', 'tableUtils'],

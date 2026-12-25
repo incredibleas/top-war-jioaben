@@ -43,23 +43,29 @@ const LOGIN_MODE =
 /** @type {string} 最近一次 saveServerToken 镜像的 token；登录成功后即本次 serverlist 签发的新值 */
 let lastSavedToken = '';
 
+/** @type {string} 最近一次 webgameqq 登录佐证（code，含 access_token+openid）；cred-refresh 时随 token 回写账号库 */
+let lastQQCode = '';
+
 /** @type {Promise<void>} 凭证回写的页内串行链（LOGIN_SUCCESS 可能因重连重复触发） */
 let credSyncChain = Promise.resolve();
 
 /**
  * 登录成功回写账号库：把本次新签发的 token 写回 CRED_KEY 中该 uid 的记录。
+ * webgameqq 账号一并带上 lastQQCode（ServerList 回放须 token 与 code 同账号配对），由 accounts-io 校验
+ * 平台后决定是否落库；其它平台不带，绝不把 QQ code 挂到别的账号上。
  * 新壳走专用 `cred-refresh` op（MAIN 只写不读，读不到整库凭证）；老壳没有该 op，
- * 捕获到错误后降级到旧「读—改—写」路径，保证新正文在旧壳上仍能轮换 token。
+ * 捕获到错误后降级到旧「读—改—写」路径，保证新正文在旧壳上仍能轮换 token 与补齐 code。
  * 只刷新已存在账号（扫码新账号仍由 popup 捕获入库）；失败只告警不回滚。
  * @returns {Promise<void>} 串行链尾（失败已在链内消化）
  */
 export function syncCredentialToken() {
   const token = lastSavedToken;
+  const qqCode = lastQQCode;
   const legacy = () =>
     storage
       .getRaw(CRED_KEY)
       .then((raw) => {
-        const r = updateTokenInDoc(raw, token);
+        const r = updateTokenInDoc(raw, token, undefined, qqCode);
         if (!r.changed) return undefined;
         return storage.setRaw(CRED_KEY, r.doc).then(() => {
           log.info('credential token refreshed for uid=%s (serverId=%s)', r.uid, r.serverId);
@@ -68,7 +74,7 @@ export function syncCredentialToken() {
       .catch((e) => log.warn('credential token sync failed: %s', (e && e.message) || e));
   const run = () => {
     if (!token) return undefined;
-    return storage.refreshCredential(token).then((r) => {
+    return storage.refreshCredential(token, qqCode).then((r) => {
       if (r && r.changed) {
         log.info('credential token refreshed for uid=%s (serverId=%s)', r.uid, r.serverId);
       }
@@ -157,23 +163,38 @@ export function installAutoLogin() {
   const origSetServerListParam = platformCore.setServerListParam;
   platformCore.setServerListParam = function (param) {
     origSetServerListParam.call(this, param);
-    if (LOGIN_MODE) return; // 登录模式：不回放缓存 token，保持游戏自身扫码登录流程
     // 【新鲜凭证优先于缓存回放】游戏只在本次已拿到 code（app_code / 手机验证码 / QQ 弹窗回传的
     // access_token+openid）时才填 param.code，见 PlatformWebgame.setServerListParam 的 `n && t && a` 分支。
     // 此时再用缓存 token 覆写 param.token/platform，会发出“新鲜 code + 陈旧 platform”的杂交请求，
     // 平台侧对不上→ServerList 被拒→登录卡在 99%（onServerListSuccess 才是推进进度与存 token 的地方）。
     // 不矛盾于免扫码：登录成功时游戏自身的 saveServerToken 会 `del("app_code")`，下次启动 param.code 本就为空，
     // 回放照旧生效。
+    // 捕获必须早于 LOGIN_MODE 返回：登录模式只跳过「回放缓存 token」，不能跳过「存下新鲜 code」，
+    // 否则登录模式首登的 webgameqq 账号重开时回放拿不到 app_webgameqqCode，ServerList 缺 code 卡 99%。
+    // code 按账号入库另走两条路：本页 LOGIN_SUCCESS 的 syncCredentialToken（随 token 提交 lastQQCode）
+    // 与 popup 探测捕获；页面标签内的读写由 token-shim 按 data-pcc-qqcode 属性隔离到当前 uid。
     if (param.code) {
-      if (param.platform === 'webgameqq') localStore.set('app_webgameqqCode', param.code);
+      if (param.platform === 'webgameqq') {
+        localStore.set('app_webgameqqCode', param.code);
+        lastQQCode = param.code;
+      } else {
+        // 新鲜非 QQ 凭证（微信/手机验证码）：清掉上一账号的 QQ code 快照，避免随本次 token 误回写
+        lastQQCode = '';
+      }
       return;
     }
+    if (LOGIN_MODE) return; // 登录模式：不回放缓存 token，保持游戏自身扫码登录流程
     const token = localStore.get('app_serverToken');
     if (token) {
       const platform = CryptoJS.enc.Utf8.stringify(CryptoJS.enc.Base64.parse(token)).split(',')[1];
       param.token = token;
       param.platform = platform;
-      if (platform === 'webgameqq') param.code = localStore.get('app_webgameqqCode');
+      if (platform === 'webgameqq') {
+        param.code = localStore.get('app_webgameqqCode');
+        // 回放同样记录 code：重连再触发 LOGIN_SUCCESS 时可把旧记录缺失的 code 补齐入库；
+        // 读不到就清空，避免把本页上一账号的 code 快照随当前 token 误回写
+        lastQQCode = param.code || '';
+      }
     }
   };
 

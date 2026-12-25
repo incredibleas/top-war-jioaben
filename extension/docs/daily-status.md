@@ -136,3 +136,7 @@
   - 22 个有状态的展开面板全部拆分独立状态行（泰坦祝福 4 行、花车空投 4 行、次元矿洞 6 行、荒芜冰原矿区 4 行、巨兽盛宴 4 行、保卫能量 5 行、联盟机甲 5 行、异能秘境 5 行、雪原列车 3 行等）；`cq26Shop` 密所状态与 `autoFarm` 队列技能以只读 box 状态块置于状态区；
   - 今日数据未读回统一 `'—'`、0 照写；惊喜折扣砍价的今日砍价改为 `createDailyLedger` 持久化日账并跨日清零；雪原列车补 `rewardGrade / refreshNum` 投影以支持未启用时显示；联盟机甲状态区懒回读日数据后 `EVT.UI_REFRESH` 就地刷新；
   - 实测 39 个展开面板在 PC 570 / 移动 320 / 移动 360 三档全部无横向溢出、无状态截断、无空状态区；`field-types.test.js` 新增状态区渲染、0 值、空状态区与条件显隐用例，各 feat 相关单测同步更新。
+- **2026-12-22**：跨 0 点驻留面板「今日」行旧账修复（事故：战争之源 0 点面板仍显「今日已打 5/5」）：
+  - core 新增 `core/ui/day-refresh.js`（`msToNextDayRoll` / `installDayRefresh`），在 `core/ui/index.js` 挂载：本地 0 点 +500ms 广播一次 `EVT.UI_REFRESH`，驻留面板就地重算状态行（面板关着时 handler 早退，零 DOM 开销）；广播抛错也会重排下一次；
+  - 各 feat 状态行取值补读路径判日（与 auto-hunt `todayText` 同口径）：`source-of-war/attack.js` `formatToday` 调 `rollDailyIfNeeded()` 并订阅 21924 每日重置推送（跨日以服务器 `attackCount` 为今日起点、同日只抬不降）；`alliance-rally` / `player-like` `formatToday`、`radar-task` `todayText`、`cq26/wl-beast` `todayText`、`cq26/feast` `giftStatusText` 读前踢一次跳日归零；所有「已读回」闸门（`dailyStateLoaded` / `dailyLoaded` / `day.loaded` / `cq26IsOpen`）保持在 roll/落盘之前，未读回不得改写日期或落盘；
+  - 新增单测：`tests/core/ui/day-refresh.test.js`、`tests/feats/source-of-war-daily-roll.test.js`、`tests/feats/daily-read-roll-guard.test.js`。

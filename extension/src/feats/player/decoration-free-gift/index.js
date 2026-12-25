@@ -306,7 +306,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.decorationFreeGift',
   symbols: ['dataCenter'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: { enabled: false },
   fields: [

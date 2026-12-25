@@ -102,15 +102,20 @@ function mkRig(over = {}) {
   const env = {
     alive: () => alive,
     teamActive: over.teamActive || (() => true),
-    secret: {
-      teamProtocols: () => over.protocols || P,
-      teamContext: () => context,
-      activitySnapshot: () => snapshotRef.value,
-      noteActivityInfo: (info) => {
-        if (info) snapshotRef.value = info;
-        return snapshotRef.value;
+    secret: Object.assign(
+      {
+        teamProtocols: () => over.protocols || P,
+        teamContext: () => context,
+        activitySnapshot: () => snapshotRef.value,
+        noteActivityInfo: (info) => {
+          if (info) snapshotRef.value = info;
+          return snapshotRef.value;
+        },
       },
-    },
+      over.isCq26
+        ? { isCq26SecretRealm: typeof over.isCq26 === 'function' ? over.isCq26 : () => true }
+        : {},
+    ),
     net: {
       sendGuarded(cmd, body, options) {
         sent.push({ cmd, body, options });
@@ -1978,4 +1983,53 @@ test('场次闸：未报名停写，游戏内选好场次后 60s 内跟上', asy
   rig.snapshotRef.value.fightMs = satMs; // 玩家已在游戏内选好周六场
   await rig.step(1000);
   assert.equal(cmds(rig, P.info).length, 1, '报名落地后 60s 内重新查队伍');
+});
+
+test('印石（CQ26）季硬闸：isCq26SecretRealm()=true 时组队引擎整拍休眠，零发包；切回常规季恢复', async (t) => {
+  const lines = [];
+  const log = {
+    info: (...args) => lines.push(['info', ...args]),
+    warn() {},
+    debug() {},
+    error() {},
+  };
+  const now = Date.now();
+  const satMs = now + 3600e3;
+  let cq26 = true;
+  const rig = await boot(t, {
+    cfg: { day: 'sat', mode: 'leader' },
+    context: { ok: true, team: null, selfUid: SELF },
+    snapshot: {
+      type: 2,
+      state: 3,
+      startMs: now - 6 * 3600e3,
+      endMs: now + 30 * 3600e3,
+      fightMs: satMs,
+      stageEndMs: satMs,
+      battlesMs: [satMs, satMs + 23 * 3600e3],
+      prepareSec: 1800,
+      fightDurSec: 3300,
+    },
+    isCq26: () => cq26,
+    protocols: { ...P, infoGet: 9470, pushInfo: 21538 },
+    handlers: { [P.info]: OK, [P.create]: OK },
+    log,
+  });
+  assert.equal(rig.sent.length, 0, '印石季不得发 9470/9475/9474/9478 等任何组队包');
+  await rig.step(1000);
+  await rig.wake();
+  await rig.step(60000);
+  assert.equal(rig.sent.length, 0, '印石季持续零发包');
+  assert.equal(
+    lines.filter(([lvl, msg]) => lvl === 'info' && /cq26/.test(msg)).length,
+    1,
+    '休眠只记一行，不逐拍刷日志',
+  );
+  cq26 = false;
+  await rig.wake();
+  assert.equal(cmds(rig, P.info).length, 1, '切回常规季后恢复查询队伍');
+  assert.ok(
+    lines.some(([lvl, msg]) => lvl === 'info' && /resumed/.test(msg)),
+    '恢复时记录一行',
+  );
 });

@@ -44,6 +44,7 @@ test('projectSlot：未配置战斗预设回退「战斗N」名称与空投影',
   assert.deepEqual(m.marches, []);
   assert.deepEqual(m.iconPaths, []);
   assert.deepEqual(m.formation, { id: 0, name: '', iconPath: '' });
+  assert.deepEqual(m.extra, { hasSlot: false, configured: false, slotCap: 0, cell: null });
 });
 
 test('projectSlot：已配置战斗预设匹配行军按战损口径投影并回加自身兵员', () => {
@@ -178,4 +179,74 @@ test('projectSlot：无英雄预设不匹配行军，缺口只按可派数统计
   assert.equal(m.marching, false);
   assert.equal(m.covered, 30);
   assert.equal(m.gap, 70);
+});
+
+test('projectSlot：extra 投影受军阵补位容量约束（无容量不展示不计目标；有容量展示并带 extraNeed）', () => {
+  const ctl = createPreset({
+    refresh() {},
+    marchList: () => [],
+    pullMarches() {},
+  });
+  const raw = {
+    index: 1,
+    name: '战斗1',
+    armys: [{ armyId: 10, num: 100, isMecha: false, mechaId: 0, pos: 0 }],
+    heroIds: [],
+    extraArmy: { armyId: 20, armyNum: 20 },
+    formationV2: 9001,
+  };
+  const env = { presets: { 1: raw }, marches: [], assigned: {}, available: { 10: 100, 20: 0 } };
+
+  // 无补位容量（非狂鲨/符号不可用）：旧补位配置不展示、不计目标/缺口
+  const off = ctl.projectSlot({ id: 's1', kind: 'presetQueue', ref: 1 }, env, true);
+  assert.equal(off.target, 100);
+  assert.equal(off.gap, 0);
+  assert.deepEqual(off.extra, { hasSlot: false, configured: false, slotCap: 0, cell: null });
+
+  const prev = globalThis.__require;
+  globalThis.__require = function (name) {
+    if (name === 'MarchStorageController') {
+      return {
+        MarchStorageController: {
+          getInstance: () => ({
+            checkPreMarchExtraList() {},
+            getMaxCoutByPos: (pos, fid) => (pos === 30 && fid === 9001 ? 30 : 0),
+          }),
+        },
+      };
+    }
+    return null;
+  };
+  try {
+    const on = ctl.projectSlot({ id: 's1', kind: 'presetQueue', ref: 1 }, env, true);
+    assert.equal(on.target, 120);
+    assert.equal(on.covered, 100);
+    assert.equal(on.gap, 20);
+    assert.equal(on.extra.hasSlot, true);
+    assert.equal(on.extra.configured, true);
+    assert.equal(on.extra.slotCap, 30);
+    assert.equal(on.extra.cell.armyId, 20);
+    assert.equal(on.extra.cell.num, 20);
+    assert.equal(on.extra.cell.name, '兵种 20');
+    assert.equal(on.deficient[0].armyId, 20);
+    assert.equal(on.deficient[0].extraNeed, 20);
+
+    // 狂鲨有容量但预设未配置补位兵：虚线占位态，不增加目标
+    const unset = ctl.projectSlot(
+      { id: 's1', kind: 'presetQueue', ref: 1 },
+      {
+        presets: { 1: Object.assign({}, raw, { extraArmy: null }) },
+        marches: [],
+        assigned: {},
+        available: { 10: 100 },
+      },
+      true,
+    );
+    assert.equal(unset.target, 100);
+    assert.equal(unset.extra.hasSlot, true);
+    assert.equal(unset.extra.configured, false);
+    assert.equal(unset.extra.cell, null);
+  } finally {
+    globalThis.__require = prev;
+  }
 });

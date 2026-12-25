@@ -29,7 +29,7 @@
  *     零部队型八键 {marchType,x,y,armyList:[],armyListNew:[],heroList:[],trapList:[],formation:0}
  *     （marchType=64 宝藏 / 67 援助点 / 200 玩家求援；报文实证键集即此，与 march.pickUp 的九键 ext 形态不同，feat 直发）。
  *   1201 ALLIANCE_Assembly_Create —— 集结带兵 {marchType:8,x,y,time:60,armyList,armyListNew,heroList,trapList,formation:0,formationV2}
- *     （逐键同惧星据点集结实录）。
+ *     （无补位兵时逐键同惧星据点集结实录；有补位兵时附 extraArmy）。
  *   推送（两类形态，不可只认数组！）：20013 状态变化 / 20025 环变化的载荷**本身就是单条任务事件**（顶层
  *     {id,taskId,state,x,y,day_group_id,…}，无 events 包装）；20015 / 20026 携 events 数组，且 optionType 语义不同：
  *     20015 opt1 = 领奖后的**移除通知**（events 是移除前 state=4 的旧快照，必须按 id 删账本、绝不能 upsert），
@@ -83,7 +83,7 @@
  *     低于反复撞服务器日限）。
  *   日志 —— 业务拒绝（code≠0）走 info；CODE_NOT_SENT/应答畸形走 debug/warn；每轮出口一条决策 debug（reason 归因静默）。
  *
- * 生命周期由 reactor 托管：places base/world、kinds homeland、offInCombat（自动派兵抢队列类）。
+ * 生命周期由 reactor 托管：places base/world、kinds homeland+kvk、offInCombat（自动派兵抢队列类）。
  * 触发源（run 点火 / 雷达推送 / 10021 体力回升 / 配置变更 / 兜底定时）全部汇入 cycle.kick，在飞合并为一次补扫。
  * 配置链路：registry 把 {enabled, ...toModuleCfg(c)} 推给 reactor.setConfig → configure（整体赋值、绝不二次归一）。
  */
@@ -94,7 +94,7 @@ import { bus, EVT } from '../../../core/bus.js';
 import { storage } from '../../../core/storage.js';
 import { l10n, gameData } from '../../../core/game-api.js';
 import { game } from '../../../core/game.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createCycle } from '../../../core/cycle.js';
 import { battlePresetOptions } from '../../../core/preset-label.js';
@@ -435,23 +435,33 @@ function todayStr() {
 }
 
 /**
- * 跨日归零：day 变了即清计数与 latch（内存先行，落盘异步）。
+ * 清当日 latch（跨日归零共用；不含 day.claimed）
  */
-function ensureDay() {
-  var t = todayStr();
-  if (day.day === t) return;
-  day.day = t;
-  day.claimed = 0;
+function clearDayLatches() {
   skipLatch.clear();
   rejectBlacklist.clear();
   rejectCount.clear();
   stallCount.clear();
   stallYield.clear();
+}
+
+/**
+ * 跨日归零：day 变了即清计数与 latch（内存先行，落盘异步）。
+ * 未读回盘前不得改写/落盘（day.loaded 闸门），否则会用内存 0 覆掉盘上当日计数。
+ */
+function ensureDay() {
+  if (!day.loaded) return;
+  var t = todayStr();
+  if (day.day === t) return;
+  day.day = t;
+  day.claimed = 0;
+  clearDayLatches();
   persistStats();
 }
 
 /** 异步落盘当日记账（不阻塞决策；失败 warn 容错，循环不停摆）。defendKey 一并落盘，跨扩展重载不重发同一笔击退。 */
 function persistStats() {
+  if (!day.loaded) return;
   storage.data
     .set('radarTask.stats', {
       day: day.day,
@@ -464,33 +474,59 @@ function persistStats() {
     });
 }
 
+/** @type {number} 读盘世代号：run 重入/重激活后旧读盘回执作废，不覆盖新载状态 */
+var statsLoadSeq = 0;
+
 /**
  * 读盘恢复当日记账（run 起点异步一次；盘值日界与本地一致才采用）。永不 reject。
- * @returns {Promise<void>}
+ * 读回完成前 day.loaded 保持 false：ensureDay/persistStats 不写盘，cyclePass 不抢跑。
+ * @returns {Promise<boolean>} 本次读回是否生效（false=已被更新的读盘取代）
  */
 async function loadStats() {
+  var seq = ++statsLoadSeq;
+  var saved = null;
+  var savedAccepted = null;
   try {
-    var saved = await storage.data.get('radarTask.stats');
-    // 行军可能跨日，资格由首拍全量账本核对，不随今日计数清零。
-    accepted = new Map(saved?.accepted);
-    if (saved && saved.day === todayStr()) {
-      day.day = saved.day;
-      day.claimed = Number(saved.claimed) | 0;
-      defendHandledKey = Number(saved.defendKey) > 0 ? Math.floor(Number(saved.defendKey)) : 0;
-    } else {
-      ensureDay();
-    }
-    day.loaded = true;
+    saved = await storage.data.get('radarTask.stats');
+    savedAccepted = new Map(saved?.accepted);
   } catch (e) {
     log.warn('load stats failed. %s', e && e.message);
-    ensureDay();
-    day.loaded = true;
   }
+  if (seq !== statsLoadSeq) return false;
+  // 行军可能跨日，资格由首拍全量账本核对，不随今日计数清零。
+  if (savedAccepted) accepted = savedAccepted;
+  var today = todayStr();
+  if (saved && typeof saved === 'object' && saved.day === today) {
+    day.day = saved.day;
+    day.claimed = Number(saved.claimed) | 0;
+    defendHandledKey = Number(saved.defendKey) > 0 ? Math.floor(Number(saved.defendKey)) : 0;
+  } else {
+    day.day = today;
+    day.claimed = 0;
+    clearDayLatches();
+  }
+  day.loaded = true;
+  // 读盘窗口跨 0 点：落回昨日则按新日再收敛一次（ensureDay 此时已放行）
+  if (day.day !== todayStr()) ensureDay();
+  pokePanel();
+  return true;
 }
 
 /** 推一次面板刷新（刷新「今日」只读行）。 */
 function pokePanel() {
   bus.emit(EVT.UI_REFRESH);
+}
+
+/**
+ * 面板「今日已打」取值：未读回盘上统计时显占位符，不谎报 0。
+ * 读前踢一次跳日归零（同 auto-hunt todayText 口径）：归零只挂在 cyclePass 上，0 点驻留面板或停拍时
+ * 读路径补踢一次即可收敛到新一天；day.loaded 闸门必须在 ensureDay 之前（未读回不得改写/落盘）。
+ * @returns {string}
+ */
+function todayText() {
+  if (!day.loaded) return '—';
+  ensureDay();
+  return String(day.claimed);
 }
 
 // ── 配置归一 ────────────────────────────────────────────────────────
@@ -997,7 +1033,7 @@ async function sendZeroMarch(t, marchType) {
  */
 function buildPlan(preset) {
   var plan = new Battle().plan().preset(preset).adjust().build();
-  if (!plan.armyListNew.length) return null;
+  if (marchTroopCount(plan) <= 0) return null;
   if (plan.presetHasHeroes && !plan.heroList.length) return null;
   return plan;
 }
@@ -1021,33 +1057,32 @@ async function sendAttack(t, plan, marchType) {
 }
 
 /**
- * 创建雷达集结 1201：feat 直发，body 逐键照抄惧星实证（无 break/extraArmy）。永不 reject。
+ * 创建雷达集结 1201：feat 直发；有补位兵才附 extraArmy，与派兵闸的总兵数口径一致。永不 reject。
  * @param {object} t 账本条目
  * @param {object} plan MarchData
  * @returns {Promise<number>} SEND_OK|SEND_REJECTED|SEND_NOT_SENT
  */
 async function sendRally(t, plan) {
-  var ret = await net.sendGuarded(
-    CMD_CREATE_RALLY,
-    {
-      marchType: MT_RALLY,
-      x: t.x,
-      y: t.y,
-      time: RALLY_WAIT_TIME,
-      armyList: plan.armyListNew,
-      armyListNew: plan.armyListNew,
-      heroList: plan.heroList,
-      trapList: plan.trapList,
-      formation: 0,
-      formationV2: plan.formationV2,
+  var body = {
+    marchType: MT_RALLY,
+    x: t.x,
+    y: t.y,
+    time: RALLY_WAIT_TIME,
+    armyList: plan.armyListNew,
+    armyListNew: plan.armyListNew,
+    heroList: plan.heroList,
+    trapList: plan.trapList,
+    formation: 0,
+    formationV2: plan.formationV2,
+  };
+  var extra = plan.extraArmy;
+  if (extra && extra.armyId && (extra.armyNum | 0) > 0) body.extraArmy = extra;
+  var ret = await net.sendGuarded(CMD_CREATE_RALLY, body, {
+    fallback: net.Ret.from(march.NOT_SENT, null),
+    onError: function (err) {
+      log.warn('1201 send error. x=%d y=%d %s', t.x, t.y, err && err.message);
     },
-    {
-      fallback: net.Ret.from(march.NOT_SENT, null),
-      onError: function (err) {
-        log.warn('1201 send error. x=%d y=%d %s', t.x, t.y, err && err.message);
-      },
-    },
-  );
+  });
   return afterMarchRet(ret, t, 'rally(1201)');
 }
 
@@ -1113,6 +1148,7 @@ async function claimFinished() {
       },
     );
     if (ret.ok) {
+      ensureDay(); // 跨 0 点在飞领奖：先收敛到今日再入账，避免记入昨日随后被 roll 清掉
       if (tasks.get(t.id) === t) {
         tasks.delete(t.id);
         accepted.delete(t.id);
@@ -1421,6 +1457,7 @@ async function cyclePass() {
   lastReason = 'idle';
   lastStamina = '-';
   extraDelay = 0;
+  if (!day.loaded) return; // 统计读盘未落地前不抢跑（run 的 loadStats.then 会补踢）
   ensureDay();
   if (!synced) {
     var ok = await fetchInfo();
@@ -1676,7 +1713,7 @@ const cycle = createCycle({
  * 推送唤醒（去抖）：距上次补扫 < pushScanMinGap 则忽略，靠兜底定时收尾。
  */
 function pushWake() {
-  if (!aliveFn()) return;
+  if (!aliveFn() || !day.loaded) return;
   var wall = Date.now();
   if (wall - lastPushWakeAt < cfg.pushScanMinGap) return;
   lastPushWakeAt = wall;
@@ -1740,7 +1777,7 @@ function install(ctx) {
  */
 function configure(partial) {
   MCFG = normalize(partial || {});
-  if (installed && aliveFn()) cycle.kick();
+  if (installed && aliveFn() && day.loaded) cycle.kick();
   return MCFG;
 }
 
@@ -1765,6 +1802,7 @@ function run(ctx) {
   staminaPendingDrained = false;
   defendRejects = 0;
   lastDefend = '-';
+  day = { day: '', claimed: 0, loaded: false }; // 重激活重新读回盘上账本，读回前不放行改写/落盘
   skipLatch.clear();
   ctx.on.push(PUSH_STATUS_CHANGE, onRadarPush);
   ctx.on.push(PUSH_ADD_ONE_TASK, onRadarPush);
@@ -1774,8 +1812,8 @@ function run(ctx) {
   ctx.on.push(PUSH_DAYGROUP_CHANGE, onRadarPush);
   ctx.on.push(PUSH_ENERGY, onEnergyPush);
   log.info('started. preset=%d minStamina=%d', MCFG.preset, MCFG.minStamina);
-  loadStats().then(function () {
-    if (aliveFn()) cycle.kick();
+  loadStats().then(function (ok) {
+    if (ok && aliveFn()) cycle.kick();
   });
 }
 
@@ -1815,9 +1853,7 @@ function buildFields() {
       label: '今日已打',
       type: 'text',
       status: true,
-      get: function () {
-        return day.loaded ? String(day.claimed) : '—';
-      },
+      get: todayText,
     },
     {
       // number 渲染器只渲染 label（title/hint/max 都不吐），故 label 只留字段名，闸门口径记在这里：
@@ -1860,7 +1896,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.radarTask',
   symbols: ['presetMarch', 'heroController', 'mechaController', 'formationAdv', 'marchStorage'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: buildDefaults(),
   fields: buildFields(),

@@ -5,6 +5,9 @@
 // （桩化范式同 cq26-excav / potion-craft）。
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // ── 浏览器全局最小桩（模块加载期需要，函数体不触碰）─────────────────────
 globalThis.window = globalThis.window || {
@@ -33,7 +36,7 @@ globalThis.setInterval = (fn, ms, ...rest) => {
 };
 
 const mod = await import('../../extension/src/feats/cq26/shop/index.js');
-const { buildCandidates, gatedPass, productStockSum, boughtOfProduct } = mod;
+const { buildCandidates, gatedPass, productStockSum, boughtOfProduct, normalizeCfg } = mod;
 const { quotaText } = mod;
 const { gameData, l10n } = await import('../../extension/src/core/game-api.js');
 
@@ -685,4 +688,83 @@ test('ACL 投影：表不可读/无行回 null（区分于 {}，调用方须 fai
   assert.equal(gameData.cq26ShopRows(), null);
   l10n.tableRows = () => [{ id: 'x', item_id: 1 }];
   assert.equal(gameData.cq26ShopRows(), null, '全非法行等价于无数据');
+});
+
+// ── 配置保真：表不可读/部分表不得抹掉已保存商品键与顺序 ──────────────
+test('配置保真：货架表不可读时 normalizeCfg 保留已存商品键的 on/max 与 goodsOrder', () => {
+  l10n.tableRows = () => null;
+  const out = normalizeCfg({
+    goods: {
+      i820001x2: { on: 1, max: 3 },
+      i820002x5: { on: 0, max: 0 },
+      7: { on: 0, max: 9 },
+    },
+    goodsOrder: ['i820002x5', 'i820001x2'],
+    nearPollSec: 7,
+  });
+  assert.deepEqual(out.goods['i820001x2'], { on: true, max: 3 });
+  assert.deepEqual(out.goods['i820002x5'], { on: false, max: 0 });
+  assert.equal(out.goods['cfg7'].on, false, '旧纯 cfg 键的取消仍由占位池 anyOff 承接');
+  assert.deepEqual(out.goodsOrder, ['i820002x5', 'i820001x2']);
+  assert.equal(out.nearPollSec, 7);
+});
+
+test('配置保真：表仅部分可读时池外已存商品键与顺序保留，表内商品正常重建', () => {
+  l10n.tableRows = () => [
+    { id: '1', item_id: 820001, item_num: 1, need_gold: 100, buy_limit: 2, buy_limit_all: 40 },
+  ];
+  const out = normalizeCfg({
+    goods: {
+      i820001x1: { on: 1, max: 2 },
+      i999x3: { on: 0, max: 4 },
+    },
+    goodsOrder: ['i999x3', 'i820001x1'],
+  });
+  assert.deepEqual(out.goods['i820001x1'], { on: true, max: 2 });
+  assert.deepEqual(out.goods['i999x3'], { on: false, max: 4 });
+  assert.deepEqual(out.goodsOrder, ['i999x3', 'i820001x1']);
+});
+
+test('配置兼容：可读表下旧纯 cfg 键迁移到商品键且旧 max 不复活，非商品残留键不保留', () => {
+  l10n.tableRows = () => [
+    { id: '1', item_id: 820001, item_num: 1, need_gold: 100, buy_limit: 2, buy_limit_all: 40 },
+  ];
+  const out = normalizeCfg({
+    goods: {
+      1: { on: 0, max: 5 },
+      junk: { on: 0, max: 9 },
+    },
+    goodsOrder: ['1'],
+  });
+  assert.deepEqual(out.goods, { i820001x1: { on: false, max: 0 } });
+  assert.deepEqual(out.goodsOrder, ['i820001x1']);
+});
+
+test('源码闸：configure 记录表就绪态，cyclePass/burst 在表恢复时 emit rebuild:cq26Shop', () => {
+  const src = readFileSync(
+    path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../extension/src/feats/cq26/shop/index.js',
+    ),
+    'utf8',
+  );
+  const cfgAt = src.indexOf('function configure(');
+  const cfgBody = src.slice(cfgAt, src.indexOf('function run(', cfgAt));
+  assert.match(cfgBody, /rowsReadyForCfg\s*=\s*!!gameData\.cq26ShopRows\(\)/);
+
+  const noteAt = src.indexOf('function noteRowsRecovery(');
+  assert.ok(noteAt > 0, '缺少 noteRowsRecovery');
+  const noteBody = src.slice(noteAt, src.indexOf('// ── 注册', noteAt));
+  assert.match(noteBody, /bus\.emit\(EVT\.UI_REFRESH,\s*\{\s*rebuild:\s*'cq26Shop'\s*\}\)/);
+
+  const passAt = src.indexOf('async function cyclePass(');
+  assert.match(
+    src.slice(passAt, src.indexOf('function nextDelay(', passAt)),
+    /noteRowsRecovery\(\)/,
+  );
+  const burstAt = src.indexOf('async function burst(');
+  assert.match(
+    src.slice(burstAt, src.indexOf('async function sendBuy(', burstAt)),
+    /noteRowsRecovery\(\)/,
+  );
 });

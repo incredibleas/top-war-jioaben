@@ -387,7 +387,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.autoCoinCollect',
   symbols: ['dataCenter', 'tableManager', 'tableUtils?', 'gameDefine?'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: { enabled: false },
   fields: [

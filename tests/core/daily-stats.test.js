@@ -166,3 +166,70 @@ test('hasSeen 只读查询也执行跳日收敛，不把前一天 seen 带进新
     s.restore();
   }
 });
+
+test('countOnce 跨 0 点未读先到账：先跳日再计入，今日计数不被旧日滚清', async () => {
+  const TOMORROW = todayStr(FIXED_SEC + 86400);
+  assert.notEqual(TOMORROW, TODAY);
+  const saved = { date: TODAY, counts: { arrive: 2 }, seen: ['a', 'b'] };
+  const s = stubStorage(saved);
+  const origServerTime = gameData.serverTime;
+  let nowSec = FIXED_SEC;
+  gameData.serverTime = () => nowSec;
+  try {
+    const l = createDailyLedger('pocketcc.daily.test.rollCountOnce');
+    l.ensureLoaded();
+    await tick();
+    assert.equal(l.get('arrive'), 2);
+    nowSec = FIXED_SEC + 86400; // 跨到次日；面板没开、无人 get
+    assert.equal(l.countOnce('c', 'arrive'), true);
+    // 面板此时才读：不得把刚计的 1 次抹成 0
+    assert.equal(l.get('arrive'), 1);
+    const last = s.writes[s.writes.length - 1];
+    assert.equal(last.value.date, TOMORROW);
+    assert.equal(last.value.counts.arrive, 1);
+    assert.deepEqual(last.value.seen, ['c']);
+    // 不允许出现「旧日期 + 新到账」的落盘（否则被跳日滚清）
+    assert.equal(
+      s.writes.some((w) => w.value.date === TODAY && w.value.counts.arrive > 2),
+      false,
+    );
+    assert.equal(l.countOnce('d', 'arrive'), true);
+    assert.equal(l.get('arrive'), 2);
+  } finally {
+    gameData.serverTime = origServerTime;
+    s.restore();
+  }
+});
+
+test('countOnce 读回前新 id 入册 seen：读回后同 id 重推不重计', async () => {
+  const saved = { date: TODAY, counts: { arrive: 5 }, seen: ['old1'] };
+  const s = stubStorage(saved);
+  try {
+    const l = createDailyLedger('pocketcc.daily.test.preloadSeen');
+    assert.equal(l.countOnce('m9', 'arrive'), true);
+    l.ensureLoaded();
+    await tick();
+    assert.equal(l.get('arrive'), 6);
+    assert.equal(l.countOnce('m9', 'arrive'), false);
+    assert.equal(l.get('arrive'), 6);
+    assert.ok(s.writes[s.writes.length - 1].value.seen.includes('m9'));
+  } finally {
+    s.restore();
+  }
+});
+
+test('countOnce 读回前跨日：昨日 seen 同 id 不抵消今日计数', async () => {
+  const saved = { date: '2000-01-01', counts: { arrive: 5 }, seen: ['m1'] };
+  const s = stubStorage(saved);
+  try {
+    const l = createDailyLedger('pocketcc.daily.test.preloadOldDay');
+    assert.equal(l.countOnce('m1', 'arrive'), true);
+    l.ensureLoaded();
+    await tick();
+    assert.equal(l.get('arrive'), 1);
+    assert.equal(l.countOnce('m1', 'arrive'), false);
+    assert.equal(l.get('arrive'), 1);
+  } finally {
+    s.restore();
+  }
+});

@@ -203,6 +203,11 @@ export default [
       },
       {
         name: 'CMD_GET_WORLD_INFO',
+        feat: 'kvk-gather',
+        file: 'feats/kvk/kvk-gather/constants.js',
+      },
+      {
+        name: 'CMD_GET_WORLD_INFO',
         feat: 'map',
         file: 'core/map.js',
       },
@@ -226,10 +231,10 @@ export default [
   {
     cmd: 902,
     dir: 'C2S',
-    note: '世界地图行军（攻打机甲 marchType=18；亦作同 cmd 在途频控判据）',
-    src: '',
+    note: '世界地图行军（攻打机甲 marchType=18、KVK 混乱之源 marchType=73、KVK 联盟建筑入驻 marchType=40；亦作同 cmd 在途频控判据）',
+    src: '2026-12-24 C8S2 实机录制：KVK 混乱之源攻击走 902 marchType=73 至 (320,60)，非独立 FR_WORLD_BOSS 包；KVK 堡垒电站入驻 marchType=40 仅客户端静态源码核对，待实机校准',
     fields:
-      'req {marchType,x,y,armyList,armyListNew,heroList,…}（机甲 18/雷达族各型）→ resp {status,marchInfo}',
+      'req {marchType,x,y,armyList,armyListNew,heroList,…}（机甲 18/雷达族各型；KVK 混乱之源 73：x/y 为 boss_area 坐标、armyList/armyListNew 同构、heroList/trapList/formation:0/formationV2，原生无 break/extraArmy；KVK 堡垒电站 40 由 march.attack 发送，裁剪主阵列待实机确认）→ resp {status,marchInfo}（混乱之源 targetType=83、marchType=73、state=1）',
     usages: [
       {
         name: 'CMD_MARCH_WORLD_POINT',
@@ -265,6 +270,26 @@ export default [
         name: 'CMD_MARCH_WORLD_POINT',
         feat: 'imperial-decree',
         file: 'feats/battle/imperial-decree/constants.js',
+      },
+      {
+        name: 'CMD_MARCH_WORLD_POINT',
+        feat: 'kvk-alliance-tower',
+        file: 'feats/kvk/kvk-alliance-tower/constants.js',
+      },
+      {
+        name: 'CMD_MARCH_WORLD_POINT',
+        feat: 'kvk-ark-fight',
+        file: 'feats/kvk/kvk-ark-fight/constants.js',
+      },
+      {
+        name: 'CMD_MARCH_WORLD_POINT',
+        feat: 'kvk-gather',
+        file: 'feats/kvk/kvk-gather/constants.js',
+      },
+      {
+        name: 'CMD_MARCH_WORLD_POINT',
+        feat: 'kvk-world-boss',
+        file: 'feats/kvk/kvk-world-boss/constants.js',
       },
       {
         name: 'CMD_MARCH_WORLD_POINT',
@@ -317,6 +342,16 @@ export default [
     usages: [
       {
         name: 'CMD_RECALL_MARCH',
+        feat: 'kvk-ark-fight',
+        file: 'feats/kvk/kvk-ark-fight/constants.js',
+      },
+      {
+        name: 'CMD_RECALL_MARCH',
+        feat: 'kvk-gather',
+        file: 'feats/kvk/kvk-gather/constants.js',
+      },
+      {
+        name: 'CMD_RECALL_MARCH',
         feat: 'march',
         file: 'core/march.js',
       },
@@ -345,6 +380,11 @@ export default [
     usages: [
       {
         name: 'CMD_MARCH_SPEED_UP',
+        feat: 'kvk-gather',
+        file: 'feats/kvk/kvk-gather/constants.js',
+      },
+      {
+        name: 'CMD_MARCH_SPEED_UP',
         feat: 'march',
         file: 'core/march.js',
       },
@@ -371,8 +411,8 @@ export default [
   },
   {
     cmd: 1026,
-    dir: null,
-    note: '',
+    dir: 'C2S',
+    note: '查当日集结计数（req {}；应答 d 含各类联盟集结加入次数、thorSearchNum=惧星今日已搜次数、tmwbhrrn=寻宝公会今日攻击次数）',
     src: '',
     fields: '',
     usages: [
@@ -390,6 +430,35 @@ export default [
         name: 'CMD_GET_JION_ALL_RCTIME',
         feat: 'treasure-guild',
         file: 'feats/alliance/treasure-guild/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1029,
+    dir: 'C2S',
+    note: '查战锤集结可搜最高等级（req {}，应答 d 为 JSON {level,rallyMixBossMaxLevel,aprilLevel,rsMinLevel}）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_SEARCH_HAMMER_MAXLEVEL',
+        feat: 'acl/kvk',
+        file: 'core/acl/kvk.js',
+      },
+      {
+        name: 'CMD_SEARCH_HAMMER_MAXLEVEL',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+      {
+        name: 'CMD_SEARCH_HAMMER_MAXLEVEL',
+        feat: 'auto-hunt',
+        file: 'feats/player/auto-hunt/constants.js',
+      },
+      {
+        name: 'CMD_SEARCH_HAMMER_MAXLEVEL',
+        feat: 'kvk-gather',
+        file: 'feats/kvk/kvk-gather/constants.js',
       },
     ],
   },
@@ -470,6 +539,30 @@ export default [
         name: 'CMD_SPEEDUP_CROSS_GOLD',
         feat: 'repair/constants',
         file: 'core/repair/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1463,
+    dir: null,
+    note: '',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_KVK_JUDGE_CITY_IS_CONNECT',
+        feat: 'acl/kvk',
+        file: 'core/acl/kvk.js',
+      },
+      {
+        name: 'CMD_KVK_JUDGE_CITY_IS_CONNECT',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+      {
+        name: 'CMD_KVK_JUDGE_CITY_IS_CONNECT',
+        feat: 'kvk-gather',
+        file: 'feats/kvk/kvk-gather/constants.js',
       },
     ],
   },
@@ -852,9 +945,10 @@ export default [
   {
     cmd: 10021,
     dir: 'S2C',
-    note: 'push 能量池变更（只认捐赠池 type 且点数回升时触发）',
-    src: '',
-    fields: 'push {type,point,reason,restoreSec}（只认捐赠池 type 且点数回升时触发）',
+    note: 'push 能量池变更（只认捐赠池 type 且点数回升时触发；KVK 混乱之源攻击消耗 Action 也推 10021）',
+    src: '2026-12-24 C8S2 实机录制：902 混乱之源攻击后推 10021 {type:1,point:70,pointMax:75,reason:"WORLD_BOSS_KVK"}',
+    fields:
+      'push {type,point,reason,restoreSec}（只认捐赠池 type 且点数回升时触发；KVK 混乱之源 reason="WORLD_BOSS_KVK"，附带 pointMax）',
     usages: [
       {
         name: 'CMD_PUSH_ENERGY',
@@ -878,6 +972,11 @@ export default [
       },
       {
         name: 'PUSH_ENERGY',
+        feat: 'kvk-world-boss',
+        file: 'feats/kvk/kvk-world-boss/constants.js',
+      },
+      {
+        name: 'PUSH_ENERGY',
         feat: 'radar-task',
         file: 'feats/player/radar-task/constants.js',
       },
@@ -886,14 +985,20 @@ export default [
   {
     cmd: 10053,
     dir: 'S2C',
-    note: 'push 增量下发 danceRec/myReceiveDance、choose_hero_daily_reward 等（今日领取权威态）',
-    src: '',
-    fields: '',
+    note: 'push 用户通用数据增量（danceRec/myReceiveDance、choose_hero_daily_reward、kvkWBAN 等权威值）',
+    src: '2026-12-24 C8S2 实机录制：KVK 混乱之源攻击后先推 {kvkWBAN:"1"}（早于 902 响应），同秒另有 {user_day_cost_energy:"5"}',
+    fields:
+      'push {danceRec?,myReceiveDance?,choose_hero_daily_reward?,kvkWBAN?,user_day_cost_energy?,…} 增量键（未出现键不覆盖；kvkWBAN 为每日已攻击次数字符串）',
     usages: [
       {
         name: 'PUSH_USER_DATA_COMMON',
         feat: 'daily-deal',
         file: 'feats/player/daily-deal/constants.js',
+      },
+      {
+        name: 'PUSH_USER_DATA_COMMON',
+        feat: 'kvk-world-boss',
+        file: 'feats/kvk/kvk-world-boss/constants.js',
       },
       {
         name: 'PUSH_USER_DATA_COMMON',
@@ -977,6 +1082,30 @@ export default [
         name: 'PUSH_TOOL',
         feat: 'war-dock',
         file: 'feats/battle/war-dock/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 10452,
+    dir: 'S2C',
+    note: 'push 联盟记录增量（建塔/毁塔事件；1031 重拉 kick 源 + 新机械田即时并入活表；KVK 堡垒电站仅作为只读重扫触发信号，不解析载荷）',
+    src: '',
+    fields: '',
+    usages: [
+      {
+        name: 'CMD_PUSH_ALLIANCE_RECORD',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+      {
+        name: 'PUSH_ALLIANCE_RECORD',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+      {
+        name: 'PUSH_ALLIANCE_RECORD',
+        feat: 'kvk-alliance-tower',
+        file: 'feats/kvk/kvk-alliance-tower/constants.js',
       },
     ],
   },

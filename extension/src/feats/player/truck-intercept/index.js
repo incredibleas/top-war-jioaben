@@ -50,11 +50,13 @@ import { bus, EVT } from '../../../core/bus.js';
 import { storage } from '../../../core/storage.js';
 import { reactor } from '../../../core/reactor.js';
 import { netApi } from '../../../core/net.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { bits, l10n, gameData } from '../../../core/game-api.js';
 import { item } from '../../../core/item.js';
 import { createCycle } from '../../../core/cycle.js';
 import { battlePresetOptions } from '../../../core/preset-label.js';
+import { dispatch } from './dispatch.js';
+import { dispatchDefaults, dispatchFields } from './dispatch-fields.js';
 
 import {
   CMD_OPEN,
@@ -187,6 +189,10 @@ var plannedPointMs = 0;
 var net;
 /** @type {object|null} reactor 上下文；alive() 反映运行态 */
 var ctxRef = null;
+var interceptOn = true;
+// 快速关开时，旧轮仍要退出，不能拿新开关继续消费旧列表。
+var interceptEpoch = 0;
+var roundEpoch = 0;
 
 /** @type {number[]} 当前优先级顺序（itemId，靠前优先），configure 写入 */
 var order = TRUCK_ITEM_POOL.slice();
@@ -254,7 +260,11 @@ var statsLoading = false;
  * @returns {boolean}
  */
 function aliveFn() {
-  return ctxRef ? ctxRef.alive() : false;
+  return roundEpoch === interceptEpoch && interceptAlive();
+}
+
+function interceptAlive() {
+  return interceptOn && !!ctxRef && ctxRef.alive();
 }
 
 // ── 小工具：int64Key / int64ToNum / int64Decimal(旧 i64Str) 已收口到 core/acl/bits.js（经 game-api 门面取 bits）──
@@ -281,6 +291,13 @@ function migrateOrder(raw) {
  * @param {object} partial { order:number[], off:number[], preset:number }（toModuleCfg 产出）
  */
 function configure(partial) {
+  const wasOn = interceptOn;
+  interceptOn = partial.interceptOn !== false && partial.enabled !== false;
+  if (wasOn && !interceptOn) {
+    interceptEpoch++;
+    queue = [];
+  }
+  dispatch.configure(partial);
   order = migrateOrder(partial && partial.order);
   disabled = new Set(
     ((partial && partial.off) || []).map(Number).filter(function (n) {
@@ -304,15 +321,19 @@ function configure(partial) {
   // 扫描时段表：面板可调（非法值在 sanitizeScan 里收敛）；表变了立即 kick 一轮落到新节奏。
   //   拍点仍幂等——nextScanTickAbs 只取未来拍点、不回填已错过的点，故这次即时刷至多多一次往返。
   var nextScan = sanitizeScan(partial && partial.scan);
-  if (safeStringify(nextScan) !== safeStringify(scanCfg)) {
+  const scanChanged = safeStringify(nextScan) !== safeStringify(scanCfg);
+  if (scanChanged) {
     scanCfg = nextScan;
     scanSegs = expandScanSegs(effectiveScanSegs(scanCfg));
     lastPointMs = 0; // 新表重开相位：旧拍点不再作为下限
-    if (aliveFn()) kickNow();
   }
   rankMap = new Map();
   for (var i = 0; i < order.length; i++) rankMap.set(order[i], i);
-  if (threatOn && (presetIdx !== prevPreset || !my.ready)) kickNow(); // 换攻击预设/尚未探到：唤醒一轮刷新展示快照（配额耗尽也能探；缓存作废靠 powerFp 比对，不在此处做）
+  if (
+    interceptAlive() &&
+    (!wasOn || scanChanged || (threatOn && (presetIdx !== prevPreset || !my.ready)))
+  )
+    kickNow();
   prevPreset = presetIdx;
   bus.emit(EVT.UI_REFRESH); // 阈值/开关变更后即时重算面板“可打上限”展示
 }
@@ -345,13 +366,15 @@ function matchWanted(view) {
 
 // ── 当日拉黑 ─────────────────────────────────────────────────────────────
 /**
- * 跨日收敛：日期一变即清空内存拉黑表与当日计数表
+ * 跨日收敛：日期一变即清空内存拉黑表与当日计数表。
+ * 计数未读回盘前（!statsLoaded）不碰 stats：由 loadStats 按盘值/日界初始化，避免内存 0 覆盘。
  */
 function ensureDay() {
   var today = todayStr();
-  if (blocked.day === today && stats.day === today) return;
-  blocked = { day: today, trucks: [] };
-  stats = { day: today, refreshUsed: 0, tried: 0, win: 0, fail: 0, rejected: 0 };
+  if (blocked.day !== today) blocked = { day: today, trucks: [] };
+  if (statsLoaded && stats.day !== today) {
+    stats = { day: today, refreshUsed: 0, tried: 0, win: 0, fail: 0, rejected: 0 };
+  }
 }
 
 /**
@@ -376,19 +399,27 @@ async function loadBlocked() {
   }
 }
 
+/** @type {number} 计数读盘世代号：重激活/重入后旧回执作废，不覆盖新载入状态 */
+var statsLoadSeq = 0;
+/** @type {number} run 世代号：重入后旧 run 的异步收尾不再触发面板刷新/补踢 */
+var runSeq = 0;
+
 /**
- * 读回当日计数（run 启动时一次）：存档 date 与今日相符才采纳，否则保持 ensureDay 的归零值
- * @returns {Promise<void>}
+ * 读回当日计数（run 启动时一次）：存档 date 与今日相符才采纳，否则取今日归零值。
+ * 读回完成前 statsLoaded=false：ensureDay/saveStats 都不会改写或落盘 stats。
+ * @returns {Promise<boolean>} 本次读回是否生效（false=已被更新的读盘取代）
  */
 async function loadStats() {
-  ensureDay();
+  var seq = ++statsLoadSeq;
   var saved;
   try {
     saved = await storage.data.get(DATA_NAME_STATS);
   } catch (e) {
     saved = null;
   }
-  if (saved && typeof saved === 'object' && saved.date === todayStr()) {
+  if (seq !== statsLoadSeq) return false;
+  var today = todayStr();
+  if (saved && typeof saved === 'object' && saved.date === today) {
     stats = {
       day: saved.date,
       refreshUsed: Number(saved.refreshUsed) || 0,
@@ -397,14 +428,19 @@ async function loadStats() {
       fail: Number(saved.fail) || 0,
       rejected: Number(saved.rejected) || 0,
     };
+  } else {
+    stats = { day: today, refreshUsed: 0, tried: 0, win: 0, fail: 0, rejected: 0 };
   }
   statsLoaded = true;
+  return true;
 }
 
 /**
- * 落盘当日计数（fire-and-forget，失败仅记日志；storage.data 串行队列保证不串写）
+ * 落盘当日计数（fire-and-forget，失败仅记日志；storage.data 串行队列保证不串写）。
+ * 未读回盘前不写（否则拿内存 0 覆掉盘上当日计数）。
  */
 function saveStats() {
+  if (!statsLoaded) return;
   storage.data
     .set(DATA_NAME_STATS, {
       date: stats.day,
@@ -526,15 +562,15 @@ function dailyLeft() {
 
 // ── 编队 ────────────────────────────────────────────────────────────────
 /**
- * 从战斗预设造 6476 troop（heroList:[{heroId}] / armyPosList:[{pos,armyId,armyNum}] / formationV2）。
+ * MarchData → 6476 troop 投影（纯函数；heroList:[{heroId}] / armyPosList:[{pos,armyId,armyNum}]
+ *   / formationV2 + 有补位兵时的 extraArmyPos:{pos:0,armyId,armyNum}）。
  * battle 产出的 heroList 是纯 id 数组、armyListNew 即 armyPosList 口径，这里做字段名/形态适配。
- * 出兵口径＝活动派兵（adjust({ignoreMarched:true})）：兵池变小（战损等）时按实时额度校准每格数量，
- *   不再直接复用满编 raw——raw 的 num 是预设保存时的快照上限，超发会被服务端拒绝导致出兵失败。
+ * 空兵判据按 marchTroopCount（九宫格 + 补位格），补位兵在场时同样可派。
+ * @param {object|null} data Battle 产出的 MarchData
  * @returns {object|null} 无兵可派返回 null
  */
-function buildTroop() {
-  var data = new Battle().plan().preset(presetIdx).adjust({ ignoreMarched: true }).build();
-  if (!data || !data.armyListNew || !data.armyListNew.length) return null;
+export function troopFromPlan(data) {
+  if (!data || marchTroopCount(data) <= 0) return null;
   var armyPosList = data.armyListNew.map(function (a) {
     var e = { pos: a.pos | 0, armyId: a.armyId, armyNum: a.armyNum | 0 };
     if (a.heroCap) e.heroCap = a.heroCap;
@@ -544,7 +580,26 @@ function buildTroop() {
   var heroList = (data.heroList || []).map(function (id) {
     return { heroId: id };
   });
-  return { heroList: heroList, armyPosList: armyPosList, formationV2: data.formationV2 | 0 };
+  var troop = { heroList: heroList, armyPosList: armyPosList, formationV2: data.formationV2 | 0 };
+  if (data.extraArmy && data.extraArmy.armyId) {
+    troop.extraArmyPos = {
+      pos: 0,
+      armyId: data.extraArmy.armyId,
+      armyNum: data.extraArmy.armyNum | 0,
+    };
+  }
+  return troop;
+}
+
+/**
+ * 从战斗预设造 6476 troop。
+ * 出兵口径＝活动派兵（adjust({ignoreMarched:true})）：兵池变小（战损等）时按实时额度校准每格数量，
+ *   不再直接复用满编 raw——raw 的 num 是预设保存时的快照上限，超发会被服务端拒绝导致出兵失败。
+ * @returns {object|null} 无兵可派返回 null
+ */
+function buildTroop() {
+  var data = new Battle().plan().preset(presetIdx).adjust({ ignoreMarched: true }).build();
+  return troopFromPlan(data);
 }
 
 // ── 战力/军种探测 + 克制判定 ──────────────────────────────
@@ -719,6 +774,7 @@ async function probeSelf(force) {
  * @returns {Promise<void>}
  */
 function probeForPanel(cfg) {
+  if (!interceptOn || cfg?.interceptOn === false) return Promise.resolve();
   presetIdx = Math.max(1, Number(cfg && cfg.preset) || presetIdx);
   if (!ensureNet()) {
     my.tried = true;
@@ -863,6 +919,7 @@ async function lootFlow(cand) {
         ret.code,
         safeStringify(ret.data),
       );
+      ensureDay(); // 跨 0 点在飞应答：先收敛到今日再入账，避免记入昨日随后被清
       stats.rejected++;
       saveStats();
       bus.emit(EVT.UI_REFRESH); // 服务器硬拒（已在上方排除 CODE_NOT_SENT）：计入拒绝旁路量，不计入 tried
@@ -879,6 +936,7 @@ async function lootFlow(cand) {
       if (Array.isArray(nv.lootRewardResult)) v.lootRewardResult = nv.lootRewardResult;
     }
     if (typeof d.isWin === 'boolean') {
+      ensureDay();
       stats.tried++;
       if (d.isWin) stats.win++;
       else stats.fail++;
@@ -926,6 +984,7 @@ async function doScan(resyncOnly) {
     await fetchRefresh();
     if (!aliveFn()) return;
     if (threatOn) await probeSelf(); // 解耦：每轮一进来先探我方快照（不依赖配额/新列表），保证面板展示与后续判定都有数据
+    if (!aliveFn()) return;
     if (resyncOnly) {
       log.debug(
         'tick-hop wake: table re-synced, list reload skipped (point in %ds).',
@@ -947,6 +1006,7 @@ async function doScan(resyncOnly) {
       lastReloadAt = Date.now();
       if (!aliveFn()) return;
       if (ret.code !== CODE_NOT_SENT) {
+        ensureDay();
         stats.refreshUsed++;
         powerAge++;
         saveStats();
@@ -1396,6 +1456,11 @@ function planNextRefresh() {
  * @returns {Promise<number>} 下拍 delay（毫秒）；0 = 立即再跑（alive=false 或 pending 补扫）。
  */
 async function cycleRun() {
+  if (!statsLoaded) return cfg.activeRefresh; // 统计/拉黑读盘未完成前不抢跑（run 读回后会 kickNow）
+  if (roundEpoch !== interceptEpoch) {
+    roundEpoch = interceptEpoch;
+    queue = [];
+  }
   // tick-hop 分段醒：还没到本轮排程的拍点，就只重查表不出列表（否则拍点间隔 > hopCap 的白天/深夜段每拍吃 2 次刷新次数）。
   //   consume 照旧跑，保住 lootFlow 返回 'notsent'（在途收手、留待下轮）那批候选的重试路径。
   var hopWake = plannedPointMs !== 0 && serverNowMs() + cfg.reloadGap < plannedPointMs;
@@ -1410,7 +1475,25 @@ async function cycleRun() {
   return planNextRefresh();
 }
 
-const cycle = createCycle({ log: log, alive: aliveFn, run: cycleRun, fallback: cfg.activeRefresh });
+const cycle = createCycle({
+  log: log,
+  alive: interceptAlive,
+  run: cycleRun,
+  fallback: cfg.activeRefresh,
+});
+
+function syncDispatch(ev) {
+  if (!ctxRef?.alive() || (ev.status != null && Number(ev.status) !== 0)) return;
+  const data = ev.data;
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    (data.funcType != null && Number(data.funcType) !== FUNC_TYPE)
+  )
+    return;
+  if (ev.cmd === CMD_REFRESH_PUSH) dispatch.onPush(data);
+  else dispatch.sync(data);
+}
 
 /**
  * 21551 推送入口：同步配额；若从「耗尽」恢复到有次数则提前唤醒刷列表。listener 永不 throw。
@@ -1453,6 +1536,13 @@ function install(ctx) {
  */
 function run(ctx) {
   ctxRef = ctx;
+  var seq = ++runSeq;
+  statsLoaded = false; // 重激活重新读回当日计数，读回前不放行改写/落盘/抢跑
+  statsLoading = true;
+  interceptEpoch++;
+  ctx.on.resp(CMD_REFRESH, syncDispatch);
+  ctx.on.push(CMD_REFRESH_PUSH, syncDispatch);
+  dispatch.run(ctx);
   listOpened = false;
   lastReloadAt = 0;
   lastPointMs = 0;
@@ -1464,15 +1554,21 @@ function run(ctx) {
   ctx.on.push(CMD_REFRESH_PUSH, onRefreshPush); // 订阅须挂 run：pause 会统一摘 triggers，install 只跑一次不重挂
   log.info('started.');
   Promise.all([loadBlocked(), loadStats()]).then(function () {
-    if (aliveFn()) kickNow();
+    if (seq !== runSeq) return;
+    statsLoading = false;
+    if (!ctx.alive()) return;
+    bus.emit(EVT.UI_REFRESH);
+    if (interceptAlive()) kickNow();
   });
 }
 
 /**
  * 立即唤醒一轮并保证这一轮一定出列表：清掉 plannedPointMs，使 cycleRun 不把这次当作 tick-hop 分段醒。
  *   kick 的语义都是「人工改了表 / 推送说有新机会 / 冷启动」，落到分段醒判据上会被误判成"还没到点"而跳过列表，故必须先清标记。
+ * 统计读盘未完成前忽略触发（run 的 Promise.all 读回后会统一 kickNow，避免读数前抢跑改写 stats）。
  */
 function kickNow() {
+  if (!statsLoaded) return;
   plannedPointMs = 0;
   cycle.kick();
 }
@@ -1512,7 +1608,8 @@ function todayRefreshText() {
     if (!statsLoading) {
       statsLoading = true;
       loadStats()
-        .then(function () {
+        .then(function (ok) {
+          if (!ok) return;
           statsLoading = false;
           bus.emit(EVT.UI_REFRESH);
         })
@@ -1523,7 +1620,7 @@ function todayRefreshText() {
     }
     return '—';
   }
-  if (stats.day !== todayStr()) return '0 次';
+  ensureDay(); // 读路径懒式归零：0 点驻留面板/停拍时也不显昨日旧账
   return stats.refreshUsed + ' 次';
 }
 
@@ -1540,10 +1637,12 @@ reactor.register({
   storageKey: 'pocketcc.feat.truckIntercept',
   symbols: ['dataCenter', 'tableManager'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: {
     enabled: false,
+    interceptOn: true,
+    ...dispatchDefaults,
     order: TRUCK_ITEM_POOL.slice(),
     off: [],
     preset: 1,
@@ -1574,6 +1673,8 @@ reactor.register({
     return c;
   },
   fields: [
+    ...dispatchFields(GRADE_LABELS),
+    { key: 'interceptOn', type: 'checkbox', label: '启用自动拦截' },
     {
       key: 'grades',
       type: 'multiopts',
@@ -1605,14 +1706,14 @@ reactor.register({
       key: '_todayIntercept',
       label: '今日拦截',
       type: 'text',
-      status: true,
+      showIf: (c) => c.interceptOn !== false,
       get: todayInterceptText,
     },
     {
       key: '_todayRefresh',
       label: '今日刷新列表',
       type: 'text',
-      status: true,
+      showIf: (c) => c.interceptOn !== false,
       get: todayRefreshText,
     },
     {
@@ -1637,7 +1738,7 @@ reactor.register({
       key: 'refreshRate',
       label: '当前刷新频率',
       type: 'text',
-      status: true,
+      showIf: (c) => c.interceptOn !== false,
       get: scanRateText,
     },
     {
@@ -1674,6 +1775,7 @@ reactor.register({
     },
     {
       key: 'probeBtn',
+      showIf: (c) => c.interceptOn !== false,
       type: 'button',
       section: '拦截判定',
       label: '↻ 刷新我方战力',
@@ -1684,9 +1786,10 @@ reactor.register({
     },
     {
       key: 'threatView',
+      section: '拦截判定',
       label: '我方战力 / 可打上限',
       type: 'text',
-      status: true,
+      showIf: (c) => c.interceptOn !== false,
       multiline: true,
       get: function () {
         if (!my.ready)
@@ -1711,6 +1814,9 @@ reactor.register({
   ],
   toModuleCfg: function (c) {
     return {
+      ...dispatchDefaults,
+      ...c,
+      interceptOn: c.interceptOn !== false,
       order: Array.isArray(c.order) ? c.order.slice() : TRUCK_ITEM_POOL.slice(),
       off: Array.isArray(c.off) ? c.off.slice() : [],
       preset: Number(c.preset) || 1,

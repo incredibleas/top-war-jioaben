@@ -32,7 +32,7 @@
  *   pause 后 alive()=false，托管定时器被 reactor 自动清，resume 时 run 复位并重新点火。
  *
  * 生命周期由 reactor 托管：install/configure/run 三个钩子。纯协议领取（不派行军、不抢行军队列），
- *   故不声明 places、不声明 offInCombat（战斗态下继续跑）；但声明了 kinds:['homeland']（A 档）：
+ *   故不声明 places、不声明 offInCombat（战斗态下继续跑）；但声明了 kinds:['homeland','kvk']（A 档 + KVK 赛季）：
  *   进峡谷/天梯/秘境/征服者图即 pause，回本服图自动 resume（可行性报告 §7.2 保守选择，要升 B 可改）。
  */
 import { sleep, rejectText } from '../../../core/util.js';
@@ -414,7 +414,7 @@ function run(ctx) {
  */
 reactor.register({
   id: 'allianceGift',
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   label: '联盟礼物',
   storageKey: 'pocketcc.feat.allianceGift',
   symbols: ['dataCenter'],

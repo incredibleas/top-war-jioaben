@@ -26,13 +26,15 @@ import { availabilityOf } from './availability.js';
 
 /**
  * 左树一级类别的活动闸门注册表：menu.js 类别节点的 `gate` 名 -> 判据（返回假则该类别及其二级项不可点）。
- * 判据与各 feat 的活动闸严格同源（cq26 家族一律走 gameData.cq26IsOpen()），面板只镜像引擎事实、
+ * 判据与各 feat 的活动闸严格同源（cq26 家族一律走 gameData.cq26IsOpen()，kvk 家族走 gameData.isKVK()），面板只镜像引擎事实、
  * 不自造中间态：符号漂移 / 子包未载导致投影不可得时 cq26IsOpen() 本身就是 false，与 feat 侧
  * 「活动闸未开 → 一个包都不发」同一口径，不会出现在类别可点而引擎什么都不干的分裂态。
  * @type {Object<string,()=>boolean>}
  */
 const TAB_GATES = {
   cq26Open: () => gameData.cq26IsOpen(),
+  // KVK 族（曙光四国 / 永恒八国 / 曙光八国 S2）与 GameTools.isKVK 形态位同源：整季为真、非图位，仅决定 TAB 置灰
+  kvkOpen: () => gameData.isKVK(),
 };
 
 /** 当前宿主可见菜单树：移动触控扩展宿主隐藏依赖本机 dashcam 的系统功能，桌面/Android 保持完整 MENU */
@@ -1172,7 +1174,8 @@ export function rerenderFeatureCard(root, fid, rewire) {
  * @param {Element} root 扫描范围（面板或单个 pane/body）
  */
 export function refreshTexts(root) {
-  root.querySelectorAll('.pc-igraphbox').forEach((box) => refreshFieldBox(box));
+  // .pc-kvkmap（方舟位置小地图）是队列行的只读投影：行集一变，圆点高亮与覆盖数就得跟着变。
+  root.querySelectorAll('.pc-igraphbox, .pc-kvkmap').forEach((box) => refreshFieldBox(box));
   root.querySelectorAll('.pc-fval').forEach((span) => {
     const f = findFeature(span.dataset.fid);
     if (!f) return;

@@ -24,6 +24,12 @@ import { CRED_KEY, LOGIN_MODE_KEY, LOGIN_PARAM_RE } from './core/constants.js';
   /** @type {string} page-boot 写给 token-shim 的目标 token 属性（存在即本 tab 有明确目标，空串=严格未命中） */
   const TOKEN_ATTR = 'data-pcc-token';
 
+  /**
+   * @type {string} page-boot 写给 token-shim 的 webgameqq 登录佐证属性（游戏键 topwar_app_webgameqqCode）：
+   * 存在（含空串）→ token-shim 按本 tab 拦截读写；不存在 → 透传共享 localStorage（旧记录迁移兜底）。
+   */
+  const QQ_ATTR = 'data-pcc-qqcode';
+
   /** @type {string} 本标签目标 uid 的会话记忆键（sessionStorage 按标签隔离且刷新保留） */
   const SESSION_UID_KEY = 'pocketcc.tabUid';
 
@@ -42,6 +48,8 @@ import { CRED_KEY, LOGIN_MODE_KEY, LOGIN_PARAM_RE } from './core/constants.js';
     // 显式未命中：token-shim 在本标签内对所有 token/loginFlowArgs 读返回 null。否则扫码前
     // 共享存储里别的标签的旧凭证会被 popup 捕获成「当前账号」（登录后 setItem 会自动同步回真实 token）。
     document.documentElement.setAttribute(TOKEN_ATTR, '');
+    // QQ 登录佐证同样显式置空：扫码前不读共享 key 里别的 QQ 号 code；本标签登录捕获 setItem 后跟随新 code
+    document.documentElement.setAttribute(QQ_ATTR, '');
   }
 
   /**
@@ -54,6 +62,8 @@ import { CRED_KEY, LOGIN_MODE_KEY, LOGIN_PARAM_RE } from './core/constants.js';
   function clearTokens() {
     localStorage.removeItem(REPLAY_KEY);
     localStorage.removeItem('topwar_app_loginFlowArgs');
+    // 不删共享 topwar_app_webgameqqCode：它是旧 webgameqq 记录（库内无 code）的迁移兜底源，
+    // 本 tab 已由 data-pcc-qqcode 空串严格隔离，读不到它
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
       if (k && k !== REPLAY_KEY && /^topwar_.+_serverToken$/i.test(k)) localStorage.removeItem(k);
@@ -81,11 +91,25 @@ import { CRED_KEY, LOGIN_MODE_KEY, LOGIN_PARAM_RE } from './core/constants.js';
         if (!rec || !rec.serverInfoToken) {
           // 空串不是「无目标」而是「本 tab 明确未命中」：token-shim 会拦截读取并返回 null
           document.documentElement.setAttribute(TOKEN_ATTR, '');
+          document.documentElement.setAttribute(QQ_ATTR, '');
           clearTokens();
           return;
         }
         // 供 MAIN world 的 token-shim 做每标签读取隔离（共享 localStorage 会被其它标签覆盖）
         document.documentElement.setAttribute(TOKEN_ATTR, rec.serverInfoToken);
+        // QQ 登录佐证按 uid 预置：有 code 才隔离该 uid 的值；旧记录（webgameqq 但库内无 code）不设属性
+        // 透传共享键兜底登录，成功后由 cred-refresh / popup 捕获回写补齐；非 QQ 账号显式空串防串读。
+        if (
+          rec.platform === 'webgameqq' &&
+          typeof rec.webgameqqCode === 'string' &&
+          rec.webgameqqCode
+        ) {
+          document.documentElement.setAttribute(QQ_ATTR, rec.webgameqqCode);
+        } else if (rec.platform === 'webgameqq') {
+          document.documentElement.removeAttribute(QQ_ATTR);
+        } else {
+          document.documentElement.setAttribute(QQ_ATTR, '');
+        }
         // 游戏 LocalStorageUtils 落盘时包一层 JSON 壳，预置必须同口径
         localStorage.setItem(REPLAY_KEY, JSON.stringify(rec.serverInfoToken));
         // 旧登录参数含上一次账号的 serverInfoToken，留着会被兜底重放（auto-login 命中时本就会删）
@@ -144,6 +168,7 @@ import { CRED_KEY, LOGIN_MODE_KEY, LOGIN_PARAM_RE } from './core/constants.js';
         // 存储被禁用时忽略
       }
       document.documentElement.setAttribute(TOKEN_ATTR, '');
+      document.documentElement.setAttribute(QQ_ATTR, '');
       clearTokens();
     } else {
       if (hasUrlUid) {

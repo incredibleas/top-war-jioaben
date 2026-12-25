@@ -6,6 +6,7 @@
  * 「全选」有上限时退化为「取前 N 项」。options 可为运行时函数 fd.options(cfg)。
  * 矩阵布局（fd.matrix）：用行列头代替平铺标签，options 按行优先排列（每行 cols.length 项）。
  * 短标签字段（fd.nowrap）：选项名不折字，列宽不够时撑开列而非把词拆两行。
+ * 胶囊按钮样式（fd.chips）：选项渲染为可点选的圆角按钮块，隐藏原生 checkbox 但仍可键盘聚焦。
  *
  * 依赖面 = dom.js（escAttr）+ ctx；不反查 fields.js/wire.js。
  */
@@ -41,25 +42,30 @@ function multiOptsInnerHTML(selected, fd, cfg) {
 
   // 平铺布局（原有）
   const nwCls = fd.nowrap ? ' pc-moptnw' : '';
+  const chipCls = fd.chips ? ' pc-moptchip' : '';
   const cells = opts
     .map((o) => {
       const on = sel.indexOf(o.value) >= 0;
       const dis = full && !on ? ' disabled' : '';
+      const label = escAttr(String(o.label));
+      const body = fd.chips ? `<span class="pc-moptlbl">${label}</span>` : label;
       return (
-        `<label class="pc-mopt${nwCls}${full && !on ? ' pc-moptdis' : ''}">` +
+        `<label class="pc-mopt${nwCls}${chipCls}${full && !on ? ' pc-moptdis' : ''}">` +
         `<input type="checkbox" class="pc-moptchk" value="${o.value}"${on ? ' checked' : ''}${dis}>` +
-        `${escAttr(String(o.label))}</label>`
+        `${body}</label>`
       );
     })
     .join('');
-  const gridStyle = fd.stack
-    ? 'grid-template-columns:1fr'
-    : fd.gridMin
-      ? `grid-template-columns:repeat(auto-fill,minmax(${+fd.gridMin || 72}px,1fr))`
-      : '';
+  const gridStyle = fd.chips
+    ? ''
+    : fd.stack
+      ? 'grid-template-columns:1fr'
+      : fd.gridMin
+        ? `grid-template-columns:repeat(auto-fill,minmax(${+fd.gridMin || 72}px,1fr))`
+        : '';
   return (
     top +
-    `<div class="pc-moptgrid"${gridStyle ? ` style="${gridStyle}"` : ''}>${cells || '<div class="pc-rnghint">暂无可选项</div>'}</div>` +
+    `<div class="pc-moptgrid${fd.chips ? ' pc-moptgridchips' : ''}"${gridStyle ? ` style="${gridStyle}"` : ''}>${cells || '<div class="pc-rnghint">暂无可选项</div>'}</div>` +
     hint
   );
 }

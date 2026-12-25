@@ -122,7 +122,7 @@ import { defense } from '../../../core/defense.js';
 import { CMD_MOVE_CITY_POSITION } from '../auto-defense/constants.js';
 import { reactor } from '../../../core/reactor.js';
 import { isTypingTarget } from '../../../core/hotkeys.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { item } from '../../../core/item.js';
 import { SKIN_MARCH_GAP_MS } from '../../../core/march-rhythm.js';
@@ -168,9 +168,10 @@ import {
  *         noTriple 可选：true 时 Shift+[1-8] 不追加 minimal 波（一键一包、重复打同地块必被游戏自拦的场景），
  *         uniqueTarget 可选：true 或 (branch)=>boolean；为真时每一波上线前查「该地块是否已有本人在途行军」
  *           （gate 是同步的，这条要 await march 快照，故落在 attackFlow 里），命中即中止本串，不发也不切皮,
- *         uniqueTypes 可选：string[]（SYM.marchEnum 成员名）—— 在途闸只认这些 marchType 的行军，缺省不限
- *           （堡垒同游戏口径：任一 AL_MONSTER_DEFENSE 在途即不再发，不看坐标）,
- *         uniqueScope 可选：'tile'（缺省，同地块）| 'any'（同图任意位置，配 uniqueTypes 用）,
+ *         uniqueTypes 可选：string[]（SYM.marchEnum 成员名）或 (branch)=>string[]—— 在途闸只认这些
+ *           marchType 的行军，缺省不限（堡垒同游戏口径：任一 AL_MONSTER_DEFENSE 在途即不再发，不看坐标）,
+ *         uniqueScope 可选：'tile'（缺省，同地块）| 'any'（同图任意位置，配 uniqueTypes 用），也可写成
+ *           (branch)=>'tile'|'any'（同一面板的不同分支口径不同时用，如遗迹堡垒 vs 八国领地）,
  *         verbs 可选：{ [branch]: 'attack'|'defend' }——分支走哪个发包动词；缺省 attack(902)，
  *           'defend' 走 1205 ALLIANCE_Defend（同盟增援），该分支强制单波，切皮照常（但不参与三连陪次）
  *         capacity 可选：容量读取器 (comp,target,branch)=>({now,max,unit:'troop'|'march',blocked?:boolean}|null|Promise)，
@@ -182,7 +183,7 @@ import {
  *         read 可选：目标适配器 (comp)=>{x,y,siteId?,serverId?,entityType?}|null——面板把坐标存在非 tileInfo
  *           形状时由它接管（见 readSiteTarget：遗迹面板只有 _siteData.X/Y）；缺省读 field 指向的 tileX/tileY };
  * NMarchType 见 WorldMapCommon 的 MarchType 枚举。
- * @type {Array<{key:string, label:string, cls:string, field:string, marchTypes:object, marchMembers?:object, gate?:function(object,string):(string|null), read?:function(object):(object|null), branchOf?:function(object):(string|null), noTriple?:boolean, uniqueTarget?:boolean|function(string):boolean, uniqueTypes?:string[], uniqueScope?:string, verbs?:object, capacity?:function(object,object,string):(object|null|Promise), stay?:function(object,string):boolean }>}
+ * @type {Array<{key:string, label:string, cls:string, field:string, marchTypes:object, marchMembers?:object, gate?:function(object,string):(string|null), read?:function(object):(object|null), branchOf?:function(object):(string|null), noTriple?:boolean, uniqueTarget?:boolean|function(string):boolean, uniqueTypes?:string[]|function(string):string[], uniqueScope?:string|function(string):string, verbs?:object, capacity?:function(object,object,string):(object|null|Promise), stay?:function(object,string):boolean }>}
  */
 const QUICK_ATTACK_TARGETS = [
   {
@@ -301,27 +302,41 @@ const QUICK_ATTACK_TARGETS = [
   //   ViewType=3（联盟保卫战堡垒，ShowALDefenderMonsterView）：onFightClick 先扫任一 AL_MONSTER_DEFENSE
   //     在途（不看坐标）→ alMonsterSiege 活动闸 → 1156 取 march.army_size → 902 AL_MONSTER_DEFENSE(30)，
   //     目标坐标 = _TileInfo.extData.pt（不是 tileX/tileY）。
-  // 其余视图（4=塔、6=雪人、7=CAB 领地、10/11=边境等）一律不登记：同一 cls 只能一个 spec，
-  // 靠 branchOf 把非征兵视图挡在门外，避免对象池残留 SiteData 被当成遗迹发出去。
+  //   ViewType=5（八国联盟领地，ShowKVKAllianceTerritory）：即电力站/堡垒面板的「支援」进的那张出兵界面，
+  //     出兵键走 kvk_Assembly：marchType 同号 TO_KVK_ALLIANCE_BUILD(40)、targetPos = extData.rpt || pt
+  //     （新地图系统下 rpt），nowNum=_detailData.army_size、maxNum=KVK_BUILDING[bid].force_capacity；
+  //     地块类型非 KVK_ALLIANCE_FLAG/FORTRESS 时游戏会改发 41，但本视图只由那两个地块的面板打开，故取 40。
+  //     在途闸同游戏（只认同为 40 的行军、同地块），支援=驻留型。
+  // 其余视图（2/9 王座、4/6 塔·雪人、7 CAB 领地、10/11 边境、12 GVE 怪）一律不登记：同一 cls 只能一个 spec，
+  // 靠 branchOf 把非出兵视图挡在门外，避免对象池残留 SiteData 被当成遗迹发出去。
   {
     key: 'siteDetail',
-    label: '遗迹/堡垒出兵详情',
+    label: '遗迹/堡垒/八国领地出兵详情',
     cls: 'WorldSiteDetailPanel',
     field: 'SiteData',
-    marchTypes: { relic: 17, fort: 30 },
-    marchMembers: { relic: 'worldSite', fort: 'alMonsterDefense' },
+    marchTypes: { relic: 17, fort: 30, territory: 40 },
+    marchMembers: {
+      relic: 'worldSite',
+      fort: 'alMonsterDefense',
+      territory: 'toKvkAllianceBuild',
+    },
     branchOf: siteDetailBranch,
     read: readSiteDetailTarget,
     gate: siteDetailGate,
     capacity: siteDetailCapacity,
-    uniqueTypes: ['alMonsterDefense'],
-    uniqueTarget: function (branch) {
-      return branch === 'fort';
+    // 在途闸按分支收窄：堡垒口径是全图任一在途即停（不看坐标），领地口径是同地块同类行军
+    uniqueTypes: function (branch) {
+      return branch === 'territory' ? ['toKvkAllianceBuild'] : ['alMonsterDefense'];
     },
-    uniqueScope: 'any',
-    // 堡垒增援（联盟保卫战）= 驻留型：到达后上墙驻守，不自己返程
+    uniqueTarget: function (branch) {
+      return branch === 'fort' || branch === 'territory';
+    },
+    uniqueScope: function (branch) {
+      return branch === 'territory' ? 'tile' : 'any';
+    },
+    // 堡垒增援（联盟保卫战）/八国领地支援 = 驻留型：到达后驻守目标，不自己返程
     stay: function (comp, branch) {
-      return branch === 'fort';
+      return branch === 'fort' || branch === 'territory';
     },
   },
   // 机械大师的塔（NWorldTowerPopup，subpack2）：资源塔/兵营/增益塔共用一个面板，本塔与友方塔都在
@@ -385,6 +400,43 @@ const QUICK_ATTACK_TARGETS = [
     capacity: fixedCapacity,
     uniqueTarget: true,
     // 驻军 = 驻留型（同塔：到达后驻守建筑，不自己返程）
+    stay: function (comp, branch) {
+      return branch === 'reinforce';
+    },
+  },
+  // 八国联盟领地建筑（电力站/堡垒，截图里「电力站」那张耐久度/状态/联盟/战区 + 侦察/攻击/集结/超级集结）：
+  // 地块类型 KVK_ALLIANCE_FLAG、KVK_ALLIANCE_FORTRESS 在 NWorldMapFactorySettings 的 clickTilePopup 里
+  // 都指向 NWorldMapTileClickUtils.clickECCanBuilding → 先发 KVK_ALLIANCE_BUILDING_DETAIL 再开
+  // NEightCountryCanBuildingPop（subpack2）。注意与上面 kvkBuild 是两个面板两个号：
+  // 面板 updateView 按归属二选一——本盟领地且已建成（CanGarrison）摆修/看 + **支援**（btnAssistance），
+  // 别盟才摆侦察/集结/攻击（+超级集结看 buff 1101010）。攻击链 onBtn_Attack → AttackPVP → AttackCityinfo：
+  // 目标 = tileInfo.extData.rpt || extData.pt（与 kvkBuild 同源，故共用 readKvkBuildTarget）、
+  // nowNum=_detailData.army_size、maxNum=KVK_BUILDING[_detailData.bid].force_capacity、
+  // marchType **恒** NMarchType.TO_KVK_ALLIANCE_BUILD(40)——本面板 AttackCityinfo 里是写死的常数，
+  // 不按 _TileInfo.type 分流（按地块类型 40/41 二选一的是 WorldSiteDetailPanel.kvk_Assembly 领土入驻，
+  // 那个面板走另一条链，别把它的规则套到这里）。enemyInfo 只进客户端 BattleData（净化分队筛选/战报显示），
+  // 不在 902 body 里（同族 902 组包处只发 marchType/x/y/armyList/armyListNew/heroList/trapList）。
+  // 攻打分支不截断容量（同固定建筑口径），故不挂 capacity。
+  // 支援分支（本盟领地）。面板上「支援」是 btnAssistance → onBtn_Assistance → judgeKvkIfConnect →
+  // NWorldMapUtils.ShowKVKAllianceTerritory(tileInfo, _detailData)（WorldSiteDetailPanel ViewType=5），
+  // 那个面板的出兵键最终走 kvk_Assembly：marchType 仍是 TO_KVK_ALLIANCE_BUILD(40)（同号！攻/支援由服务端按归属裁决），
+  // targetPos 仍取 extData.rpt || extData.pt，nowNum/maxNum 同源；这里直接把这一跳做成一键，省掉中间界面。
+  // 驻留语义：支援部队到达后驻守建筑、不会自己返程，故 reinforce 分支声明 stay。
+  {
+    key: 'kvkAllianceBuild',
+    label: '八国联盟建筑（电站/堡垒）',
+    cls: 'NEightCountryCanBuildingPop',
+    field: 'tileInfo',
+    marchTypes: { attack: 40, reinforce: 40 },
+    marchMembers: { attack: 'toKvkAllianceBuild', reinforce: 'toKvkAllianceBuild' },
+    branchOf: kvkAllianceBuildBranch,
+    read: readKvkBuildTarget,
+    gate: kvkAllianceBuildGate,
+    // 同地块已有本人在途 → 游戏 AttackCityinfo/kvk_Assembly 第一道闸（defend_alliance_15）就不发，这里照抄。
+    // 游戏只认 marchType 同为 40 的行军（别的动作打同一地块不拦），故按成员名收窄，别用裸 true。
+    uniqueTarget: true,
+    uniqueTypes: ['toKvkAllianceBuild'],
+    // 支援 = 驻留型（部队到达后驻守建筑，不自己返程）
     stay: function (comp, branch) {
       return branch === 'reinforce';
     },
@@ -879,27 +931,32 @@ function readSiteTarget(comp) {
 const SITE_DETAIL_VIEW_RELIC = 1;
 /** @type {number} 同上：「联盟保卫战堡垒」视图位（ShowALDefenderMonsterView） */
 const SITE_DETAIL_VIEW_FORT = 3;
+/** @type {number} 同上：「八国联盟领地」视图位（ShowKVKAllianceTerritory，即电力站/堡垒面板的「支援」） */
+const SITE_DETAIL_VIEW_TERRITORY = 5;
 
 /**
- * 遗迹/堡垒出兵详情面板的动作分流（spec.branchOf）：同一个 cls 吃多个视图，只放行两个确定的征兵视图。
+ * 遗迹/堡垒/八国领地出兵详情面板的动作分流（spec.branchOf）：同一个 cls 吃多个视图，只放行确定的出兵视图。
  *   ViewType=1 → 'relic'（902 WORLD_SITE）
  *   ViewType=3 → 'fort'（联盟保卫战堡垒，902 AL_MONSTER_DEFENSE）
- * 其余视图（2/9 王座、4/6 塔·雪人、5/7 联盟领地、10/11 边境、12 GVE 怪）一律回 null：
+ *   ViewType=5 → 'territory'（八国联盟领地驻军/支援，902 TO_KVK_ALLIANCE_BUILD，见 kvk_Assembly）
+ * 其余视图（2/9 王座、4/6 塔·雪人、7 CAB 领地、10/11 边境、12 GVE 怪）一律回 null：
  * 面板复用/对象池下 SiteData 可能是上一份残留，不能只靠数据字段判型。
  * @param {object} comp WorldSiteDetailPanel 组件实例
- * @returns {'relic'|'fort'|null} 分支键
+ * @returns {'relic'|'fort'|'territory'|null} 分支键
  */
 function siteDetailBranch(comp) {
   var vt = comp._ViewType | 0;
   if (vt === SITE_DETAIL_VIEW_RELIC) return 'relic';
   if (vt === SITE_DETAIL_VIEW_FORT) return 'fort';
+  if (vt === SITE_DETAIL_VIEW_TERRITORY) return 'territory';
   return null;
 }
 
 /**
- * 遗迹/堡垒出兵详情面板的目标读取：按视图分派到各自的坐标形状。
+ * 遗迹/堡垒/八国领地出兵详情面板的目标读取：按视图分派到各自的坐标形状。
  *   ViewType=1（遗迹）→ readSiteTarget（_siteData/SiteData 的 X/Y）；
- *   ViewType=3（堡垒）→ readFortTarget（_TileInfo.extData.pt）。
+ *   ViewType=3（堡垒）→ readFortTarget（_TileInfo.extData.pt）；
+ *   ViewType=5（八国领地）→ readKvkTerritoryTarget（_TileInfo.extData.rpt || pt，同 kvk_Assembly）。
  * 其余视图返回 null（面板不登记，快捷键自然让位）。
  * @param {object} comp WorldSiteDetailPanel 组件实例
  * @returns {object|null} {x,y,siteId?,fortId?,fortBid?}；非征兵视图或数据未落地返回 null
@@ -908,7 +965,22 @@ function readSiteDetailTarget(comp) {
   var vt = comp._ViewType | 0;
   if (vt === SITE_DETAIL_VIEW_RELIC) return readSiteTarget(comp);
   if (vt === SITE_DETAIL_VIEW_FORT) return readFortTarget(comp);
+  if (vt === SITE_DETAIL_VIEW_TERRITORY) return readKvkTerritoryTarget(comp);
   return null;
+}
+
+/**
+ * 八国联盟领地目标读取（ViewType=5）：坐标逐字照抄 kvk_Assembly 的
+ * `enabledNewMapSystem && extData.rpt ? v2(rpt.x, rpt.y) : v2(pt.x, pt.y)`（新地图系统下 rpt 才是真实点位）。
+ * @param {object} comp WorldSiteDetailPanel 组件实例（八国领地视图）
+ * @returns {object|null} {x,y,serverId}；数据未落地返回 null
+ */
+function readKvkTerritoryTarget(comp) {
+  var tile = comp._TileInfo || null;
+  var ext = tile && tile.extData;
+  var pt = ext && (ext.rpt || ext.pt);
+  if (!pt || pt.x == null || pt.y == null) return null;
+  return { x: pt.x | 0, y: pt.y | 0, serverId: tile.serverId };
 }
 
 /**
@@ -933,18 +1005,35 @@ function readFortTarget(comp) {
 }
 
 /**
- * 遗迹/堡垒出兵详情面板的前置闸：按分支分派（遗迹走 siteGate 的归属双闸，堡垒走 alMonsterSiege 活动闸）。
+ * 遗迹/堡垒/八国领地出兵详情面板的前置闸：按分支分派（遗迹走 siteGate 的归属双闸，堡垒走 alMonsterSiege 活动闸，
+ * 八国领地走数据落地闸——游戏 kvk_Assembly 不看归属，面板本身只对本盟领地开）。
  * @param {object} comp WorldSiteDetailPanel 组件实例
  * @param {string} branch 分支键
  * @returns {string|null} 拒绝原因；null=可发
  */
 function siteDetailGate(comp, branch) {
   if (branch === 'fort') return fortGate();
+  if (branch === 'territory') return kvkTerritoryViewGate(comp);
   return siteGate(comp);
 }
 
 /**
- * 遗迹/堡垒出兵详情面板的容量读取：按分支分派（两者单位/数据源完全不同，不可合并）。
+ * 八国领地出兵界面（ViewType=5）的数据落地闸：`kvk_Assembly` 组包要 `_TileInfo.extData.{bid,pt/rpt}` 与
+ * `_detailData.army_size`，缺任一就是还没落地（面板复用残留），按「不在场」拦。
+ * @param {object} comp WorldSiteDetailPanel 组件实例（八国领地视图）
+ * @returns {string|null} 拒绝原因；null=可发
+ */
+function kvkTerritoryViewGate(comp) {
+  var tile = comp._TileInfo;
+  var ext = tile && tile.extData;
+  if (!ext || ext.bid == null) return 'no-tile-info';
+  if (!comp._detailData) return 'no-detail-data';
+  return null;
+}
+
+/**
+ * 遗迹/堡垒/八国领地出兵详情面板的容量读取：按分支分派（三者单位/数据源完全不同，不可合并）。
+ * 八国领地同游戏口径不做容量裁剪（kvk_Assembly 直接发，容量由服务端核），故回 null。
  * @param {object} comp WorldSiteDetailPanel 组件实例
  * @param {object} target 目标
  * @param {string} branch 分支键
@@ -952,6 +1041,7 @@ function siteDetailGate(comp, branch) {
  */
 function siteDetailCapacity(comp, target, branch) {
   if (branch === 'fort') return fortCapacity(comp, target);
+  if (branch === 'territory') return null;
   return siteCapacity(comp, target);
 }
 
@@ -1205,6 +1295,61 @@ function fixedGate(comp) {
   if (!comp._buildData) return 'no-build-data';
   if (!comp._detailData) return 'no-detail-data';
   return null;
+}
+
+/**
+ * 八国联盟领地建筑（电力站/堡垒）的动作分流（spec.branchOf）：逐条复刻面板 updateView 的按钮绘制，
+ * 不重算归属、只看面板点亮了哪个键——
+ *   本盟领地且已建成（AllianceTerritoryBuildStatus.CanGarrison）→ 摆 btnRepair/btnLook + **btnAssistance（支援）**；
+ *   别盟 → 摆 btnScout/btnAssembly/btnAttack + btnSupperAssembly。
+ * 迷你地图口径（`_isFromMiniMap`）整个按钮区 `btnNode.active=false`（只留跳转键）→ 回 null 不发。
+ * @param {object} comp NEightCountryCanBuildingPop 组件实例
+ * @returns {'attack'|'reinforce'|null}
+ */
+function kvkAllianceBuildBranch(comp) {
+  var box = comp.btnNode;
+  if (!box || box.active === false) return null;
+  if (comp.btnAssistance && comp.btnAssistance.active === true) return 'reinforce';
+  if (comp.btnAttack && comp.btnAttack.active === true) return 'attack';
+  return null;
+}
+
+/**
+ * 八国联盟领地建筑（电力站/堡垒）的前置闸：按分支复核归属，避免误打盟友或误支援别盟。
+ *   - `_detailData` 是 KVK_ALLIANCE_BUILDING_DETAIL 的落地数据（updateView 的输入，aid/bid/dur 都在里面），
+ *     缺了就是还没回来 → 按「不在场」拦（同 fixedGate 口径）。
+ *   - 支援分支必须是本盟领地（`_detailData.aid === 自己 Alliance.Aid`）；本盟 Aid 读不到
+ *     （跨服登录窗口期控制器未就绪）按读不到处理，不因此把包发给别家建筑。
+ *   - 攻击分支反过来：归属读得到且是本盟就拦；`btnAttack` 未点亮（本盟/迷你地图）也拦——
+ *     错发一波就是拿兵去撞自家建筑，宁可少发。
+ * @param {object} comp NEightCountryCanBuildingPop 组件实例
+ * @param {string} branch 分支键
+ * @returns {string|null} 拒绝原因；null=可发
+ */
+function kvkAllianceBuildGate(comp, branch) {
+  var d = comp._detailData;
+  if (!d) return 'no-detail-data';
+  var own = kvkOwnAllianceBuild(d);
+  if (branch === 'reinforce') {
+    if (!own) return 'not-own-alliance';
+    if (!comp.btnAssistance || comp.btnAssistance.active !== true) return 'assist-hidden';
+    return null;
+  }
+  if (own) return 'own-alliance';
+  if (!comp.btnAttack || comp.btnAttack.active !== true) return 'attack-hidden';
+  return null;
+}
+
+/**
+ * 归属判据（同面板 updateView 的 `_detailData.aid == UserData.Alliance.Aid`）：Aid 任一侧读不到一律按「不是本盟」。
+ * @param {object} d KVK_ALLIANCE_BUILDING_DETAIL 落地数据
+ * @returns {boolean}
+ */
+function kvkOwnAllianceBuild(d) {
+  var ud = (dataCenter && dataCenter.UserData) || null;
+  var al = ud && ud.Alliance;
+  var aid = al && al.Aid != null && al.Aid > 0 ? al.Aid : null;
+  return !!(aid && d && d.aid != null && String(d.aid) === String(aid));
 }
 
 /**
@@ -2496,6 +2641,12 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
   // 在途闸（spec.uniqueTarget，可函数化）：缺省同地块；uniqueScope='any' 忽略坐标（堡垒口径）
   var unique =
     typeof spec.uniqueTarget === 'function' ? !!spec.uniqueTarget(key) : !!spec.uniqueTarget;
+  // 在途闸的收窄口径也可按分支给（同一面板不同分支口径不同：遗迹堡垒全图认 AL_MONSTER_DEFENSE，
+  // 八国领地只认同地块同号 40 的行军）
+  var uniqueTypes =
+    typeof spec.uniqueTypes === 'function' ? spec.uniqueTypes(key) : spec.uniqueTypes;
+  var uniqueScope =
+    typeof spec.uniqueScope === 'function' ? spec.uniqueScope(key) : spec.uniqueScope;
   // 驻留型分支（spec.stay，增援/驻军）：部队到达后驻守目标、不自己返程，
   // 相位 D 必须改挂到达边沿（城市增援 state2 / 塔驻军 state11），否则待机皮要等 15 分钟看门狗兜底。
   var stay = !!(spec.stay && spec.stay(comp, key));
@@ -2581,9 +2732,8 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
         log.info('march in flight, abort. key=%s;step=%d;cmd=%d', spec.key, i + 1, cmd);
         return;
       }
-      // 同地块唯一闸（spec.uniqueTarget）：面板自己的第一道闸就是「该点已有本人行军」→ xl_fight_error_03 且不发。
-      // 放在切皮之前查，免得白切一趟城皮；gate 是同步的，这条要 await march 快照，故落在流程里。
-      var occupied = unique && (await busyMarchAt(target, spec.uniqueTypes, spec.uniqueScope));
+      // 在途唯一闸：按分支检查同地块或全图；在预切前读取行军快照，避免白切一趟城皮。
+      var occupied = unique && (await busyMarchAt(target, uniqueTypes, uniqueScope));
       if (!flowAlive(session)) return;
       if (occupied) {
         log.info(
@@ -2672,7 +2822,7 @@ async function attackFlow(spec, target, planList, branch, comp, session) {
         return;
       }
 
-      if (!marchData.armyListNew.length) {
+      if (marchTroopCount(marchData) <= 0) {
         log.warn('no army to dispatch, abort. key=%s;step=%d;kind=%s', spec.key, i + 1, step.kind);
         return;
       }

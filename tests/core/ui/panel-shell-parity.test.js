@@ -170,7 +170,7 @@ test('统一叶子卡片：功能/组节点集合完整（含战斗模式卡与�
   assert.ok(!HTML.includes('data-fid="runLog"'));
   assert.match(HTML, /class="pc-sec ms-dashcard" data-fid="dashcam"/);
   const tabs = [...HTML.matchAll(/<span class="pc-tcount">(\d+)\/(\d+)<\/span>/g)];
-  assert.equal(tabs.length, 6, '六个类别 TAB 均带启用计数');
+  assert.equal(tabs.length, 7, '七个类别 TAB 均带启用计数');
   assert.ok(
     tabs.every((x) => x[1] === '0' && Number(x[2]) > 0),
     '默认全关时计数为 0/total',

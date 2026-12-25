@@ -53,6 +53,8 @@
  *   且该型号当日未捐满区间档位配的枚数；
  *   攻打还需行军槽 >= 1、902/1161 不在途（NetMgr 按 cmd 频控，连发同 cmd 会被吞），
  *   且 1163 的 time 已过（冷却中只排到点唤醒，不发 902）。
+ *   KVK 期机甲地块带 pointSid：只有 pointSid == UserData.ServerId（本服召唤的机甲）才发 902，
+ *   否则拿跨服坐标打会命中同坐标的无关地块；捐献不受影响（1161 不带宽地图坐标）。
  *
  * 生命周期由 reactor 托管：install/configure/run 三钩子，places 限 base/world（Home/NWorldMap），战斗模式暂停。
  *   单飞闸门 / 触发合并 / 择时重排收口到 core/cycle；pause 后 alive()=false 让 cycle 自然停摆，resume 重新 kick。
@@ -66,9 +68,9 @@ import { storage } from '../../../core/storage.js';
 import { createHeroLoadout, readHeroSkillsIndex } from '../../../core/hero-loadout.js';
 import { createComponentLoadout } from '../../../core/component-loadout.js';
 import { executePreparedAttack, getSharedLoadoutCoordinator } from '../../../core/loadout-lease.js';
-import { l10n, gameData, gameConf } from '../../../core/game-api.js';
+import { l10n, gameData, gameConf, kvk } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { item } from '../../../core/item.js';
 import { createCycle } from '../../../core/cycle.js';
@@ -441,6 +443,27 @@ function passJoinGate() {
     return false;
   }
   return true;
+}
+
+/**
+ * 地块归属闸门：拿 x/y 发 902 会打到该坐标上的地块，所以必须确认机甲就在本服。
+ * 游戏只在 isKVKOpen() 时比 PointSid == UserData.ServerId（AllianceBossPanel 据此隐藏出战按钮）；
+ * KVK 期会长可能在别的服召唤，pointSid=0 也不可判为本服，故按 fail-closed 处理。
+ * 非 KVK 两值本来就相等，保留原有「双方都非 0 才比」的宽松口径，避免误伤。
+ * @param {object} boss 归一化快照
+ * @returns {string} 拒绝原因；空串=放行
+ */
+function bossServerReject(boss) {
+  var u = (dataCenter && dataCenter.UserData) || {};
+  var serverId = u.ServerId | 0;
+  if (kvk.isKVK()) {
+    if (serverId > 0 && boss.pointSid === serverId) return '';
+    return (
+      'boss tile not on my server (pointSid=' + (boss.pointSid | 0) + ';serverId=' + serverId + ')'
+    );
+  }
+  if (serverId && boss.pointSid && boss.pointSid !== serverId) return 'boss tile not on my server';
+  return '';
 }
 
 /**
@@ -857,12 +880,9 @@ async function attackFlow(boss) {
     return;
   }
 
-  var u = (dataCenter && dataCenter.UserData) || {};
-  // 机甲地块不在本服（跨服 KVK 期间会长可能在别的服召唤）：拿它的 x/y 发 902 会打到同坐标的无关地块。
-  // 游戏只在 isKVKOpen() 时比 PointSid == UserData.ServerId，这里无条件比（非 KVK 时本来就相等，只会更严不会误打）。
-  var serverId = u.ServerId | 0;
-  if (serverId && boss.pointSid && boss.pointSid !== serverId) {
-    log.debug('boss tile not on my server, skip. pointSid=%d;serverId=%d', boss.pointSid, serverId);
+  var reject = bossServerReject(boss);
+  if (reject) {
+    log.debug('%s; skip.', reject);
     return;
   }
   if (!march.canMarch()) {
@@ -906,7 +926,7 @@ async function attackFlow(boss) {
 
   // 战斗预设 → armyListNew/heroList/trapList/formationV2/extraArmy（已按可派额度与军阵状态过滤）
   var plan = new Battle().plan().preset(cfg.preset).adjust().build();
-  if (!plan.armyListNew.length) {
+  if (marchTroopCount(plan) <= 0) {
     log.debug('preset %d has no dispatchable army, skip. bossId=%d', cfg.preset, boss.bossId);
     return;
   }
@@ -1181,7 +1201,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.allianceBoss',
   symbols: ['dataCenter', 'tableManager', 'tableUtils'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: {
     enabled: false,

@@ -12,6 +12,7 @@
  */
 import { escAttr } from '../dom.js';
 import { bus, EVT } from '../../bus.js';
+import { mountKindPopover } from './kindpop.js';
 
 /**
  * 资源种类定义（值 → 下拉摘要单字缩略语 / 展开后的全名 / 说明）。金矿/雷神没有 6 级田但保留勾选权
@@ -41,9 +42,8 @@ const FARM_KIND_DEFS = [
   },
 ];
 
-/** 多选浮层子系统的类名选择器（syncRowGroupsUi 与 mount 共用，收口一处防漂移） */
-const KIND_BOX_SEL = '.pc-frkinds'; // 多选组行容器
-const KIND_BTN_SEL = '.pc-frkbtn'; // 摘要触发按钮
+/** 多选组行容器选择器（syncRowGroupsUi 用；浮层样式装配已收口 kindpop.js） */
+const KIND_BOX_SEL = '.pc-frkinds';
 
 /**
  * 种类多选 → 下拉按钮上的摘要文案（按优先级序拼单字缩略语，一项未选回「未选」= 该行不下田）。
@@ -100,6 +100,7 @@ function farmFamilySummary(families, options) {
  * @returns {string}
  */
 function farmRulesInnerHTML(list, fd) {
+  const kvkMap = !!fd.kvkMap;
   const optsHTML = (opts, sel, disabled) =>
     (opts || [])
       .map((o) => {
@@ -160,6 +161,8 @@ function farmRulesInnerHTML(list, fd) {
         value: k.value,
         long: k.long,
         title: k.title,
+        // KVK 图上没有遗迹田；机械/普通照常，已勾选的遗迹仍可取消
+        dis: k.value === 'relic' && kvkMap,
       }));
       return (
         `<div class="pc-frrow" data-idx="${i}">` +
@@ -205,6 +208,9 @@ function farmRulesInnerHTML(list, fd) {
     `</div>` +
     (rows ||
       '<div class="pc-rnghint">未添加队伍 = 不下田；点＋添加的行即生效，同时会暂停总开关，配好后手动重新打开</div>') +
+    (kvkMap
+      ? '<div class="pc-rnghint">KVK 地图没有遗迹田（遗迹只由本服图刷新）：遗迹不可选，机械/普通照常</div>'
+      : '') +
     (fd.hint ? `<div class="pc-rnghint">${escAttr(fd.hint)}</div>` : '')
   );
 }
@@ -243,11 +249,18 @@ function syncRowGroupsUi(rowEl, row, fd) {
   if (!rowEl || !rowEl.querySelectorAll) return;
   const fams = (Array.isArray(row.families) ? row.families : []).map((f) => String(f));
   const kinds = Array.isArray(row.kinds) ? row.kinds : [];
+  const kvkMap = !!fd.kvkMap;
   rowEl.querySelectorAll(KIND_BOX_SEL).forEach((holder) => {
     const isFam = holder.dataset.grp === 'family';
     const want = isFam ? fams : kinds;
     holder.querySelectorAll('.pc-frkin').forEach((cb) => {
       cb.checked = want.indexOf(cb.value) >= 0;
+      if (isFam) return;
+      // 已勾选的置灰项保持可取消（与首次 render 的 dis && !has 同口径）
+      const dis = kvkMap && cb.value === 'relic' && !cb.checked;
+      cb.disabled = dis;
+      const opt = cb.closest('.pc-frkopt');
+      if (opt) opt.classList.toggle('pc-frkoptdis', dis);
     });
     const sum = holder.querySelector('.pc-frksum');
     if (!sum) return;
@@ -339,7 +352,11 @@ export const farmrulesType = {
           const used = new Set(list.map((r) => Number(r && r.preset) || 1));
           let free = 1;
           while (free <= 16 && used.has(free)) free++;
-          list.push({ preset: free, families: [7], kinds: ['tower', 'normal'] });
+          list.push({
+            preset: free,
+            families: [7],
+            kinds: ['tower', 'normal'],
+          });
           // 加行即暂停总开关：清 enabled/intentEnabled，回写卡片勾选与组级联（新行未配好即生效会派错兵）。
           // 不取 panel 根：enable checkbox 与本容器同属一个 .pc-sec，ctx.box.closest('.pc-sec') 自取（合 ctx 契约）。
           const c = ctx.c;
@@ -357,114 +374,11 @@ export const farmrulesType = {
   ],
   /**
    * 面板级生命周期装配（一次性）：资源种类/类型多选的展开/收起浮层子系统。
-   * 主路径用 Popover API（top layer + popover="auto"）：面板/卡片/内容区的 overflow 裁切与面板的 backdrop-filter
-   * （会给 fixed 子元素建 containing block）都困不住它，选项列表能像原生下拉那样浮在行下方、不撑高卡片；
-   * 点浮层外收起与 Esc 由 auto 的 light dismiss 代劳（manual 没有这两样，故不用），开/关由按钮 popovertarget 原生切换，
-   * 这里只补浏览器不管的：定位（beforetoggle）+ 滚动收起 + toggle 事件同步箭头态类名/aria-expanded。
-   * 老 Chrome（<114）无 popover 属性 → 降级为流内撑开独占一行（样式在 panel-css 的 .pc-frkinds.pc-open 分支），
-   * 点外收起/Esc 无浏览器代劳，降级档才手写。
-   * 这些都要 panel 根 + scroll 捕获，非单容器 dispatcher 所能表达，故收进 mount（不碰数据提交）。
+   * 与 kvkgather 的同类控件共用 `mountKindPopover`（面板级幂等闸，避免两处各挂一套监听）。
    * @param {Element} panel 面板根
    * @param {object} log 日志器（createLog 实例，降级时打 debug）
    */
   mount(panel, log) {
-    const kindPopSupported = (() => {
-      const probe = document.createElement('div');
-      return typeof probe.showPopover === 'function' && typeof probe.hidePopover === 'function';
-    })();
-    if (kindPopSupported)
-      panel.classList.add('pc-kindpop'); // 把浮层样式打开（否则默认规则把 .pc-frkpop 当流内展开用）
-    else log.debug('popover API unavailable, kind multiselect falls back to in-flow expand.');
-    const KIND_OPEN_SEL = '.pc-frkinds.pc-open'; // 展开中的种类行容器（收起与类名同步共用一个口径）
-    const KIND_POP_SEL = '.pc-frkpop'; // 容器内的选项浮层
-    const hideKindPops = () => {
-      panel.querySelectorAll(KIND_OPEN_SEL).forEach((x) => {
-        const p = x.querySelector(KIND_POP_SEL);
-        if (kindPopSupported && p && p.hidePopover) {
-          try {
-            p.hidePopover();
-          } catch {
-            /* 已经收起：类名照删 */
-          }
-        }
-        x.classList.remove('pc-open');
-        const b = x.querySelector(KIND_BTN_SEL);
-        if (b) b.setAttribute('aria-expanded', 'false');
-      });
-    };
-    /** 浮层左上角对齐按钮左下角（top layer 里的 fixed 坐标就是视口坐标） */
-    const placeKindPop = (box, pop) => {
-      const btn = box.querySelector(KIND_BTN_SEL);
-      if (!btn || !btn.getBoundingClientRect) return;
-      const r = btn.getBoundingClientRect();
-      const vw = window.innerWidth || document.documentElement.clientWidth || 0;
-      const w = Math.max(r.width, Math.min(190, vw - 16));
-      const left = Math.max(8, Math.min(Math.round(r.left), vw - w - 8));
-      pop.style.cssText =
-        'position:fixed;margin:0;left:' +
-        left +
-        'px;top:' +
-        Math.round(r.bottom + 3) +
-        'px;' +
-        'min-width:' +
-        w +
-        'px;';
-    };
-    if (kindPopSupported) {
-      // 平台代劳：popovertarget 原生「再点收起/点外收起/Esc 收起/开新关旧」，不手写点击委托。
-      // 只补定位（beforetoggle，展开前按按钮 rect 定坐标）与展开态同步（toggle：类名 + aria-expanded）。
-      // 两事件都不冒泡，在 panel 上按捕获监听：行重绘（preset 改动/增删）换新浮层也不丢监听。
-      panel.addEventListener(
-        'beforetoggle',
-        (e) => {
-          if (e.newState !== 'open') return;
-          const pop = e.target;
-          const box = pop.closest ? pop.closest(KIND_BOX_SEL) : null;
-          if (box) placeKindPop(box, pop);
-        },
-        true,
-      );
-      panel.addEventListener(
-        'toggle',
-        (e) => {
-          const pop = e.target;
-          const box = pop.closest ? pop.closest(KIND_BOX_SEL) : null;
-          if (!box) return;
-          const open = e.newState === 'open';
-          box.classList.toggle('pc-open', open);
-          const btn = box.querySelector(KIND_BTN_SEL);
-          if (btn) btn.setAttribute('aria-expanded', String(open));
-        },
-        true,
-      );
-    } else {
-      // 降级档（无 Popover API）：流内撑开，点外收起/再点收起只能手写
-      panel.addEventListener('click', (e) => {
-        const el = e.target;
-        if (!el || !el.classList) return;
-        const btn = el.closest ? el.closest(KIND_BTN_SEL) : null;
-        if (btn) {
-          const box = btn.closest(KIND_BOX_SEL);
-          const wasOpen = box.classList.contains('pc-open');
-          hideKindPops();
-          if (wasOpen) return; // 再点一次按钮 = 收起
-          box.classList.add('pc-open');
-          btn.setAttribute('aria-expanded', 'true');
-          return;
-        }
-        if (el.closest && el.closest(KIND_POP_SEL)) return; // 展开列表内操作（勾选/改文案）：保持展开
-        hideKindPops();
-      });
-      panel.addEventListener('keydown', (e) => {
-        // 有展开的浮层才收并拦停冒泡（面板根的 Esc 收面板监听不能连带把面板也收了）；无浮层时放行给面板
-        if (e.key === 'Escape' && panel.querySelector(KIND_OPEN_SEL)) {
-          hideKindPops();
-          e.stopPropagation();
-        }
-      });
-    }
-    // 浮层位置按打开那一刻的按钮 rect 定死（top layer 里的 fixed 不跟着重排），所以任何一层滚动都把列表收起：
-    // 跟原生下拉一致，也免得选项飘到别的行下面被误勾。scroll 不冒泡，用捕获抓外层面板与内层 pane 两级。
-    panel.addEventListener('scroll', hideKindPops, { capture: true, passive: true });
+    mountKindPopover(panel, log);
   },
 };

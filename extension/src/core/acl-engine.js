@@ -159,6 +159,9 @@ export const SYM = {
     masterWorldBuild: 'MASTER_WORLD_BUILD', // 171 环球大师赛
     teamLegendWorldBuild: 'TEAM_LEGEND_WORLD_BUILD', // 182 无双峡谷·小队/传奇赛
     toKvkWorldBuild: 'TO_KVK_WORLD_BUILD', // 41 八国（KVK）固定建筑
+    // 八国联盟领地建筑（电力站/堡垒，NEightCountryCanBuildingPop）。与上面 41「固定建筑」是两个号，
+    // 面板与组包也不同源（AttackCityinfo 里 marchType=NMarchType.TO_KVK_ALLIANCE_BUILD），别混。
+    toKvkAllianceBuild: 'TO_KVK_ALLIANCE_BUILD', // 40 八国联盟领地建筑
     // 中立城（征服者）固定建筑。成员名就是游戏原拼写 BULDING（少一个 I，照抄，勿"修正"）。
     toCncWorldBuilding: 'TO_CNC_WORLD_BULDING', // 197 中立城固定建筑
     // 联盟保卫战堡垒（WorldSiteDetailPanel ViewType=3）：先 ALLIANCE_GET_A_BUILDING_INFO 取 march.army_size，

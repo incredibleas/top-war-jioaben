@@ -17,7 +17,7 @@
  */
 import { gameData } from '../../../core/game-api.js';
 import { createLog } from '../../../core/log.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { CMD_SANDBOX_FIGHT, CMD_SANDBOX_FIGHT_NEW } from './constants.js';
 
 const log = createLog('SANDBOXDOM');
@@ -50,8 +50,8 @@ export const sandboxArena = {
       log.warn('sandbox build threw: %s', e && e.message);
       return { ok: false, reason: 'build-threw' };
     }
-    var armies = (data && data.armyListNew) || [];
-    if (!armies.length) return { ok: false, reason: 'empty-army' };
+    if (!data || marchTroopCount(data) <= 0) return { ok: false, reason: 'empty-army' };
+    var armies = data.armyListNew || [];
     var heroes = (data && data.heroList) || [];
     if (!heroes.length) return { ok: false, reason: 'empty-heroes' };
     var body = {

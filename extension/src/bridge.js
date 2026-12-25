@@ -157,7 +157,7 @@ import { isAllowedStorageKey } from './core/storage-policy.js';
       return;
     }
 
-    // 凭证回写：MAIN 只能「提交本次登录 token」，不能读库或改其它账号记录。
+    // 凭证回写：MAIN 只能「提交本次登录 token」（webgameqq 另附 code 登录佐证），不能读库或改其它账号记录。
     // 落盘逻辑与格式校验都在 background（updateTokenInDoc），这里只做转发与回执。
     if (msg.op === 'cred-refresh') {
       const { id } = msg;
@@ -168,7 +168,9 @@ import { isAllowedStorageKey } from './core/storage-policy.js';
         return;
       }
       try {
-        chrome.runtime.sendMessage({ type: 'pcc-cred-refresh', token: msg.token }, (resp) => {
+        const payload = { type: 'pcc-cred-refresh', token: msg.token };
+        if (msg.qqCode) payload.qqCode = msg.qqCode;
+        chrome.runtime.sendMessage(payload, (resp) => {
           const le = chrome.runtime.lastError;
           if (le) reply(undefined, String(le.message || le));
           else if (resp && resp.ok === false)

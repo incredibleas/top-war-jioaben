@@ -156,7 +156,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.mineCave',
   symbols: ['dataCenter', 'tableManager', 'tableUtils'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: { enabled: false, rules: [] },
   fields: [

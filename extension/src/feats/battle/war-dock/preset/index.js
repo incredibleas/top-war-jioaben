@@ -10,7 +10,15 @@
  * 补员计划复用 troop 的试算/执行引擎（按缺口兵种逐项试算，顺序执行并汇总报告）。
  */
 import { createLog } from '../../../../core/log.js';
-import { mecha, army, camp, nav, presetMarch, l10n } from '../../../../core/game-api.js';
+import {
+  mecha,
+  army,
+  camp,
+  nav,
+  presetMarch,
+  l10n,
+  battlePreset,
+} from '../../../../core/game-api.js';
 import {
   Battle,
   queueBranch,
@@ -161,10 +169,14 @@ function collectCandidates(raw) {
     var a = raw.armys[i];
     armyInfo.push({ armyId: a.armyId, num: a.num, isMecha: !!a.isMecha });
   }
+  // 补位兵也参与判断预设是否允许雷神替补。
+  var ex = raw.extraArmy;
+  if (ex && ex.armyId > 0 && ex.armyNum > 0) {
+    armyInfo.push({ armyId: ex.armyId, num: ex.armyNum, isMecha: false });
+  }
   var ref = presetFillRef({ armyInfo: armyInfo }, branch);
   var opts = {
     allowThor: !!(ref && ref.allowThor),
-    maxLevel: ref ? ref.level : 0,
   };
   return collectFillCandidates(branch, opts, true);
 }
@@ -294,6 +306,37 @@ function formationCells(armys) {
 }
 
 /**
+ * 狂鲨军阵补位格投影（信息卡补位格行）：仅当当前军阵提供补位容量（cap>0）时展示；
+ * cap<=0 时预设里保存的旧补位配置不展示、不计目标/缺口（游戏重算同样会把它置 null）。
+ * @param {object|null} raw ACL 归一预设
+ * @param {number} cap battlePreset.extraCapacity(formationV2)
+ * @returns {{hasSlot:boolean, configured:boolean, slotCap:number, cell:object|null}}
+ */
+function extraInfo(raw, cap) {
+  var slotCap = Math.max(0, Number(cap) || 0);
+  var ex = raw && raw.extraArmy;
+  var configured = !!(slotCap > 0 && ex && ex.armyId > 0 && ex.armyNum > 0);
+  var cell = null;
+  if (configured) {
+    var sp = army.spec(ex.armyId);
+    cell = {
+      armyId: ex.armyId,
+      name: sp ? sp.name : '兵种 ' + ex.armyId,
+      level: sp ? sp.level : 0,
+      type: sp ? sp.type : 0,
+      iconPath: sp ? sp.iconPath : '',
+      num: Math.max(0, Number(ex.armyNum) || 0),
+    };
+  }
+  return {
+    hasSlot: slotCap > 0,
+    configured: configured,
+    slotCap: slotCap,
+    cell: cell,
+  };
+}
+
+/**
  * @param {object} host {refresh, marchList, pullMarches}
  */
 export function createPreset(host) {
@@ -337,6 +380,7 @@ export function createPreset(host) {
       candidates: collectCandidates(raw),
       available: available || army.availableMap(),
       march: march || null,
+      extraCap: battlePreset.extraCapacity(raw && raw.formationV2),
     });
   }
 
@@ -415,6 +459,7 @@ export function createPreset(host) {
         heroes: [],
         cells: [],
         formation: formationInfo(0),
+        extra: extraInfo(null, 0),
         marches: [],
         marching: false,
         meta: '未配置',
@@ -468,6 +513,7 @@ export function createPreset(host) {
       heroes: heroAvatars(raw.heroIds, missIds),
       cells: formationCells(raw.armys),
       formation: formationInfo(raw.formationV2),
+      extra: extraInfo(raw, battlePreset.extraCapacity(raw.formationV2)),
       marches: marches,
       marching: d.marching,
       meta: metaText(st),
@@ -633,6 +679,7 @@ export function createPreset(host) {
         gap: gap,
         need: def.need,
         have: def.have,
+        extraNeed: Math.max(0, Number(def.extraNeed) || 0),
         plan: itemPlan,
       });
     }

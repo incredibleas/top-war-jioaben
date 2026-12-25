@@ -10,8 +10,39 @@ import { CRED_SCHEMA } from './constants.js';
 /** @type {number} 备注名最大长度（popup 行内输入框 maxlength 同值） */
 export const NAME_MAX = 20;
 
+/** @type {number} QQ 登录佐证（webgameqqCode）最大长度：游戏写入的 JSON 仅百余字符，超限视为脏值 */
+const QQ_CODE_MAX = 4096;
+
+/** @type {readonly string[]} 扁平 JSON 里可能附带 QQ 登录佐证的键（Android 导出用 topwar_ 前缀键） */
+const FLAT_QQ_CODE_KEYS = ['topwar_app_webgameqqCode', 'app_webgameqqCode', 'webgameqqCode'];
+
 /** @type {number} 秒级时间戳与毫秒级的分界（1e12 ≈ 2001-09，游戏毫秒时间戳恒为 13 位） */
 const MS_THRESHOLD = 1e12;
+
+/**
+ * webgameqq 登录佐证形态校验：游戏回传的 code 是 JSON 字符串
+ * {"access_token":"…","openid":"…","ret":0}（领取自 QQ 弹窗，回放 ServerList 必须与 token 同账号配对）。
+ * 只接受可解析且 access_token/openid 非空的原文，避免无关脏串进入账号库与回放链路。
+ * @param {unknown} v 原始值
+ * @returns {string} 合法原文（trim 后）；不合法返回空串
+ */
+export function normalizeQQCode(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.trim();
+  if (!s || s.length > QQ_CODE_MAX) return '';
+  try {
+    const o = JSON.parse(s);
+    if (!o || typeof o !== 'object') return '';
+    const ok =
+      typeof o.access_token === 'string' &&
+      !!o.access_token &&
+      typeof o.openid === 'string' &&
+      !!o.openid;
+    return ok ? s : '';
+  } catch (e) {
+    return '';
+  }
+}
 
 /**
  * 把 token 的字节串按 UTF-8 解出来（与 popup 旧 inspectToken、auto-login 的 CryptoJS 口径一致）。
@@ -94,10 +125,11 @@ function toMs(v) {
 /**
  * 把「v2 记录 / 旧脚本记录」归一成库内记录；无法识别返回 null。
  * uid 优先级：token 自述 > 记录自带 uid > 传入的键名兜底。
+ * webgameqqCode 仅在平台为 webgameqq 且形态合法时保留（其它平台/脏值不入库）。
  * @param {unknown} raw 原始记录
  * @param {{now?: number, fallbackUid?: string}} [opts] now 用于缺失时间兜底
  * @returns {{uid: string, name: string, serverId: number, serverInfoToken: string,
- *   platform: string, savedAt: number, lastLoginTime: number}|null}
+ *   platform: string, savedAt: number, lastLoginTime: number, webgameqqCode?: string}|null}
  */
 export function normalizeRecord(raw, opts) {
   if (!raw || typeof raw !== 'object') return null;
@@ -110,15 +142,19 @@ export function normalizeRecord(raw, opts) {
   if (!uid || !/^\d+$/.test(uid)) return null;
   const now = o.now || Date.now();
   const savedAt = toMs(raw.savedAt) || now;
-  return {
+  const platform = p.platform || String(raw.platform || '');
+  const rec = {
     uid,
     name: sanitizeName(raw.name != null ? raw.name : raw.username, uid),
     serverId: p.serverId != null ? p.serverId : Number(raw.serverId) || 0,
     serverInfoToken: token,
-    platform: p.platform || String(raw.platform || ''),
+    platform,
     savedAt,
     lastLoginTime: toMs(raw.lastLoginTime) || savedAt,
   };
+  const qqCode = platform === 'webgameqq' ? normalizeQQCode(raw.webgameqqCode) : '';
+  if (qqCode) rec.webgameqqCode = qqCode;
+  return rec;
 }
 
 /**
@@ -222,17 +258,36 @@ export function parseImport(text) {
     const tokenKeys = allKeys.filter(
       (k) => typeof obj[k] === 'string' && /(?:^|_)serverToken$/i.test(k),
     );
-    if (tokenKeys.length && tokenKeys.length === allKeys.length) {
+    const qqKey = FLAT_QQ_CODE_KEYS.find((k) => Object.prototype.hasOwnProperty.call(obj, k));
+    const extraKeys = allKeys.filter((k) => !tokenKeys.includes(k));
+    const flatLike =
+      tokenKeys.length > 0 &&
+      extraKeys.every((k) => k === qqKey) &&
+      (!qqKey || typeof obj[qqKey] === 'string');
+    if (flatLike) {
       // 能解出 uid 就直接入库（同 uid 去重）；解不出的保留 flat 交给调用方提示。
       // 旧实现一律走 bootstrap 写回游戏页再刷新，用户看到的是「导入后标签页被刷新」。
       const byUid = new Map();
       let bad = 0;
+      let firstUid = '';
+      let canonicalUid = '';
       for (const k of tokenKeys) {
         const rec = normalizeRecord({ serverInfoToken: String(obj[k]).trim() });
-        if (rec) byUid.set(rec.uid, rec);
-        else bad += 1;
+        if (!rec) {
+          bad += 1;
+          continue;
+        }
+        byUid.set(rec.uid, rec);
+        if (!firstUid) firstUid = rec.uid;
+        if (k === 'topwar_app_serverToken') canonicalUid = rec.uid;
       }
       if (byUid.size) {
+        const flatCode = qqKey ? normalizeQQCode(obj[qqKey]) : '';
+        const targetUid = byUid.has(canonicalUid) ? canonicalUid : firstUid;
+        const target = byUid.get(targetUid);
+        if (flatCode && target && target.platform === 'webgameqq') {
+          byUid.set(targetUid, { ...target, webgameqqCode: flatCode });
+        }
         return { kind: 'records', records: [...byUid.values()], flat: {}, corrected: [], bad };
       }
       const flat = {};
@@ -245,6 +300,7 @@ export function parseImport(text) {
 
 /**
  * 合并导入记录：同 uid 以新凭证为准；导入名是兜底名而旧记录有自定义名时保留旧名。
+ * 导入记录未携带 webgameqqCode（旧文件/扁平 token 导入）时保留旧 code，避免覆盖式入库把 QQ 回放佐证抹掉。
  * @param {{entries: Record<string, object>}} doc 现有库
  * @param {object[]} records 导入记录
  * @param {number} [now] 覆盖时的保存时刻
@@ -265,7 +321,11 @@ export function mergeRecords(doc, records, now) {
     const old = doc.entries[rec.uid];
     const keepOldName =
       rec.name === defaultName(rec.uid) && old.name && old.name !== defaultName(old.uid);
-    doc.entries[rec.uid] = { ...rec, name: keepOldName ? old.name : rec.name, savedAt: at };
+    const merged = { ...rec, name: keepOldName ? old.name : rec.name, savedAt: at };
+    if (!merged.webgameqqCode && old.webgameqqCode && merged.platform === 'webgameqq') {
+      merged.webgameqqCode = old.webgameqqCode;
+    }
+    doc.entries[rec.uid] = merged;
     updated += 1;
   }
   return { doc, added, updated };
@@ -276,12 +336,15 @@ export function mergeRecords(doc, records, now) {
  * 只更新库中已存在的记录（扫码新账号由 popup 捕获入库，这里不自动新增）；
  * 备注名保持原值；lastLoginTime 随新 token 的签发时刻前移（登录即刷新排序依据，只前进不回退），
  * 刷新 token / platform / serverId / savedAt，记录上的未知字段原样保留。
+ * webgameqq 登录另带 code 佐证（第四参）：与库内不同则一并刷新（token 未变但补齐 code 也算 changed），
+ * 不传/空值绝不抹除已有 code（非 webgameqq token 一律忽略该参）。
  * @param {unknown} raw chrome.storage 里的库值（v2 文档或旧扁平映射）
  * @param {string} token 登录链路刚签发并镜像的 token
  * @param {number} [now] 覆盖 savedAt 的时刻
+ * @param {string} [qqCode] webgameqq 登录佐证（仅 webgameqq 平台生效）
  * @returns {{doc: object|null, changed: boolean, uid: string, serverId: number}} doc 仅在 changed 时非空
  */
-export function updateTokenInDoc(raw, token, now) {
+export function updateTokenInDoc(raw, token, now, qqCode) {
   if (!raw || typeof raw !== 'object') return { doc: null, changed: false, uid: '', serverId: 0 };
   const p = parseToken(token);
   if (!p.ok) return { doc: null, changed: false, uid: '', serverId: 0 };
@@ -291,7 +354,9 @@ export function updateTokenInDoc(raw, token, now) {
     return { doc: null, changed: false, uid: p.uid, serverId: p.serverId || 0 };
   }
   const prev = String(rec.serverInfoToken || rec.token || '').trim();
-  if (prev === token) {
+  const code = p.platform === 'webgameqq' ? normalizeQQCode(qqCode) : '';
+  const codeChanged = !!code && rec.webgameqqCode !== code;
+  if (prev === token && !codeChanged) {
     return { doc: null, changed: false, uid: p.uid, serverId: p.serverId || 0 };
   }
   const at = now || Date.now();
@@ -303,6 +368,7 @@ export function updateTokenInDoc(raw, token, now) {
   };
   if (p.platform) next.platform = p.platform;
   if (p.serverId != null) next.serverId = p.serverId;
+  if (code) next.webgameqqCode = code;
   if (Object.prototype.hasOwnProperty.call(rec, 'token')) next.token = token;
   entries[p.uid] = next;
   return { doc: raw, changed: true, uid: p.uid, serverId: p.serverId || 0 };
@@ -312,6 +378,7 @@ export function updateTokenInDoc(raw, token, now) {
  * 单账号导出（旧脚本 .txt 字段与顺序）：Uid 在安全整数内转数字，lastLoginTime 回秒。
  * 不再写冗余的 `token` 别名（与 `serverInfoToken` 同值）：pocketcc 导入侧早已认 serverInfoToken，
  * 旧脚本格式的文件仍需导入兼容，但导出不再面向旧外部工具。
+ * webgameqq 账号带 webgameqqCode 时一并导出（旧工具忽略未知字段；缺它则重装/换机后 QQ 无法免密回放）。
  * @param {object} rec 库记录
  * @param {number} [now] updateTime 兜底
  * @returns {object}
@@ -319,7 +386,7 @@ export function updateTokenInDoc(raw, token, now) {
 export function serializeAccount(rec, now) {
   const uidNum =
     /^\d+$/.test(rec.uid) && Number.isSafeInteger(Number(rec.uid)) ? Number(rec.uid) : rec.uid;
-  return {
+  const out = {
     serverInfoToken: rec.serverInfoToken,
     serverId: Number(rec.serverId) || 0,
     platform: rec.platform || '',
@@ -328,6 +395,9 @@ export function serializeAccount(rec, now) {
     lastLoginTime: Math.floor((rec.lastLoginTime || now || Date.now()) / 1000),
     updateTime: now || Date.now(),
   };
+  const qqCode = normalizeQQCode(rec.webgameqqCode);
+  if (qqCode) out.webgameqqCode = qqCode;
+  return out;
 }
 
 /**

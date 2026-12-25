@@ -10,7 +10,9 @@ import java.util.Base64
  * - 认三种导入文件：扁平 `topwar_*_serverToken` JSON、扩展单账号记录（.txt）、扩展 v2 聚合 JSON；
  * - 记录内 token 键 `serverInfoToken` 优先、`token` 兜底（扩展新旧导出同口径，后者为冗余兼容字段）；
  * - uid / 区服优先取 token 自述（[0]=serverId、[10]=uid），记录字段兜底；
- * - token 形态与 popup/auto-login 同口径：Base64 解得 UTF-8，逗号字段 ≥2 且平台字段非空。
+ * - token 形态与 popup/auto-login 同口径：Base64 解得 UTF-8，逗号字段 ≥2 且平台字段非空；
+ * - webgameqq 账号保留合法 `webgameqqCode`（扁平导出附带 `topwar_app_webgameqqCode`），
+ *   重装/换机导入后 ServerList 回放仍能把 token 与 code 配对。
  *
  * JSON 读取留在 [parse]，树遍历与键值判据拆到 [collect]/[select]/[isTokenShaped]，避免单测依赖 org.json。
  */
@@ -19,14 +21,27 @@ object PccCredentialParser {
     /** 回放源真键：installAutoLogin 只认这个键。 */
     const val CANONICAL_KEY = "topwar_app_serverToken"
 
+    /** 扁平导出附带的 QQ 登录佐证键（与 Android 导出/扩展扁平导入兼容）。 */
+    const val QQ_CODE_KEY = "topwar_app_webgameqqCode"
+
     /** token 正常远小于这个长度；防异常文件卡住 Base64 解码。 */
     const val MAX_TOKEN_CHARS = 8192
+
+    /** QQ 登录佐证最大长度（与扩展 accounts-io 同口径）。 */
+    const val MAX_QQ_CODE_CHARS = 4096
 
     /** 形似凭证键，可带 topwar_ 前缀与平台段。 */
     val TOKEN_KEY_RE = Regex("^(?:topwar_)?(?:[a-z]+_)?serverToken$", RegexOption.IGNORE_CASE)
 
     /** 秒级时间戳与毫秒级的分界（与扩展 accounts-io 同值）。 */
     private const val MS_THRESHOLD = 1e12
+
+    /** 扁平导出里可能承载 QQ 登录佐证的键（Android 导出用 topwar_ 前缀，兼容其它导出字段名）。 */
+    private val FLAT_QQ_CODE_KEYS = listOf(QQ_CODE_KEY, "webgameqqCode", "app_webgameqqCode")
+
+    /** 从 QQ code JSON 原文提取非空字符串字段（纯 JVM，不依赖 org.json）。 */
+    private val QQ_ACCESS_TOKEN_RE = Regex("\"access_token\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+    private val QQ_OPENID_RE = Regex("\"openid\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
 
     /** 扁平 token JSON 的键选择结果：token 原文与来源键（用于提示归一）。 */
     data class ParsedToken(val token: String, val sourceKey: String)
@@ -38,6 +53,7 @@ object PccCredentialParser {
         val serverId: Int,
         val lastLoginTime: Long,
         val token: String,
+        val webgameqqCode: String = "",
     )
 
     /**
@@ -100,6 +116,22 @@ object PccCredentialParser {
      */
     fun isTokenShaped(token: String): Boolean = tokenFields(token) != null
 
+    /**
+     * webgameqq 登录佐证形态校验：游戏回传的 code 是 JSON 字符串
+     * `{"access_token":"…","openid":"…","ret":0}`；只接受含非空 access_token/openid 的原文。
+     * 纯 JVM 判据，避免拖入 org.json 依赖。
+     * @param value 原始值
+     * @return trim 后的合法原文；不合法返回空串
+     */
+    fun normalizeQQCode(value: Any?): String {
+        val s = (value as? String)?.trim() ?: return ""
+        if (s.isEmpty() || s.length > MAX_QQ_CODE_CHARS) return ""
+        if (!s.startsWith("{") || !s.endsWith("}")) return ""
+        val accessToken = QQ_ACCESS_TOKEN_RE.find(s)?.groupValues?.get(1) ?: return ""
+        val openid = QQ_OPENID_RE.find(s)?.groupValues?.get(1) ?: return ""
+        return if (accessToken.isNotEmpty() && openid.isNotEmpty()) s else ""
+    }
+
     /** 记录数组（旧脚本数组 / {accounts:[…]} 信封）→ 账号列表；同 uid 保留首条。 */
     private fun fromRecords(rows: List<*>): ParsedFile? {
         val byKey = LinkedHashMap<String, ParsedAccount>()
@@ -133,7 +165,7 @@ object PccCredentialParser {
 
     /**
      * 旧扁平 token JSON：按历史口径只取一个（canonical 优先，否则第一个合法别名键）。
-     * 游戏页只有一个回放位，多取无意义。
+     * 游戏页只有一个回放位，多取无意义；webgameqq 账号从扁平键里附带还原 QQ code。
      */
     private fun fromFlat(map: Map<*, *>): ParsedFile? {
         val entries = map.entries.mapNotNull { (key, value) ->
@@ -142,17 +174,28 @@ object PccCredentialParser {
         }
         val picked = select(entries) ?: return null
         val account = accountFromToken(picked.token) ?: return null
-        return ParsedFile(listOf(account), picked.sourceKey)
+        val qqCode = if (tokenPlatform(picked.token) == "webgameqq") {
+            qqCodeFromFlat(entries)
+        } else {
+            ""
+        }
+        val withCode = if (qqCode.isNotEmpty()) account.copy(webgameqqCode = qqCode) else account
+        return ParsedFile(listOf(withCode), picked.sourceKey)
     }
 
     /**
      * 单条账号记录归一：token 键 `serverInfoToken` 优先、`token` 兜底；
-     * uid 优先 token 自述，其次 uid/Uid/entries 键；name 取 name/username。
+     * uid 优先 token 自述，其次 uid/Uid/entries 键；name 取 name/username；
+     * webgameqq 账号保留合法 webgameqqCode，非 QQ 平台或脏值丢弃。
      */
     private fun accountFromRecord(raw: Map<*, *>?, fallbackUid: String?): ParsedAccount? {
         if (raw == null) return null
         val token = ((raw["serverInfoToken"] ?: raw["token"]) as? String)?.trim() ?: return null
         val account = accountFromToken(token) ?: return null
+        val platform = tokenPlatform(token).ifEmpty {
+            ((raw["platform"] as? String) ?: "").trim()
+        }
+        val qqCode = if (platform == "webgameqq") normalizeQQCode(raw["webgameqqCode"]) else ""
         val claimed = digits(raw["uid"]) ?: digits(raw["Uid"]) ?: digits(fallbackUid)
         val name = ((raw["name"] ?: raw["username"]) as? String)?.trim().orEmpty()
         val recordServer = number(raw["serverId"])?.toInt() ?: 0
@@ -162,6 +205,7 @@ object PccCredentialParser {
             serverId = account.serverId.takeIf { it > 0 } ?: recordServer,
             lastLoginTime = toMs(raw["lastLoginTime"]),
             token = token,
+            webgameqqCode = qqCode,
         )
     }
 
@@ -172,6 +216,20 @@ object PccCredentialParser {
         val serverId = fields.getOrNull(0)?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
             ?.toIntOrNull() ?: 0
         return ParsedAccount(uid = uid, name = "", serverId = serverId, lastLoginTime = 0, token = token)
+    }
+
+    /** token 自述平台字段（[1]）；解不出返回空串。 */
+    private fun tokenPlatform(token: String): String =
+        tokenFields(token)?.getOrNull(1)?.trim().orEmpty()
+
+    /** 从扁平文件条目里取第一个合法的 QQ code；不存在/非法返回空串。 */
+    private fun qqCodeFromFlat(entries: List<Pair<String, String?>>): String {
+        for (key in FLAT_QQ_CODE_KEYS) {
+            val raw = entries.firstOrNull { it.first == key }?.second ?: continue
+            val code = normalizeQQCode(raw)
+            if (code.isNotEmpty()) return code
+        }
+        return ""
     }
 
     /**

@@ -418,6 +418,25 @@ test('自动退场：队员不必停店，未知清单不提交，两段应答�
   ]);
 });
 
+test('自动退场：智能筛选按品质、主副属性选满容量并保留原始 Int64', async (t) => {
+  const rig = leaveRig(t, '4');
+  Object.assign(rig.cfg.leave, { enabled: true, smart: true, armyOrder: ['sea', 'land', 'air'] });
+  const rawId = { toString: () => '9007199254740993' };
+  rig.pets.push(
+    { id: '1', cfgId: 4, mainBuff: 520040, baseBuff: [520120], potential: 9999 },
+    { id: '2', cfgId: 3, mainBuff: 520032, baseBuff: [520012], potential: 9999 },
+    { id: rawId, cfgId: 4, mainBuff: 520031, baseBuff: [520012], potential: 8000 },
+    { id: '4', cfgId: 4, mainBuff: 520012, baseBuff: [520012, 520022], potential: 9000 },
+    { id: '5', cfgId: 4, mainBuff: 520032, baseBuff: [], potential: 7000 },
+  );
+  const eng = new LeaveEngine(rig.env);
+  t.after(() => eng.stop());
+  eng.start();
+  await flush();
+  assert.deepEqual(rig.sent[0], [C.CMD_BAG_GET_SET, { itemIds: [], uuIds: ['5', rawId, '4'] }]);
+  assert.equal(rig.sent[0][1].uuIds[1], rawId);
+});
+
 test('自动退场：到时队长不必停店；选包在途暂停后不继续发退场', async (t) => {
   const rig = leaveRig(t, '3');
   rig.base.leaderUid = '3';

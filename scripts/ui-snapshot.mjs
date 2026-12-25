@@ -857,6 +857,90 @@ CASES.push({
   },
 });
 
+// KVK 击败混乱之源只读状态位（7 行 text,status:true）：无游戏符号时安全降级为「—」，锁住顶部 statuszone 渲染
+await import('../extension/src/feats/kvk/kvk-world-boss/index.js');
+const kvkStatusFields = findFeature('kvkWorldBoss').fields.filter((x) => x.status === true);
+CASES.push({
+  name: 'feat-kvk-status',
+  fid: 'kvkWorldBoss',
+  f: { fields: kvkStatusFields },
+  cfg: {},
+});
+
+// KVK 中立区采集只读状态位（4 行 text,status:true）：M1 占位口径（资源区 — / 未选区域 / 已停用）
+await import('../extension/src/feats/kvk/kvk-gather/index.js');
+const kvkGatherStatusFields = findFeature('kvkGather').fields.filter((x) => x.status === true);
+CASES.push({
+  name: 'feat-kvk-gather-status',
+  fid: 'kvkGather',
+  f: { fields: kvkGatherStatusFields },
+  cfg: {},
+});
+
+// KVK 参与方舟争夺（M5）：4 行状态位 + 设置区（rotation select / 队列行 kvkark / recallFarm）
+await import('../extension/src/feats/kvk/kvk-ark-fight/index.js');
+const kvkArk = findFeature('kvkArkFight');
+CASES.push(
+  {
+    name: 'feat-kvk-ark-fight-status',
+    fid: 'kvkArkFight',
+    f: { fields: kvkArk.fields.filter((x) => x.status === true) },
+    cfg: {},
+  },
+  {
+    name: 'feat-kvk-ark-fight-fields',
+    fid: 'kvkArkFight',
+    f: { fields: kvkArk.fields.filter((x) => !x.status) },
+    cfg: {
+      enabled: true,
+      rotation: 'perRound',
+      rows: [
+        { preset: 1, arks: [1, 3] },
+        { preset: 0, arks: [2, 4, 10] },
+      ],
+      recallFarm: true,
+    },
+  },
+);
+
+// KVK 堡垒电站（M2）：3 行状态位 + 双模式设置区（mode / maxTeams / more / team(chips) / prior；more/prior 两模式可见）
+await import('../extension/src/feats/kvk/kvk-alliance-tower/index.js');
+const kvkTower = findFeature('kvkAllianceTower');
+CASES.push(
+  {
+    name: 'feat-kvk-alliance-tower-status',
+    fid: 'kvkAllianceTower',
+    f: { fields: kvkTower.fields.filter((x) => x.status === true) },
+    cfg: {},
+  },
+  {
+    name: 'feat-kvk-alliance-tower-fields',
+    fid: 'kvkAllianceTower',
+    f: { fields: kvkTower.fields.filter((x) => !x.status) },
+    cfg: {
+      enabled: true,
+      mode: 'preset',
+      maxTeams: 3,
+      team: [1, 3],
+      prior: 0,
+      more: true,
+    },
+  },
+  {
+    name: 'feat-kvk-alliance-tower-fields-single',
+    fid: 'kvkAllianceTower',
+    f: { fields: kvkTower.fields.filter((x) => !x.status) },
+    cfg: {
+      enabled: true,
+      mode: 'single',
+      maxTeams: 3,
+      team: [1, 3],
+      prior: 1,
+      more: false,
+    },
+  },
+);
+
 // ───────────── 升级通道展示层（render 钩子，不走 descriptor）─────────────
 // 合成快照写死时间/摘要串，使夹具不随环境变化；面板上这些展示的唯一数据源就是后台快照，
 // 所以拿快照的几种典型形态（就绪 / 已停用 / 验签未过 / 熔断）逐一摆平即可覆盖全部门面文案分支。

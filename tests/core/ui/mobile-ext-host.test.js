@@ -140,7 +140,7 @@ test('Orion 形态移动扩展宿主：系统日志设置只读降级、行为�
       assert.ok(!html.includes('pc-dash-sum'), '运行日志卡头不再渲染状态摘要');
       assert.deepEqual(
         [...html.matchAll(/<button class="pc-tab[^"]*" id="pc-tab-([^"]+)"/g)].map((m) => m[1]),
-        ['player', 'alliance', 'activity', 'cq26', 'battle', 'system'],
+        ['player', 'alliance', 'activity', 'cq26', 'kvk', 'battle', 'system'],
       );
     }
     // 统一系统 pane：菜单顺序含运行日志卡，尾部内联更新/备份卡

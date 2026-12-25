@@ -801,7 +801,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.allianceScience',
   symbols: ['dataCenter', 'worldSite', 'gameDefine', 'tableManager'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: { enabled: false },
   fields: [

@@ -35,7 +35,7 @@
  *     不足时保持 30 秒空拍等回体/用药（除启动/跨日那一次 1026 校正外，906/902/1201 等一概不发），既不白烧 906 配额，
  *     也不会频繁触发游戏「体力不足」弹窗；具体扣减仍以服务器为准，命中体力不足拒绝键时按 idle 兜底防重复弹窗。
  *
- * 生命周期由 reactor 托管：places 限定 base/world、kinds homeland、战斗模式暂停（offInCombat，同 auto-hunt）；
+ * 生命周期由 reactor 托管：places 限定 base/world、kinds homeland+kvk、战斗模式暂停（offInCombat，同 auto-hunt）；
  *   触发源（run 点火 / 10019 回城唤醒 / 10021 体力变化 / 配置变更 / 兜底定时）全部汇入 cycle.kick，在飞合并为一次补扫。
  *   「今日剩余」数据落 data blob（按日期跳日归零），跨页重载不失忆（面板不显示 '-'）；激活/重载/跨日先补一次 1026 校正（盘上缺今日记录时靠它收敛），
  *   运行期以 1026 为准重同步，每次搜点乐观自增。
@@ -259,12 +259,13 @@ function normalize(raw) {
 /**
  * 从池里挑第一个「能出兵」的战斗预设并组 MarchData（纯本地读预设 + adjust 排除在途，零发包）。
  * armyListNew 空多半意味着该部队已在外；配了英雄但可派英雄为空是回城推送与英雄释放的竞争窗口——均视为该预设本轮不可用、顺延下一。
+ * 显式 autoFill:false：保持「整队在外顺延下一预设」的选择语义，不换兵补位。
  * @param {number[]} presets 预设池（1~8）
  * @returns {object|null} MarchData 或 null（全池无兵）
  */
 function buildPlanFromPool(presets) {
   for (var i = 0; i < presets.length; i++) {
-    var plan = new Battle().plan().preset(presets[i]).adjust().build();
+    var plan = new Battle().plan().preset(presets[i]).adjust({ autoFill: false }).build();
     if (!plan.armyListNew.length) continue; // 该部队兵已全在外
     if (plan.presetHasHeroes && !plan.heroList.length) continue; // 英雄未释放
     return plan;
@@ -903,7 +904,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.fearStarRally',
   symbols: ['presetMarch', 'heroController', 'mechaController', 'formationAdv', 'marchStorage'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: buildDefaults(),
   fields: buildFields(),

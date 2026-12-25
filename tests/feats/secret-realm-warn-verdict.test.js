@@ -236,7 +236,7 @@ test('L1 A1 优先于在途：177/178 本体即使有敌方在途也忽略', () 
   assert.equal(eng.debugState().phase.threat, false);
 });
 
-test('L2 热台：176 isFight=1 后新鲜快照无敌人 → 不再被 nofoe 证伪', () => {
+test('L2 区域 isFight=1 不标热：新鲜快照无敌人仍按 nofoe 证伪', () => {
   const { eng, logs } = mkEngineBase({
     startPoint: { x: 225, y: 233 },
     pointType: 176,
@@ -251,7 +251,23 @@ test('L2 热台：176 isFight=1 后新鲜快照无敌人 → 不再被 nofoe 证
     },
   });
   eng.onWarnPush({ data: { num: 1 } });
-  assert.equal(reasonLogs(logs, 'warn_no_foe').length, 0);
+  assert.equal(reasonLogs(logs, 'warn_no_foe').length, 1);
+  assert.equal(reasonLogs(logs, 'warn_hot').length, 0);
+  assert.equal(eng.debugState().phase.threat, false);
+  eng.onTilePush({
+    data: {
+      pointInfos: [{ x: 225, y: 233, pointType: 176, m: { teams: [{ uid: '222' }], state: 22 } }],
+    },
+  });
+  eng.onWarnPush({ data: { num: 1 } });
+  assert.equal(reasonLogs(logs, 'warn_foe_uid').length, 1);
+  eng.onWarnPush({ data: { num: 0 } });
+  eng.onTilePush({
+    data: {
+      pointInfos: [{ x: 225, y: 233, pointType: 176, m: { teams: [{ uid: '100' }], state: 22 } }],
+    },
+  });
+  eng.onWarnPush({ data: { num: 1 } });
   assert.equal(reasonLogs(logs, 'warn_hot').length, 1);
   assert.equal(eng.debugState().phase.threat, true);
 });
@@ -268,6 +284,18 @@ test('L2 热台不跳过 selfEcho：1115 到点回声仍忽略', () => {
       pointInfos: [
         { x: 225, y: 233, pointType: 176, m: { teams: [{ uid: '100' }], state: 22, isFight: 1 } },
       ],
+    },
+  });
+  eng.onTilePush({
+    data: {
+      pointInfos: [{ x: 225, y: 233, pointType: 176, m: { teams: [{ uid: '222' }], state: 22 } }],
+    },
+  });
+  eng.onWarnPush({ data: { num: 1 } });
+  eng.onWarnPush({ data: { num: 0 } });
+  eng.onTilePush({
+    data: {
+      pointInfos: [{ x: 225, y: 233, pointType: 176, m: { teams: [{ uid: '100' }], state: 22 } }],
     },
   });
   eng.onArriveWake();

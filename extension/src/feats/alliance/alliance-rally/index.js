@@ -48,6 +48,10 @@
  *     61057 超级集结 —— rallyCapacity 是容量墙，真实上限才是这个配置；实证见过 rallySize=130 而容量 260 的集结）。读数不可得一律放行。
  *   以及集结类玩法 inherently 需在盟：游戏 getAutoHuntMonsterList 对 searchType>=3 有 !isInAlliance() 即不列，这里同口径跳过（三态，读不到放行）。
  *
+ * KVK 图（地图轴判，见 onKvkMap）：目录换成游戏 AllianceAssemlbyBossPanel 的 KVK 口径 ——
+ *   search_show_kvk ∈ 130137 的集结档（奇位）+ 941304 指定的惧星 9100（不看 130137），本服怪种不再列；
+ *   家族闸门与载荷闸原样复用（KVK 建筑 41~49 仍在 PVP 拒名单里，未知 pointType 与游戏 joinAssemlby 默认分支一致放行）。
+ *
  * 报文与其余口径：
  *   12003 载荷（语料实证字段）{teamId, itemId, pointType, marchType, marchState, rallyCapacity, rallySize, members[], expireTime,
  *     leaderUid, leaderName, targetPos, leaderPos, level, waitTime, …}；marchType 8=ALLIANCE_RALLY_BATTLE、
@@ -62,14 +66,15 @@ import { todayStr, rejectText, parseData } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
 import { createBehaviorLog } from '../../../core/behavior-log.js';
 import { game } from '../../../core/game.js';
-import { gameConf, gameData, l10n } from '../../../core/game-api.js';
+import { gameConf, gameData, kvk, l10n } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
 import { storage } from '../../../core/storage.js';
 import { bus, EVT } from '../../../core/bus.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createSnapshotPool } from '../../../core/snapshot-pool.js';
 import { battlePresetOptions } from '../../../core/preset-label.js';
+import { worldState } from '../../../core/world/state.js';
 
 import {
   CMD_PUSH_ASSEMBLY_CREATED,
@@ -239,7 +244,48 @@ const CATALOG_EXCLUDE = [12, 5001];
 /** @type {number} MONSTER_GROUP.search_show=22 → 游戏打野面板的「集结」页签（searchType 3），本 feat 的入选判据 */
 const SS_RALLY = 22;
 
-/** @type {{rows:object[],at:number,fellBack:boolean,pengPengOpen:boolean}|null} 目录缓存：rows=面板行集（唯一行源）、at=构建时刻、fellBack=本次是否为回落态、pengPengOpen=构建时砰砰活动开关 */
+/** @type {number} kvk_data_config 941304：KVK 惧星（thor_rally_monster_group_id，值是 group 9100） */
+const CFG_KVK_THOR_GROUP = 941304;
+
+/** @type {number} ECDataConfig 130137（kvk_search_show）：KVK 各形态搜怪页签的四槽配置 */
+const CFG_KVK_SEARCH_SHOW = 130137;
+
+/**
+ * 此刻是否站在 KVK 图上（地图轴，不是赛季位）：C8 整季都能切回本服图，用 kind()/isKVK() 判图会误判。
+ * @returns {boolean}
+ */
+function onKvkMap() {
+  try {
+    var mk = worldState.mapKind();
+    return (
+      mk === worldState.KIND.kvk_c4 ||
+      mk === worldState.KIND.kvk_c8 ||
+      mk === worldState.KIND.kvk_c8s2
+    );
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 解析形态 130137（按当前赛季已切片）：`,` 四段，偶数位=单打档、奇数位=集结档（镜像 KVKTools.judgeMonsterShow）；
+ *   负值（C8 s0 的 -2 就是空槽）与非数字段丢弃。
+ * @param {*} text 130137 值串
+ * @returns {{normal:number[], assembler:number[]}} 各档命中的 search_show_kvk 值
+ */
+function parseKvkSlots(text) {
+  var normal = [];
+  var assembler = [];
+  var parts = String(text == null ? '' : text).split(',');
+  for (var i = 0; i < parts.length; i++) {
+    var v = Number(String(parts[i]).trim());
+    if (!isFinite(v) || v <= 0) continue;
+    (i % 2 === 0 ? normal : assembler).push(v);
+  }
+  return { normal: normal, assembler: assembler };
+}
+
+/** @type {{rows:object[],at:number,fellBack:boolean,sig:string,pengPengOpen:boolean}|null} 目录缓存：rows=面板行集（唯一行源）、at=构建时刻、fellBack=本次是否为回落态、sig=目录形态签名、pengPengOpen=构建时砰砰活动开关 */
 var catalogCache = null;
 
 /**
@@ -299,9 +345,11 @@ function intelLifeSec(d) {
 }
 
 /**
- * 表反查集结页签目标：auto_hunt ⨝ MONSTER_GROUP，入选闸门逐项对齐游戏 MonthCardController.getAutoHuntMonsterList（不调该 API、只读表自己套闸）。
+ * 表反查集结页签目标：auto_hunt ⨝ MONSTER_GROUP，入选闸门逐项对齐游戏集结面板（不调该 API、只读表自己套闸）。
+ *   本服图按 MonthCardController.getAutoHuntMonsterList 口径取 search_show===22；
+ *   KVK 图改按 AllianceAssemlbyBossPanel 的 KVK 分支：search_show_kvk 命中 130137 的集结档（奇位），
+ *     另加 data_config 941304 指定的惧星（9100）—— 它不看 130137，只要 switch（glorious_science）开着就列，加入时再由 buff 闸把关。
  * 不复刻的分支（遇到时表现为「该怪不列」而非误列，是诚实边界）：
- *   KVK 赛季（游戏改走 search_show_kvk + KVKTools.judgeMonsterShow，黑暗精卫 9002/9022/9024/9202 等变体只在该态出现，且依赖八国 EC 配置 130137）；
  *   活动砰砰 group 6（需 ActivityController.getLimitHammerBossExchangeActivityId('4') 命中活动）；CQ26 临时禁用态（handleCQ26AutoHuntMonster 会把行改成野怪页签）。
  * @returns {object[]|null} ROW_SEEDS 同构行数组；auto_hunt/MONSTER_GROUP 不可读或一行都没反查中时返回 null（调用方回落种子）
  */
@@ -322,6 +370,15 @@ function buildTableRows() {
   var rows = [];
   var gated = new Set(); // 表认识但被闸门明确关掉的 group（学习红线，见 tableGatedGroups）
   var mgHit = 0;
+  var kvkMap = onKvkMap();
+  var kvkSlots = { normal: [], assembler: [] };
+  var kvkThorGroup = 0;
+  if (kvkMap) {
+    try {
+      kvkSlots = parseKvkSlots(kvk.dataConfigValue(CFG_KVK_SEARCH_SHOW));
+      kvkThorGroup = Number(kvk.dataConfigValue(CFG_KVK_THOR_GROUP)) || 0;
+    } catch (e) {} // 读不到 130137 = 集结档全空：KVK 图下只留惧星与种子，绝不猜怪种
+  }
   for (var i = 0; i < ahRows.length; i++) {
     var ah = ahRows[i];
     var itemId = Number(ah && ah.monster_group);
@@ -334,7 +391,14 @@ function buildTableRows() {
     var mg = l10n.tableRow('MONSTER_GROUP', itemId);
     if (!mg) continue;
     mgHit++;
-    if (Number(mg.search_show) !== SS_RALLY) continue; // 0/其他形态不列（与游戏同口径：11/12/21/-1 都不是集结页签）
+    if (kvkMap) {
+      // 集结档 = 130137 奇位命中 search_show_kvk；惧星（941304 → 9100）不看 130137，恒列
+      var kvkTag = Number(mg.search_show_kvk);
+      if (kvkSlots.assembler.indexOf(kvkTag) < 0 && !(kvkThorGroup > 0 && itemId === kvkThorGroup))
+        continue;
+    } else if (Number(mg.search_show) !== SS_RALLY) {
+      continue; // 0/其他形态不列（与游戏同口径：11/12/21/-1 都不是集结页签）
+    }
     if (mg.switch && gameData.functionOnValue(String(mg.switch)) === false) {
       gated.add(itemId); // 赛季开关明确关了：不许推送复活（带已勾选的历史键会绕过开关发包）
       continue;
@@ -465,17 +529,39 @@ function playerTargetReject(d) {
 }
 
 /**
+ * 目录形态签名：地图归属 + KVK 形态/赛季/130137（本服为 'h'）。
+ *   C8 整季都能在本服图与 KVK 图之间切换，只按 TTL 缓存会让切图后 30s 内沿用另一张图的怪种。
+ * @returns {string}
+ */
+function catalogSig() {
+  if (!onKvkMap()) return 'h';
+  try {
+    return (
+      'k|' + kvk.form() + '|' + kvk.seasonId() + '|' + kvk.dataConfigValue(CFG_KVK_SEARCH_SHOW)
+    );
+  } catch (e) {
+    return 'k';
+  }
+}
+
+/**
  * 拼装目录：表反查行（不可读则种子行）→ 末尾附难民营固定行 → 再附未陈旧的自学习行（排除已占用的 itemId）
  *   → 学习行按 pointType 归并成「一族一行」。返回恒非空；行携 key/label/itemId/itemIds/pointType/learned。
  *   回落态只缓 CATALOG_RETRY_MS，下一拍就重试回表反查。
- * @returns {{rows:object[],at:number,fellBack:boolean,pengPengOpen:boolean}}
+ * @returns {{rows:object[],at:number,fellBack:boolean,sig:string,pengPengOpen:boolean}}
  */
 function catalog() {
   var now = Date.now();
-  // 砰砰行随活动开关增删：活动状态变化时立即失效缓存，不等 TTL（30s），避免活动刚开面板/push 认不到、刚关仍可加入。
+  var sig = catalogSig();
+  // 地图形态或砰砰活动状态变化时立即失效缓存，不等 TTL。
   var ppOpen = pengPengActivityOpen();
   var ttl = catalogCache && catalogCache.fellBack ? CATALOG_RETRY_MS : CATALOG_TTL_MS;
-  if (catalogCache && now - catalogCache.at < ttl && catalogCache.pengPengOpen === ppOpen)
+  if (
+    catalogCache &&
+    catalogCache.sig === sig &&
+    catalogCache.pengPengOpen === ppOpen &&
+    now - catalogCache.at < ttl
+  )
     return catalogCache;
   var rows = buildTableRows();
   var fellBack = !rows;
@@ -631,7 +717,7 @@ function catalog() {
     for (var i = 0; i < g.length; i++)
       g[i].label = usable ? lb + '·' + hs[i] + '小时' : lb + '#' + g[i].itemId;
   });
-  catalogCache = { rows: rows, at: now, fellBack: fellBack, pengPengOpen: ppOpen };
+  catalogCache = { rows: rows, at: now, fellBack: fellBack, sig: sig, pengPengOpen: ppOpen };
   return catalogCache;
 }
 
@@ -777,8 +863,54 @@ function catalogRows() {
  */
 function ensureTableConsulted() {
   if (tableGatedGroups || !l10n.tableReady()) return; // 已反查过 / 表现在也读不出：两种情形都不必再试
+  var wasFallback = !!(catalogCache && catalogCache.fellBack);
   catalogCache = null;
-  catalog();
+  var c;
+  try {
+    c = catalog();
+  } catch (err) {
+    log.warn('rally catalog consult threw. %s', (err && err.message) || String(err));
+    return;
+  }
+  if (wasFallback && c && !c.fellBack) {
+    // 启动早期回落留下的种子目录已恢复成表行：重推配置，让当前推送的 cfg.targets 与目录同帧对齐
+    log.info('rally catalog recovered from table fallback, reapplying targets.');
+    bus.emit(EVT.UI_REFRESH, { rebuild: 'allianceRally' });
+  }
+}
+
+/** @type {number} 回落态自愈最多重试次数（12 × 5s = 60s，覆盖表加载窗口后即止） */
+const CATALOG_RECOVERY_MAX_ATTEMPTS = 12;
+
+/**
+ * 回落态短 TTL 自愈：仅当目录当前是种子回落时，按 CATALOG_RETRY_MS 重试反查，最多
+ *   CATALOG_RECOVERY_MAX_ATTEMPTS 次；恢复后广播 rebuild 重推配置（不恢复则保持旧行为）。
+ * 托管在 ctx.setTimeout 上：pause 自动清，不会跨停用残留；恢复后即停，不是常驻轮询。
+ * @param {object} ctx reactor 上下文
+ * @param {number} [attempt] 已重试次数
+ */
+function scheduleCatalogRecovery(ctx, attempt) {
+  if (!ctx || typeof ctx.setTimeout !== 'function') return;
+  if (!catalogCache || !catalogCache.fellBack) return;
+  var n = attempt | 0;
+  if (n >= CATALOG_RECOVERY_MAX_ATTEMPTS) return;
+  ctx.setTimeout(function () {
+    if (!aliveFn()) return;
+    var fellBack = true;
+    try {
+      catalogCache = null;
+      var c = catalog();
+      fellBack = !!(c && c.fellBack);
+    } catch (err) {
+      log.warn('rally catalog retry threw. %s', (err && err.message) || String(err));
+    }
+    if (fellBack) {
+      scheduleCatalogRecovery(ctx, n + 1);
+      return;
+    }
+    log.info('rally catalog recovered from table fallback, reapplying targets.');
+    bus.emit(EVT.UI_REFRESH, { rebuild: 'allianceRally' });
+  }, CATALOG_RETRY_MS);
 }
 
 /**
@@ -1150,10 +1282,10 @@ function rollDateIfNeeded() {
     dailyState.pending = {};
     countSyncAt = 0;
     persistDaily();
-    // 跳日后异步补拉服务器当日计数；推迟到微任务避免在 refreshServerCounts 自身调用 roll 时重入发两笔
+    // 跳日后仍在运行才异步补拉；推迟到微任务避免在 refreshServerCounts 自身调用 roll 时重入发两笔
     if (!countSyncInFlight)
       Promise.resolve().then(function () {
-        refreshServerCounts(true);
+        if (aliveFn()) refreshServerCounts(true);
       });
   }
 }
@@ -1349,17 +1481,22 @@ function announceDailyLimit(key, label) {
     limit,
   );
   behavior.notice(
-    '「' + (label || key) + '」集结' +
+    '「' +
+      (label || key) +
+      '」集结' +
       (count >= limit ? '已达今日上限' : '暂缓加入') +
-      '（' + (usesRewards ? '奖励 ' : '加入 ') + (count ?? '-') + '/' + limit + '）',
+      '（' +
+      (usesRewards ? '奖励 ' : '加入 ') +
+      (count ?? '-') +
+      '/' +
+      limit +
+      '）',
   );
 }
 
 /**
  * 双计数目标显示今日奖励/加入，其余目标只显示加入次数。
- * 纯展示函数：不再调 rollDateIfNeeded——首次渲染（mountUI→get）早于异步读盘完成，
- * 旧实现在 UI 路径上触发日期改写+落盘尝试，弹出误报的 skip-save warn。
- * 未读回时借这次渲染补发一次加载，并显示占位符（计数读回后随面板下次刷新更新）。
+ * 未读回时补发加载并显示占位符；已读回才判跳日，避免首次渲染抢先落盘，也不在跨日后显示旧账。
  * @param {string} key 目标 key
  * @returns {string}
  */
@@ -1368,6 +1505,7 @@ function formatToday(key) {
     ensureDailyLoaded();
     return '-';
   }
+  rollDateIfNeeded();
   if (aliveFn()) refreshServerCounts(); // 打开/重刷面板时节流补拉一次（5s 单飞），跨设备加入不必等本地推送
   return todayText(dailyState, key);
 }
@@ -1460,9 +1598,10 @@ async function joinFlow(key, teamId, expireTime, label) {
   var dailyLimit = (cfg.targets[key] && cfg.targets[key].dailyLimit) | 0;
   var marchData;
   if (preset > 0) {
-    // 战斗预设整队参战：排除在途、容量按重算器校准；不可用（无兵 / 英雄全外派）跳过本次，不回退单兵
-    marchData = new Battle().plan().preset(preset).adjust().build();
-    if (!marchData.armyListNew.length) {
+    // 战斗预设整队参战：排除在途、容量按重算器校准；不可用（无兵 / 英雄全外派）跳过本次，不回退单兵。
+    // 显式 autoFill:false：保留「预设兵不可用→放弃本次」原语义，不换兵补位参战
+    marchData = new Battle().plan().preset(preset).adjust({ autoFill: false }).build();
+    if (marchTroopCount(marchData) <= 0) {
       log.info(
         'preset has no army, abandon. target=%s;teamId=%s;preset=%d',
         targetName,
@@ -1519,12 +1658,15 @@ async function joinFlow(key, teamId, expireTime, label) {
       dailyState.pending[teamId] = { key, at: Date.now() };
     }
     bumpDailyCount(key);
+    var leadArmyId = marchData.armyListNew.length
+      ? marchData.armyListNew[0].armyId
+      : (marchData.extraArmy && marchData.extraArmy.armyId) || 0;
     log.info(
       'join ok. target=%s;teamId=%s;preset=%d;armyId=%d;today=%d;limit=%d',
       targetName,
       teamId,
       preset,
-      marchData.armyListNew[0].armyId,
+      leadArmyId,
       dailyState.counts[key] | 0,
       dailyLimit,
     );
@@ -1554,29 +1696,33 @@ async function joinFlow(key, teamId, expireTime, label) {
 
 /**
  * 发送 1204 加入集结。永不 reject。
+ * 与游戏 RealNBattleModel.Join_PVP_AllianceAssembly 对齐：有补位兵时条件附 extraArmy（{armyId, armyNum}）。
  * @param {string} teamId 集结队伍 id
  * @param {object} marchData Battle 产出的 MarchData
  * @returns {Promise<Ret>} code=1204 状态码
  */
 async function sendJoin(teamId, marchData) {
-  return net.sendGuarded(
-    CMD_ASSEMBLY_JOIN,
-    {
-      marchType: MARCH_TYPE_JOIN,
-      teamId: teamId,
-      armyList: marchData.armyListNew,
-      armyListNew: marchData.armyListNew,
-      heroList: marchData.heroList,
-      trapList: marchData.trapList,
-      formation: 0,
-      formationV2: marchData.formationV2,
+  var body = {
+    marchType: MARCH_TYPE_JOIN,
+    teamId: teamId,
+    armyList: marchData.armyListNew,
+    armyListNew: marchData.armyListNew,
+    heroList: marchData.heroList,
+    trapList: marchData.trapList,
+    formation: 0,
+    formationV2: marchData.formationV2,
+  };
+  if (marchData.extraArmy && marchData.extraArmy.armyId) {
+    body.extraArmy = {
+      armyId: marchData.extraArmy.armyId,
+      armyNum: marchData.extraArmy.armyNum | 0,
+    };
+  }
+  return net.sendGuarded(CMD_ASSEMBLY_JOIN, body, {
+    onError: function (err) {
+      log.warn('join send error. teamId=%s', teamId, err);
     },
-    {
-      onError: function (err) {
-        log.warn('join send error. teamId=%s', teamId, err);
-      },
-    },
-  );
+  });
 }
 
 /**
@@ -1624,6 +1770,7 @@ function run(ctx) {
   ensureDailyLoaded();
   refreshServerCounts(); // 启动即校准服务器当日集结计数（已读回时立即发；未读回由加载回调补发）
   syncTargets(); // cfg.targets 以当前目录为准补齐（新行默认未勾选）
+  scheduleCatalogRecovery(ctx); // 表加载时序导致回落时，恢复后重推配置（pause 自动清定时器）
   ctx.on.push(CMD_PUSH_ASSEMBLY_CREATED, onAssemblyCreated);
   offMarchInfo?.();
   offMarchInfo = march.onInfo((m) => {
@@ -1715,7 +1862,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.allianceRally',
   symbols: ['dataCenter'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: {
     enabled: false,

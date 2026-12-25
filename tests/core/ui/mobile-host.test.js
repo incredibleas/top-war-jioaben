@@ -80,8 +80,8 @@ test('menuForHost：运行日志收回系统设置内，桌面与 Android/移动
   assert.deepEqual(hidden, MENU, 'DASHCAM_ONLY_MENU_IDS 为空：无本机 dashcam 宿主保留日志入口');
   assert.deepEqual(
     MENU.map((c) => c.id),
-    ['player', 'alliance', 'activity', 'cq26', 'battle', 'system'],
-    '六个类别收敛，无顶层 runLog',
+    ['player', 'alliance', 'activity', 'cq26', 'kvk', 'battle', 'system'],
+    '七个类别收敛，无顶层 runLog',
   );
   const sys = MENU.find((c) => c.id === 'system');
   assert.deepEqual(
