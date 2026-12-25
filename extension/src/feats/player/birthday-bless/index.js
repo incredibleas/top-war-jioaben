@@ -333,7 +333,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.birthdayBless',
   symbols: ['dataCenter', 'long64Bit'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: { enabled: false },
   fields: [

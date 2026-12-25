@@ -713,7 +713,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.armoryMaterial',
   symbols: ['tableManager', 'tableName', 'dataCenter', 'gameTools', 'armoryNative?'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: { enabled: false, materials: [], autoCompose: false },
   fields: [

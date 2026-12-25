@@ -968,7 +968,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.titanBlessing',
   symbols: ['dataCenter'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: { enabled: false, accelEnabled: false, accelTargetSec: 0 },
   fields: [

@@ -32,12 +32,13 @@ import activity from './registry/activity.mjs';
 import alliance from './registry/alliance.mjs';
 import battle from './registry/battle.mjs';
 import cq26 from './registry/cq26.mjs';
+import kvk from './registry/kvk.mjs';
 import player from './registry/player.mjs';
 import system from './registry/system.mjs';
 
 /** @type {ProtoEntry[]} 全量条目（按号升序，只读） */
 const ENTRIES = Object.freeze(
-  [...shared, ...activity, ...alliance, ...battle, ...cq26, ...player, ...system].sort(
+  [...shared, ...activity, ...alliance, ...battle, ...cq26, ...kvk, ...player, ...system].sort(
     (a, b) => a.cmd - b.cmd,
   ),
 );

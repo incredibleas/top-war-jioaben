@@ -578,7 +578,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.playerLike',
   symbols: ['dataCenter'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: {
     enabled: false,

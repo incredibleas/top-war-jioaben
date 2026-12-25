@@ -27,12 +27,13 @@ function renderNumber(val, fd, c, fid) {
   void val;
   const v = c[fd.key];
   const maxAttr = fd.max != null ? ` max="${fd.max}"` : '';
+  const titleAttr = fd.title ? ` title="${escAttr(fd.title)}"` : '';
   let input;
   if (fd.zeroUnlimited) {
     const isZero = v == null || Number(v) === 0;
     input = `<input type="number" data-id="${fid}" data-key="${fd.key}" min="${fd.min}"${maxAttr} step="${fd.step}" placeholder="${escAttr(fd.placeholder || PLACEHOLDER_UNLIMITED)}" value="${isZero ? '' : v}" title="留空 = 不限">`;
   } else {
-    input = `<input type="number" data-id="${fid}" data-key="${fd.key}" min="${fd.min}"${maxAttr} step="${fd.step}" placeholder="${escAttr(fd.placeholder || '')}" value="${v == null ? '' : v}">`;
+    input = `<input type="number" data-id="${fid}" data-key="${fd.key}" min="${fd.min}"${maxAttr} step="${fd.step}" placeholder="${escAttr(fd.placeholder || '')}"${titleAttr} value="${v == null ? '' : v}">`;
   }
   const affix = !!(fd.prefix || fd.suffix);
   const body = affix

@@ -2,8 +2,8 @@
 // 与 registry 的分工：descriptor（reactor.list() + INTERNAL_FEATURES）仍是字段/存储/默认值的真相，
 // 本文件只决定层级归属、显示标签覆写与是否渲染详细字段。
 // 节点：
-//   kind:'category' 类别 = 面板左侧一个 TAB（玩家设置/联盟设置/活动设置/CQ26印石/战斗设置/系统设置），本身不可开关；children=右栏卡片数组。
-//     赛季型类别可声明 gate（如 cq26 -> 'cq26Open'），活动未开启时该 TAB 不可点。
+//   kind:'category' 类别 = 面板左侧一个 TAB（玩家设置/联盟设置/活动设置/CQ26印石/KVK 设置/战斗设置/系统设置），本身不可开关；children=右栏卡片数组。
+//     赛季型类别可声明 gate（如 cq26 -> 'cq26Open'、kvk -> 'kvkOpen'），活动未开启时该 TAB 不可点。
 //   kind:'group'    组卡片：标题行带主闸门 checkbox，展开=子项 checkbox 列表（如玩家/联盟基础设置）。
 //   kind:'feature'  功能卡片：标题行带启用 checkbox；showFields=true 时展开 descriptor 的详细字段。
 // 组开关语义（工程决策，勿改回门控方案）：组是 UI 层主闸门，不进 reactor 门控——
@@ -38,12 +38,13 @@ export const CATEGORIES = {
   alliance: '联盟设置',
   activity: '活动设置',
   cq26: 'CQ26印石',
+  kvk: 'KVK 设置',
   battle: '战斗设置',
   system: '系统设置',
 };
 
 /**
- * 面板菜单树根（六个类别节点）
+ * 面板菜单树根（七个类别节点）
  * @type {MenuNode[]}
  */
 export const MENU = [
@@ -201,6 +202,20 @@ export const MENU = [
       { id: 'cq26ArkEnergy', kind: 'feature', label: '保卫能量', showFields: true },
       // 巨兽盛宴：三腿开关 + 物品白名单 + 多行状态行属独立参数，group 子项不渲染详细参数（panel.js renderGroupCard），故平级卡片
       { id: 'cq26Feast', kind: 'feature', label: '巨兽盛宴', showFields: true },
+    ],
+  },
+  {
+    id: 'kvk',
+    kind: 'category',
+    label: CATEGORIES.kvk,
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M15.2 8.8l-1.8 4.6-4.6 1.8 1.8-4.6z"/></svg>',
+    gate: 'kvkOpen', // KVK 赛季（曙光四国 / 永恒八国 / 曙光八国 S2）：整季形态位同源 GameTools.isKVK，未开启时 TAB 置灰
+    children: [
+      // KVK 赛季玩法固定四张卡片（按规划优先级）；自动打野（autoHunt KVK 模式）与普通下田复用既有功能，不挂本 TAB
+      { id: 'kvkWorldBoss', kind: 'feature', label: '击败混乱之源', showFields: true },
+      { id: 'kvkAllianceTower', kind: 'feature', label: '堡垒电站', showFields: true },
+      { id: 'kvkGather', kind: 'feature', label: '中立区采集', showFields: true },
+      { id: 'kvkArkFight', kind: 'feature', label: '参与方舟争夺', showFields: true },
     ],
   },
   {

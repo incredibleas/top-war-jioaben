@@ -500,7 +500,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.limitedTimeOffer',
   symbols: ['dataCenter'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: { enabled: false },
   fields: [

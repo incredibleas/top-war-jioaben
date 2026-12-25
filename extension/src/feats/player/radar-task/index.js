@@ -83,7 +83,7 @@
  *     低于反复撞服务器日限）。
  *   日志 —— 业务拒绝（code≠0）走 info；CODE_NOT_SENT/应答畸形走 debug/warn；每轮出口一条决策 debug（reason 归因静默）。
  *
- * 生命周期由 reactor 托管：places base/world、kinds homeland、offInCombat（自动派兵抢队列类）。
+ * 生命周期由 reactor 托管：places base/world、kinds homeland+kvk、offInCombat（自动派兵抢队列类）。
  * 触发源（run 点火 / 雷达推送 / 10021 体力回升 / 配置变更 / 兜底定时）全部汇入 cycle.kick，在飞合并为一次补扫。
  * 配置链路：registry 把 {enabled, ...toModuleCfg(c)} 推给 reactor.setConfig → configure（整体赋值、绝不二次归一）。
  */
@@ -1896,7 +1896,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.radarTask',
   symbols: ['presetMarch', 'heroController', 'mechaController', 'formationAdv', 'marchStorage'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: buildDefaults(),
   fields: buildFields(),

@@ -26,10 +26,10 @@
  *  无需为每族另立硬编码上限（实证金/油/粮到 5、雷神到 3，全量查询普通田实测）。
  *  逐档下探的调用方拿不到「该族到几级」会白撞空行，故本模块另外提供 maxLevelForFamily(family) 作为族级上界查询。
  *
- * 依赖方向：core → game-api（只经 l10n 能力 API 读 RESOURCE 表，不 game.get、不摸 window.pocketcc）；
+ * 依赖方向：core → game-api（只经 l10n 能力 API 读 RESOURCE 表与 kvk/gameData 只读投影，不 game.get、不摸 window.pocketcc）；
  * core → core/map.js（只取 pointType=38 这一常量真相，地图字典本身归 map）。
  */
-import { l10n } from './game-api.js';
+import { l10n, kvk, gameData } from './game-api.js';
 import { FORTRESS_RES_POINT_TYPE } from './map.js';
 
 /** @type {number} 906 可搜的普通田通用等级上界（6 级非 906 可达，见文件头） */
@@ -48,8 +48,24 @@ export const RELIC_POINT_TYPE = FORTRESS_RES_POINT_TYPE;
  * （RESOURCE 行 resource_type=Oila 的 506 是石油）+ 10001 采集实测。
  */
 const FIELD_GROUP_OF_FAMILY = { 1: 5, 5: 7, 7: 1, 16: 16 };
-/** @type {Object<number,number>} 田组码 → 面板家族码（FIELD_GROUP_OF_FAMILY 反向） */
+/** @type {Object<number,number>} 面板家族码 → 田组码（FIELD_GROUP_OF_FAMILY 反向） */
 const FAMILY_OF_FIELD_GROUP = { 5: 1, 7: 5, 1: 7, 16: 16 };
+
+/** @type {number} RESOURCE.is_visible 本服口径（同 getNowIsVisible） */
+export const RESOURCE_VISIBLE_HOMELAND = 1;
+/** @type {number} RESOURCE.is_visible 永恒八国 C8 口径 */
+export const RESOURCE_VISIBLE_C8 = 2;
+/** @type {number} RESOURCE.is_visible 曙光四国 C4 / 曙光八国 S2 口径 */
+export const RESOURCE_VISIBLE_C4 = 3;
+/** @type {number} 雷神矿 resource_type（show_need_level / _thorMineShowTag 门控对象） */
+export const RESOURCE_TYPE_THOR = 20;
+
+/** 面板家族码 → RESOURCE.resource_type（1 油→5 / 5 粮→7 / 7 金→1 / 16 雷神→20） */
+const RESOURCE_TYPE_OF_FAMILY = { 1: 5, 5: 7, 7: 1, 16: 20 };
+/** 田组码 → RESOURCE.resource_type（1 金→1 / 5 油→5 / 7 粮→7 / 16 雷神→20） */
+const RESOURCE_TYPE_OF_FIELD_GROUP = { 1: 1, 5: 5, 7: 7, 16: 20 };
+/** RESOURCE.resource_type → 面板家族码（1 金→7 / 5 油→1 / 7 粮→5 / 20 雷神→16） */
+const FAMILY_OF_RESOURCE_TYPE = { 1: 7, 5: 1, 7: 5, 20: 16 };
 
 /**
  * 面板家族码 → 田组码（floor(RESOURCE.id/100)）。凡要把「面板勾选/任务族」交给 906 搜索的
@@ -70,35 +86,161 @@ export function familyOfFieldGroup(group) {
   return FAMILY_OF_FIELD_GROUP[group | 0] || 0;
 }
 
-/** @type {Object<string, number>} `${family}_${level}` → groupType（RESOURCE 行 id）缓存：页面生命周期内表不变 */
+/**
+ * 面板家族码 → RESOURCE.resource_type（跨形态表行匹配的稳定键；KVK 行 id 段 17/18/19/21/45 不再对应田组码）。
+ * @param {number} family 面板家族码（1 油 / 5 粮 / 7 金 / 16 雷神）
+ * @returns {number} resource_type（1 金 / 5 油 / 7 粮 / 20 雷神）；未知回 0
+ */
+export function resourceTypeOfFamily(family) {
+  return RESOURCE_TYPE_OF_FAMILY[family | 0] || 0;
+}
+
+/**
+ * 田组码 → RESOURCE.resource_type。
+ * @param {number} fieldGroup 田组码（1 金 / 5 油 / 7 粮 / 16 雷神）
+ * @returns {number} resource_type；未知回 0
+ */
+export function resourceTypeOfFieldGroup(fieldGroup) {
+  return RESOURCE_TYPE_OF_FIELD_GROUP[fieldGroup | 0] || 0;
+}
+
+/**
+ * RESOURCE.resource_type → 面板家族码（resourceMeta 反查口径；钻石 10 等非采集族回 0）。
+ * @param {number} resourceType 游戏 ResourceType
+ * @returns {number} 面板家族码；非法/非四族回 0
+ */
+export function familyOfResourceType(resourceType) {
+  return FAMILY_OF_RESOURCE_TYPE[resourceType | 0] || 0;
+}
+
+/**
+ * 当前 RESOURCE.is_visible 口径（同世界搜索 getNowIsVisible：C4/C8S2=3、C8=2、其余=1）。
+ * @returns {number}
+ */
+export function resourceVisibleFlag() {
+  try {
+    if (kvk.isC4() || kvk.isC8S2()) return RESOURCE_VISIBLE_C4;
+    if (kvk.isC8()) return RESOURCE_VISIBLE_C8;
+  } catch (e) {}
+  return RESOURCE_VISIBLE_HOMELAND;
+}
+
+function inKvkResourceMode() {
+  try {
+    return !!(kvk.isC4() || kvk.isC8() || kvk.isC8S2());
+  } catch (e) {
+    return false;
+  }
+}
+
+function thorGatePass(row, kvkMode) {
+  if (!kvkMode) return true;
+  var need = Number(row && row.show_need_level);
+  if (!Number.isFinite(need)) need = 0;
+  var level = 0;
+  try {
+    level = Number(gameData.level()) || 0;
+  } catch (e) {
+    level = 0;
+  }
+  if (level < need) return false;
+  try {
+    return !!kvk.thorMineShowTag();
+  } catch (e) {
+    return false;
+  }
+}
+
+function rowResourceType(row) {
+  if (row && row.resource_type != null) {
+    var rt = Number(row.resource_type);
+    if (Number.isFinite(rt)) return rt | 0;
+  }
+  var id = Number(row && row.id) || 0;
+  if (!id) return 0;
+  return resourceTypeOfFieldGroup(Math.floor(id / 100));
+}
+
+function rowVisibleInMode(row, vis, kvkMode) {
+  if (!row || typeof row !== 'object') return false;
+  if (row.is_visible != null) {
+    var iv = Number(row.is_visible);
+    if (!Number.isFinite(iv) || iv !== vis) return false;
+  }
+  if (kvkMode && rowResourceType(row) === RESOURCE_TYPE_THOR) return thorGatePass(row, kvkMode);
+  return true;
+}
+
+function resourceGateKey() {
+  var kvkMode = inKvkResourceMode();
+  if (!kvkMode) return 'h' + resourceVisibleFlag();
+  var level = 0;
+  try {
+    level = Number(gameData.level()) || 0;
+  } catch (e) {
+    level = 0;
+  }
+  var thor = false;
+  try {
+    thor = !!kvk.thorMineShowTag();
+  } catch (e) {
+    thor = false;
+  }
+  return 'k' + resourceVisibleFlag() + ':' + (thor ? 1 : 0) + ':' + level;
+}
+
+/**
+ * 面板家族的 906 搜索最低等级：仅 KVK 下老服（ServerId === OriginServerId）且 DATACONFIG 1341
+ * 包含该资源类型时取 1029.rsMinLevel；1029 未加载时 fail-closed 返回 RESOURCE_MAX_LEVEL+1（调用方应跳过发包）。
+ * @param {number} family 面板家族码（1 油 / 5 粮 / 7 金 / 16 雷神）
+ * @returns {number} 最低等级（常规为 1..5；fail-closed 为 6）
+ */
+export function minLevelForFamily(family) {
+  try {
+    if (!inKvkResourceMode()) return 1;
+    var rt = resourceTypeOfFamily(family);
+    if (!rt) return RESOURCE_MAX_LEVEL + 1;
+    if (!kvk.isOriginServer()) return 1;
+    if (!kvk.rssTypeLimited(rt)) return 1;
+    var info = kvk.searchHammerInfo();
+    if (!info) return RESOURCE_MAX_LEVEL + 1;
+    return info.rsMinLevel >= 1 ? info.rsMinLevel : 1;
+  } catch (e) {
+    return inKvkResourceMode() ? RESOURCE_MAX_LEVEL + 1 : 1;
+  }
+}
+
+/** @type {Object<string, number>} `${gateKey}|${fieldGroup}_${level}` → groupType（RESOURCE 行 id）缓存 */
 var groupTypeCache = {};
-/** @type {Object<string, number>} family → 该族在 RESOURCE 表里的最高等级缓存（一次扫表定终页，页面内表不变） */
+/** @type {Object<string, number>} `${gateKey}|f${family}` → 该族在 RESOURCE 表里的最高可见等级缓存 */
 var familyMaxCache = {};
 
 /**
- * 资源家族（面板家族码轴）在 RESOURCE 表里存在的最高等级：等级天花板由「表里有没有这一行」隐式表达，
- * 但调用方需要它做「不必逐档试」的预筛——实证雷神族无 4/5 级行，从 5 级逐档下探会每拍撞两次注定查不到的行
- * （既刷日志白循环，pickHigher 还会多发几发等级注定不够的 906）。
+ * 资源家族（面板家族码轴）在 RESOURCE 表里的最高可见等级：按当前形态 is_visible 口径与雷神可见门过滤，
+ * 命中行按 resource_type 归族（KVK 行 id 段不是田组码）。实证 C4/C8S2 最高 3、C8 最高 1、本服 5/3。
  * @param {number} family 面板家族码（1 油 / 5 粮 / 7 金 / 16 雷神）
- * @returns {number} 该族最高等级；表未就绪/该族无行回 0（调用方应 fail-open 退回通用上界，别把取田锁死）
+ * @returns {number} 该族最高可见等级；表未就绪/该族无行回 0（KVK 下调用方按无可用等级 fail-closed）
  */
 export function maxLevelForFamily(family) {
-  var fk = 'f' + (family | 0);
-  if (familyMaxCache[fk] != null) return familyMaxCache[fk];
-  var group = fieldGroupOf(family);
+  var gate = resourceGateKey();
+  var ck = gate + '|f' + (family | 0);
+  if (familyMaxCache[ck] != null) return familyMaxCache[ck];
+  var rt = resourceTypeOfFamily(family);
   var max = 0;
-  if (group) {
+  if (rt) {
     var rows = l10n.tableRows('RESOURCE') || [];
+    var vis = resourceVisibleFlag();
+    var kvkMode = inKvkResourceMode();
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
       if (!row) continue;
-      var id = Number(row.id) || 0;
-      if (!id || Math.floor(id / 100) !== group) continue;
+      if (!rowVisibleInMode(row, vis, kvkMode)) continue;
+      if (rowResourceType(row) !== rt) continue;
       var lv = Number(row.level) || 0;
       if (lv > max) max = lv;
     }
   }
-  if (max) familyMaxCache[fk] = max;
+  if (max) familyMaxCache[ck] = max;
   return max;
 }
 
@@ -111,15 +253,22 @@ export function maxLevelForFamily(family) {
  * @returns {number} RESOURCE 行 id（906 的 groupType），未命中 0
  */
 export function groupTypeFor(fieldGroup, level) {
-  var ck = fieldGroup + '_' + level;
+  var gate = resourceGateKey();
+  var ck = gate + '|' + fieldGroup + '_' + level;
   if (groupTypeCache[ck] != null) return groupTypeCache[ck];
+  var rt = resourceTypeOfFieldGroup(fieldGroup);
+  if (!rt) return 0;
   var rows = l10n.tableRows('RESOURCE') || [];
+  var vis = resourceVisibleFlag();
+  var kvkMode = inKvkResourceMode();
   var gid = 0;
   for (var i = 0; i < rows.length; i++) {
     var row = rows[i];
     if (!row) continue;
+    if (!rowVisibleInMode(row, vis, kvkMode)) continue;
     var id = Number(row.id) || 0;
-    if (!id || Math.floor(id / 100) !== fieldGroup) continue;
+    if (!id) continue;
+    if (rowResourceType(row) !== rt) continue;
     if ((Number(row.level) || 0) !== level) continue;
     gid = id;
     break;
@@ -141,7 +290,10 @@ export function resourceMeta(itemId) {
   if (!id) return null;
   var row = l10n.tableRow('RESOURCE', String(id));
   if (!row) return null;
-  return { family: familyOfFieldGroup(Math.floor(id / 100)), level: Number(row.level) || 0 };
+  var group = Math.floor(id / 100);
+  var family = group === RELIC_ITEM_GROUP ? 0 : familyOfFieldGroup(group);
+  if (!family && group !== RELIC_ITEM_GROUP) family = familyOfResourceType(rowResourceType(row));
+  return { family: family, level: Number(row.level) || 0 };
 }
 
 /**
@@ -188,8 +340,17 @@ export const resource = {
   RELIC_ITEM_GROUP,
   RELIC_LEVEL,
   RELIC_POINT_TYPE,
+  RESOURCE_VISIBLE_HOMELAND,
+  RESOURCE_VISIBLE_C8,
+  RESOURCE_VISIBLE_C4,
+  RESOURCE_TYPE_THOR,
   fieldGroupOf,
   familyOfFieldGroup,
+  resourceTypeOfFamily,
+  resourceTypeOfFieldGroup,
+  familyOfResourceType,
+  resourceVisibleFlag,
+  minLevelForFamily,
   groupTypeFor,
   maxLevelForFamily,
   resourceMeta,

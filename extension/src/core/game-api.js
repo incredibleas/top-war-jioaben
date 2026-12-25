@@ -1,6 +1,6 @@
 /**
  * 游戏符号防腐层（ACL）组装薄壳：本文件不再持有区段实现——各能力域住在 core/acl/ 切片里
- * （l10n/bits/session/mail/scene/ui/world/battle-preset/avatar/nav/march/game-data），
+ * （l10n/bits/session/mail/scene/ui/world/battle-preset/avatar/nav/march/game-data/kvk），
  * 本文件只做三件事：① import 切片并 re-export（保 69 处消费方 `import … from 'core/game-api.js'`
  * 路径不破）；② 维护调试面 debug（window.pocketcc.gameApi 控制台口径）；③ 经 registerSharedValue
  * 把共享对象挂引擎插槽供下沉 feat 的 api.js 运行期现取。引擎核（SYM 共享表、probe 惰性探测、
@@ -46,6 +46,7 @@ import { mecha } from './acl/mecha.js';
 import { army } from './acl/army.js';
 import { camp } from './acl/camp.js';
 import { gatherPreset } from './acl/gather-preset.js';
+import { kvk } from './acl/kvk.js';
 import { gameData, gameConf, CARD_ID_MONTHLY } from './acl/game-data.js';
 
 // 引擎 re-export：reactor.js 等既有消费方仍从本文件取 checkCap 与各能力对象，import 路径不破；
@@ -68,6 +69,7 @@ export { mecha };
 export { army };
 export { camp };
 export { gatherPreset };
+export { kvk };
 export { gameData };
 export { gameConf };
 export { CARD_ID_MONTHLY };
@@ -110,6 +112,7 @@ export const debug = {
   army,
   camp,
   gatherPreset,
+  kvk,
   gameData,
   gameConf,
   bits,
@@ -140,3 +143,4 @@ registerSharedValue('l10n', () => l10n);
 registerSharedValue('gameData', () => gameData);
 registerSharedValue('gameConf', () => gameConf);
 registerSharedValue('bits', () => bits);
+registerSharedValue('kvk', () => kvk);

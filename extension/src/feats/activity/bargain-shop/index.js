@@ -1088,7 +1088,7 @@ function shareChannelOptions() {
 
 /**
  * 向 reactor 注册本功能说明书：面板出启用开关 + 状态区（今日砍价 / 打折券剩余）。
- * 限定本服（kinds:['homeland']）+ base/world：砍价/分享/兑换都依赖本服活动快照与联盟聊天，
+ * 本服与 KVK 赛季（kinds:['homeland','kvk']）+ base/world：砍价/分享/兑换都依赖活动快照与联盟聊天，
  *   跳到盟决/跨服/无双等敌对地图时由 reactor 门控自动 pause（秘境原本就由 pab 隔离拦住）。
  * 战斗门控不适用（不行军不参战），offInCombat:false。
  * available 走 841 活动快照：列表里没有在期的「惊喜折扣商城」就整卡置灰（摇摇机/领域寻宝同口径）。
@@ -1097,7 +1097,7 @@ reactor.register({
   id: 'bargainShop',
   label: '惊喜折扣砍价',
   storageKey: 'pocketcc.feat.bargainShop',
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   places: ['base', 'world'],
   offInCombat: false,
   // 面板可用性：活动未下发/未到时间 → 整卡置灰（null=控制器未就绪无从判定，按可用放行，不误灰）

@@ -1588,7 +1588,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.truckIntercept',
   symbols: ['dataCenter', 'tableManager'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: {
     enabled: false,

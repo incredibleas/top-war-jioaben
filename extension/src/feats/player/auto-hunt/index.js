@@ -31,7 +31,10 @@
  *        体力不足且勾 autoRefill → 挑四种药剂里持有量最多者（item.pickMostHeld）发 815 amount:1，等 10021 刷新镜像后再判；
  *        未勾补药 / 无货 → 按体力池 nextRecoverSec 精准睡到下一回体点再判（自然回体不一定推 10021，不能只靠 idle 10 分钟兜底）。
  *
- * 生命周期由 reactor 托管：places 限定 base/world、kinds homeland、战斗模式暂停（offInCombat，同 auto-farm）；
+ * 生命周期由 reactor 托管：places 限定 base/world、kinds homeland/kvk、战斗模式暂停（offInCombat，同 auto-farm）；
+ *   地图是常态可切的（C8 永恒八国整季能在大世界与 KVK 图之间来回切），所以目录按「此刻在哪张图」派生而不按赛季位：
+ *   本服图给静态目录（本文件 MONSTERS），KVK 图给 kvk-catalog.js 从 auto_hunt ⨝ MONSTER_GROUP × 形态 130137 实时派生的 `kvk:` 行；
+ *   两张图的勾选/数量/等级与「已打」计数按行 key 各自保留，切图只换可见行集，不互相覆盖；
  *   触发源（run 点火 / 10019 回城唤醒 / 10021 体力变化 / 配置变更 / 兜底定时）全部汇入 cycle.kick，在飞合并为一次补扫；
  *   10018 tile 增量只写难民营池快照、不唤醒（约 3 条/秒，唤醒会把兜底拍打成高频）。
  *   「攻打数量」= 该行当日总量上限：以本地当日已派计数（dailyState.counts）封顶，当日打满 count 个即停手、跨自然日自动归零；0=不限则不设日总量上限、参与轮转持续补派。派发节奏由全局行军名额（march.freeSlots）与逐条间隔裁决，不再按 itemId 统计在途并发（旧「维持 N 条在途」语义下，一回城即再派，难民营会持续吞求救信）。
@@ -50,12 +53,14 @@ import { createHeroLoadout, readHeroSkillsIndex } from '../../../core/hero-loado
 import { createComponentLoadout } from '../../../core/component-loadout.js';
 import { executePreparedAttack, getSharedLoadoutCoordinator } from '../../../core/loadout-lease.js';
 import { bus, EVT } from '../../../core/bus.js';
-import { gameData, gameConf, l10n, nav, worldMap } from '../../../core/game-api.js';
+import { gameData, gameConf, kvk, l10n, nav, worldMap } from '../../../core/game-api.js';
 import { Battle } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { item } from '../../../core/item.js';
 import { map } from '../../../core/map.js';
 import { createCycle } from '../../../core/cycle.js';
+import { worldState } from '../../../core/world/state.js';
+import { deriveKvkRows, starLevelRange } from './kvk-catalog.js';
 
 import {
   CMD_MARCH_WORLD_POINT,
@@ -178,6 +183,174 @@ const MONSTERS = [
     openItem: REFUGEE_LETTER,
   },
 ];
+
+/** @type {string} 行/段的地图归属：'h' 本服图、'k' KVK 图、'*' 两图共用（难民营：同一份求救信配额，计数不分图） */
+const MAP_HOME = 'h';
+const MAP_KVK = 'k';
+const MAP_ANY = '*';
+
+/** @type {{key:string, rows:Array<object>}|null} KVK 目录缓存（key 变化即重派生：形态/赛季/130137/表行数） */
+var kvkCatalogCache = null;
+
+/**
+ * 此刻是否站在 KVK 图上（地图轴，不是赛季位）：C8 整季都能切回本服图，用 `kind`/`isKVK()` 判图会误判。
+ * @returns {boolean}
+ */
+function onKvkMap() {
+  try {
+    var mk = worldState.mapKind();
+    return (
+      mk === worldState.KIND.kvk_c4 ||
+      mk === worldState.KIND.kvk_c8 ||
+      mk === worldState.KIND.kvk_c8s2
+    );
+  } catch (e) {
+    return false;
+  }
+}
+
+/** @returns {string} 当前地图归属（'h' / 'k'） */
+function mapTag() {
+  return onKvkMap() ? MAP_KVK : MAP_HOME;
+}
+
+/** @returns {*} 形态 `ECDataConfig 130137`（kvk_search_show）原值；非 KVK 形态读不到回 '' */
+function showKvkText() {
+  try {
+    return kvk.dataConfigValue(130137);
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * 派生当前形态的 KVK 目录（带缓存）。
+ * 缓存键含形态/赛季/130137/auto_hunt 行数：任一项变化（切形态、跨季、表就绪）都会重派生。
+ * @returns {Array<object>} 目录行（空数组 = 表未就绪或无可见怪，调用方只留本服行）
+ */
+function kvkRows() {
+  var ahRows = [];
+  try {
+    ahRows = l10n.tableRows('auto_hunt') || [];
+  } catch (e) {}
+  var show = showKvkText();
+  var form = '';
+  try {
+    form = String(kvk.form()) + '/' + String(kvk.seasonId());
+  } catch (e) {}
+  var key = form + '|' + show + '|' + ahRows.length;
+  if (kvkCatalogCache && kvkCatalogCache.key === key) return kvkCatalogCache.rows;
+  var rows = deriveKvkRows({
+    autoHuntRows: ahRows,
+    monsterGroup: function (id) {
+      try {
+        return l10n.tableRow('MONSTER_GROUP', id);
+      } catch (e) {
+        return null;
+      }
+    },
+    showKvk: function () {
+      return show;
+    },
+    functionOn: function (name) {
+      try {
+        var v = gameData.functionOnValue(name);
+        return typeof v === 'boolean' ? v : null;
+      } catch (e) {
+        return null;
+      }
+    },
+    label: monsterLabel,
+  });
+  kvkCatalogCache = { key: key, rows: rows };
+  return rows;
+}
+
+/**
+ * `MONSTER_GROUP.name` → 面板标签：先取译文，取不到按中文明文，再退回 `#<id>`。
+ * @param {object} mg MONSTER_GROUP 行
+ * @param {number} id 怪物 group（906 groupType）
+ * @returns {string}
+ */
+function monsterLabel(mg, id) {
+  var k = String((mg && mg.name) || '').trim();
+  if (k) {
+    try {
+      var t = l10n.text(k);
+      if (t && t !== k && !/^[?\s]+$/.test(t)) return t;
+    } catch (e) {}
+    if (/[\u3400-\u9fff]/.test(k)) return k;
+  }
+  return '#' + id;
+}
+
+/**
+ * 目录行 → 面板 catalog 行（补齐 levelMode / 默认值与 mode 标签）。
+ * 本服行由 pointType 推 levelMode（与既有渲染口径一致），KVK 行由派生模块直接给 levelMode（含 'star'）。
+ * @param {object} mo 目录行
+ * @param {string} map 地图归属
+ * @returns {object}
+ */
+function catalogEntry(mo, map) {
+  var levelMode =
+    mo.levelMode || (mo.openItem ? 'none' : mo.pointType === 1 ? 'dynamic' : 'server');
+  return {
+    key: mo.key,
+    label: mo.label,
+    groupType: mo.groupType,
+    pointType: mo.pointType,
+    levelMode: levelMode,
+    star: levelMode === 'star',
+    map: map,
+    modes: mo.modes.map(function (mk) {
+      return { value: mk, label: MODES[mk].label };
+    }),
+    defaultMode: mo.defaultMode,
+    defaultCount: mo.defaultCount || 1,
+    defaultOn: !!mo.defaultOn,
+    maxCount: mo.maxCount || 0,
+    openItem: mo.openItem || 0,
+    switchKey: mo.switchKey || '',
+  };
+}
+
+/** @returns {Array<object>} 本服静态目录（含难民营） */
+function homeCatalog() {
+  return MONSTERS.map(function (mo) {
+    return catalogEntry(mo, mo.key === 'refugeeCamp' ? MAP_ANY : MAP_HOME);
+  });
+}
+
+/** @returns {Array<object>} 当前地图的可见目录（KVK 图派生失败时只剩难民营） */
+function visibleCatalog() {
+  var rows = homeCatalog();
+  if (!onKvkMap()) return rows;
+  var camp = rows.filter(function (r) {
+    return r.key === 'refugeeCamp';
+  });
+  var derived = kvkRows().map(function (mo) {
+    return catalogEntry(mo, MAP_KVK);
+  });
+  return derived.concat(camp);
+}
+
+/**
+ * 存档对齐用的并集目录：两张图的行都在，切图不丢另一侧的勾选/数量/等级。
+ * 同 key 只留一份（难民营两图共用），顺序按「本服行 → KVK 行」。
+ * @returns {Array<object>}
+ */
+function storageCatalog() {
+  var rows = homeCatalog();
+  var have = {};
+  for (var i = 0; i < rows.length; i++) have[rows[i].key] = true;
+  var derived = kvkRows();
+  for (var d = 0; d < derived.length; d++) {
+    if (have[derived[d].key]) continue;
+    have[derived[d].key] = true;
+    rows.push(catalogEntry(derived[d], MAP_KVK));
+  }
+  return rows;
+}
 
 /** @type {number} data_config 1110 world_v1_monster_group_id：'|' 分隔的新世界野怪 group 名单，命中者走「不受旧野怪上限钳制」的口径（实证游戏 WorldMonsterModel.isNWorldTransformNMonster 即读此项） */
 const CFG_WORLD_V1_GROUPS = 1110;
@@ -345,9 +518,32 @@ function hammerBoundsSync(groupType) {
  */
 function boundsForMonster(mo) {
   if (!mo || mo.openItem) return null;
+  if (mo.levelMode === 'star') return starBounds();
   if (mo.pointType === 1) return resolveHuntRange(mo.groupType);
   if (mo.pointType === 3) return hammerBoundsSync(mo.groupType);
   return null;
+}
+
+/**
+ * 星级行的面板/派发区间：星级 1..N（N = 910032 段数），档位语义由 starLevelRange 在派发时折算成 906 的等级区间。
+ * 910032 读不到（非 KVK 形态/表未就绪）回 null：该行齿轮显示「自动」但派发跳过，不拿常数冒充星级档。
+ * @returns {{min:number,max:number,step:number,defMin:number,defMax:number,hint:string}|null}
+ */
+function starBounds() {
+  var list = [];
+  try {
+    list = kvk.starConfig() || [];
+  } catch (e) {}
+  if (!list.length) return null;
+  var n = list.length;
+  return {
+    min: 1,
+    max: n,
+    step: 1,
+    defMin: 1,
+    defMax: n,
+    hint: '星级 1–' + n + ' · 按 910032 折算搜索等级',
+  };
 }
 
 /**
@@ -436,6 +632,11 @@ const loadout = getSharedLoadoutCoordinator({
 var ctxRef = null;
 /** @type {boolean} install 幂等守卫 */
 var installed = false;
+
+/** @type {Object<string,object>} 面板清单行原值快照（key → 行）：目录行集变化时据此重建 segs，不必等面板重推配置 */
+var lastHuntRows = {};
+/** @type {string} 上一拍看到的地图归属（'h'/'k'）：切图时重派目录并按新行集重推配置 */
+var lastMapTag = '';
 
 /** @type {object} 模块配置（configure 灌入）：{minStamina,autoRefill,presets:number[],segs:归一化行[]} */
 var MCFG = normalizeHunt({});
@@ -545,11 +746,18 @@ function normalizeHunt(raw) {
     if (r && r.key) byKey[r.key] = r;
   }
   var segs = [];
-  for (var m = 0; m < MONSTERS.length; m++) {
-    var mo = MONSTERS[m];
+  var catalog = storageCatalog();
+  for (var m = 0; m < catalog.length; m++) {
+    var mo = catalog[m];
     var row = byKey[mo.key] || {};
     // 攻打方式：必须在该行候选内，非法/缺省回落该怪默认打法
-    var mode = MODES[row.mode] && mo.modes.indexOf(row.mode) >= 0 ? row.mode : mo.defaultMode;
+    var mode =
+      MODES[row.mode] &&
+      mo.modes.some(function (x) {
+        return x.value === row.mode;
+      })
+        ? row.mode
+        : mo.defaultMode;
     // 等级区间：0=跟随系统（运行时反查上下限），非 0 为用户自定义端点；单端点缺失时由另一端点/系统值补齐
     var lvMin = Math.max(0, Number(row.lvMin) | 0);
     var lvMax = Math.max(0, Number(row.lvMax) | 0);
@@ -564,6 +772,8 @@ function normalizeHunt(raw) {
     segs.push({
       key: mo.key,
       label: mo.label,
+      map: mo.map,
+      levelMode: mo.levelMode,
       on: !!row.on,
       groupType: mo.groupType,
       pointType: mo.pointType,
@@ -577,6 +787,8 @@ function normalizeHunt(raw) {
       openItem: mo.openItem || 0,
     });
   }
+  lastHuntRows = byKey;
+  lastCatalogSig = catalogSig();
   return {
     minStamina: Math.max(0, Number(raw.minStamina) | 0),
     autoRefill: !!raw.autoRefill,
@@ -587,6 +799,47 @@ function normalizeHunt(raw) {
     switchToSkillGroup2: false,
     segs: segs,
   };
+}
+
+/**
+ * 按最后一版面板行值重建 segs（目录行集变化时用）：保留 presets / 体力闸，只重算行集与地图归属。
+ * 行集来自 storageCatalog()（两张图的并集），所以 KVK 表晚就绪、或玩家切图切形态，都能在不重推面板配置的情况下补齐 `kvk:` 行。
+ */
+function rebuildSegs() {
+  var rows = [];
+  for (var k in lastHuntRows) {
+    if (Object.prototype.hasOwnProperty.call(lastHuntRows, k)) rows.push(lastHuntRows[k]);
+  }
+  MCFG = normalizeHunt({
+    presets: MCFG.presets,
+    minStamina: MCFG.minStamina,
+    autoRefill: MCFG.autoRefill,
+    huntlist: rows,
+  });
+}
+
+/** @type {string} 上次目录签名（地图归属 + 行 key 序列）：由 normalizeHunt 落账，变化即重建 segs 并让面板重绘 */
+var lastCatalogSig = '';
+
+/**
+ * 目录签名：地图归属 + 并集目录的行 key 序列（KVK 表就绪 / 切形态 / 切图都会变）。
+ * @returns {string}
+ */
+function catalogSig() {
+  var cat = storageCatalog();
+  var keys = [];
+  for (var i = 0; i < cat.length; i++) keys.push(cat[i].key);
+  return mapTag() + '|' + keys.join(',');
+}
+
+/**
+ * 目录守卫（每拍开头跑）：切图 / 切形态 / KVK 表从不可读变可读时，行集都会变。
+ * 比对签名后重建 segs 并推一次整卡刷新——否则引擎还按旧行集派兵、面板还显示旧清单。
+ */
+function syncCatalog() {
+  if (catalogSig() === lastCatalogSig) return;
+  rebuildSegs();
+  pokePanel({ rebuild: 'autoHunt' });
 }
 
 /**
@@ -749,6 +1002,19 @@ function dailyDone(key) {
  * @returns {Promise<{min:number,max:number,auto:boolean}|null>}
  */
 async function effectiveHuntRange(seg) {
+  // 星级行：用户端点就是星级（1..N），按 910032 折算成 906 的等级闭区间；档位读不到即跳过该行
+  if (seg.levelMode === 'star') {
+    var sc = [];
+    try {
+      sc = kvk.starConfig() || [];
+    } catch (e) {}
+    if (!sc.length) return null;
+    var sLo = seg.lvMin > 0 ? seg.lvMin | 0 : 1;
+    var sHi = seg.lvMax > 0 ? seg.lvMax | 0 : sc.length;
+    var sr = starLevelRange(sc, sLo, sHi);
+    if (!sr) return null;
+    return { min: sr.min, max: sr.max, auto: !(seg.lvMin > 0 || seg.lvMax > 0) };
+  }
   var b = null;
   if (seg.pointType === 1) b = resolveHuntRange(seg.groupType);
   else if (seg.pointType === 3) b = await ensureHammerBounds(seg.groupType, false);
@@ -1286,10 +1552,13 @@ function energyWakeMs(nextRecoverSec) {
  */
 async function cyclePass() {
   staminaWakeMs = 0;
+  syncCatalog();
+  var tag = mapTag();
   var segs = [];
   for (var i = 0; i < MCFG.segs.length; i++) {
     var s = MCFG.segs[i];
-    if (s.on) segs.push(s);
+    // 只跑「当前这张图」的行：本服行在 KVK 图不派（坐标不同图），KVK 行切回本服也不派；难民营两图共用
+    if (s.on && (s.map === tag || s.map === MAP_ANY)) segs.push(s);
   }
   if (!segs.length) {
     backlogActive = false;
@@ -1421,11 +1690,9 @@ async function cyclePass() {
       backlogActive = true;
       break; // 同类写请求在途：本轮到此为止，交下拍/唤醒续派
     }
-    var cand = await searchPoint(seg, taken);
-    if (!aliveFn()) return;
-    if (!cand) continue; // 该行暂无合格候选（906 无点/全被拉黑）→ 跳过该行，不影响其它行本轮的均摊
-    var plan = buildPlanFromPool(MCFG.presets, presetsUsed);
-    if (!plan) {
+    // 先挑预设再搜索：池里没有能出发的预设（兵全在外/英雄未回）时整拍不搜，省掉一发必然用不上的 906
+    var picked = pickPlan(MCFG.presets, presetsUsed);
+    if (!picked) {
       log.debug(
         'no free hunt preset this cycle (all out of troops or already dispatched). seg=%s',
         seg.label,
@@ -1433,6 +1700,13 @@ async function cyclePass() {
       backlogActive = true;
       break; // 全池无可用预设（兵在外 / 本轮已占）：整体等回城唤醒，不再逐行空搜
     }
+    var cand = await searchPoint(seg, taken);
+    if (!aliveFn()) return;
+    if (!cand) {
+      presetsUsed.delete(picked.preset); // 没搜到点不算占用：把预设让回本轮池，留给其它行
+      continue; // 该行暂无合格候选（906 无点/全被拉黑）→ 跳过该行，不影响其它行本轮的均摊
+    }
+    var plan = picked.plan;
     var ck = cand.x + ',' + cand.y;
     var ret;
     if (!seg.rally && !plan.heroList.length) {
@@ -1799,24 +2073,6 @@ function buildDefaults() {
  * @returns {object[]}
  */
 function buildFields() {
-  var catalog = MONSTERS.map(function (mo) {
-    return {
-      key: mo.key,
-      label: mo.label,
-      groupType: mo.groupType,
-      pointType: mo.pointType,
-      // 野怪行本地表实时、战锤服务端下发、难民营无等级（仅用于行 title 说明，不是可搜索范围）
-      levelMode: mo.openItem ? 'none' : mo.pointType === 1 ? 'dynamic' : 'server',
-      defaultCount: 1,
-      defaultOn: false,
-      defaultMode: mo.defaultMode,
-      maxCount: mo.maxCount,
-      openItem: mo.openItem || 0,
-      modes: mo.modes.map(function (mk) {
-        return { value: mk, label: MODES[mk].label };
-      }),
-    };
-  });
   return [
     {
       key: 'minStamina',
@@ -1842,9 +2098,16 @@ function buildFields() {
       key: 'huntlist',
       label: '怪物清单',
       type: 'huntlist',
-      catalog: catalog,
+      // 可见行 = 当前这张图的目录（本服图静态、KVK 图按 auto_hunt×130137 实时派生）：切图/切形态即换行集
+      get catalog() {
+        return visibleCatalog();
+      },
+      // 存档对齐用两张图的并集：只按可见目录对齐会把另一侧的勾选/数量/等级剔掉
+      get storageCatalog() {
+        return storageCatalog();
+      },
       todayText: todayText,
-      // 每行等级区间的系统上下限（同步快照；战锤首次渲染会后台查 1029，回来重绘）
+      // 每行等级区间的系统上下限（同步快照；战锤首次渲染会后台查 1029，回来重绘；星级行按 910032 段数）
       levelBounds: boundsForMonster,
     },
   ];
@@ -1856,7 +2119,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.autoHunt',
   symbols: ['presetMarch', 'heroController', 'mechaController', 'formationAdv', 'marchStorage'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: buildDefaults(),
   fields: buildFields(),

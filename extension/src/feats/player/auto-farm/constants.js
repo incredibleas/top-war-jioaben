@@ -6,6 +6,10 @@
 
 /** @type {number} RequestId.MARCH_WORLD_POINT：世界地图行军（下田 902） */
 export const CMD_MARCH_WORLD_POINT = 902;
+/** @type {number} RequestId.KVK_JUDGE_CITY_IS_CONNECT：KVK 城池连通判定（{x,y}，应答 {s:0} 可连接；只读前置） */
+export const CMD_KVK_JUDGE_CITY_IS_CONNECT = 1463;
+/** @type {number} RequestId.SEARCH_HAMMER_BOSS_MAXLEVEL：雷神矿可见标记/最低搜索等级（{} → {rs,rsMinLevel}） */
+export const CMD_SEARCH_HAMMER_MAXLEVEL = 1029;
 /** @type {number} push PUSH_SINGLE_MAIL：单封邮件推送（「遗迹区域刷新」开田信号，载荷是邮件本体） */
 export const PUSH_SINGLE_MAIL = 10264;
 /** @type {number} RequestId.GET_TOWER_LIST：本人机械设施权威列表（应答 {list:[塔对象]}，pid=自己 UID 字符串） */

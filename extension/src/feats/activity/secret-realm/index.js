@@ -1129,8 +1129,8 @@ reactor.register({
   storageKey: 'pocketcc.feat.secretRealm',
   symbols: ['pabController', 'watchNet', 'mapNewBiz', 'dataCenter'],
   // 秘境隔离（P3 第 4 刀，原 core/pab-watcher.js 并入 world-state）：kind===pab 时 world 门只放行 kinds 显式含 'pab' 的 feat。
-  // 家园大厅允许运行组队引擎，其余地图动作仍由 realmActive() 二次收紧。
-  kinds: ['pab', 'homeland'],
+  // 家园大厅与 KVK 赛季（用户在 KVK 地图同样参与秘境）允许运行组队引擎，其余地图动作仍由 realmActive() 二次收紧。
+  kinds: ['pab', 'homeland', 'kvk'],
   places: ['world', 'base'], // 世界/大厅组队建队、审批、派兵；进战场即由 teamActive() 停，七地图引擎仍由 realmActive() 收紧
   // 面板可用性：秘境图内常亮；大厅里只有活动在期（阶段 1~4 且在 endMs 之前）才亮，未开启/实例未接管整卡置灰。
   //   取 activitySnapshot（池 + 9470/9471/21538 缓存）并加 endMs>now：游戏池残留的旧条目/已结束活动不再误亮。

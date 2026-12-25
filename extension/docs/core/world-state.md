@@ -51,15 +51,23 @@
 （2026-11-28 真机：敌对战服 4397 内 `mapType=202`、`kind` 若只靠反查会误判 homeland）。
 这类形态只有 `ServerId !== OriginServerId` 可辨，mapType 反查永远等不到 `adp_war(12)`。
 
-### 2.3 `kind` 与 `crossMap` 双口径（同一份快照里两个字段）
+### 2.3 `kind` / `crossMap` / `mapKind` 三口径（同一份快照里三种读法）
 
 - `kind` 用形态位：跨服赛季**整季为真**（你的身份在这族战场），哪怕你此刻回了原战区看家；
 - `crossMap` 用 `mapType` + 跨服登录态：**此刻你的世界图不在本服**（`mapType` 反查出非本服图，
   或 `ServerId !== OriginServerId` 的换服重连态——后者 `mapType` 仍是本服图变体，只看反查会把敌对战服误判成本服）。
+- `mapKind()` 只反查 `mapType`，回答「**现在渲染的是哪一张图**」（返回 Kind 值，读不到 `''`）。
+  与 `crossMap` 的差别：`crossMap` 是布尔（是不是跨服图），`mapKind` 是枚举（是哪一张图），
+  且不带换服登录态兜底——因为它的用途是「判断这张图上的玩法是否成立」，不是安全严判。
 
 游戏自己就有这种分裂：`TMWatchNetMgr` 允许「人在 `kvk` 图上、`watchingType=PAB` 观战」同时成立。
 ⇒ **破坏性动作（开盾/迁城/发行军）的严判要读 `crossMap()`，不要读 `kind()`**，否则会误伤
 「赛季开着但人回老家」的窗口（那时护盾照常可用）。
+
+⇒ **地图专属玩法（KVK 中立区采集/混乱之源/联盟塔、自动下田的田种与机械田池）要读 `mapKind()`，
+不要读 `kind()===kvk_*` 或赛季位 `kvk.isKVK()`**：永恒八国（C8）整季允许在大世界与 KVK 地图间自由切换，
+赛季位为真而人站在本服图是**常态**，按赛季位放行会拿 KVK 地图坐标去本服图派兵。
+`mapKind()` 读不出（`''`）时由调用方决定 fail-closed 或退回原几何判定，不在这里兜底成 homeland。
 
 ### 2.4 未就绪档放行 homeland（否决了「默认拦截」）
 
@@ -95,6 +103,7 @@ GEN; // none ava tm master legend thunder
 | `refresh()`                      | 快照    | 现采 + 翻转才 `log.info` 并 `bus.emit('world.change')`               |
 | `kind()` / `place()` / `phase()` | string  | 单维度便捷读                                                         |
 | `crossMap()`                     | boolean | 此刻是否真在跨服战场图上（`mapType` 口径，见 §2.3）                  |
+| `mapKind()`                      | string  | 此刻渲染的是哪张图的 Kind（只反查 `mapType`，读不到 `''`，见 §2.3）  |
 | `matchesKind(list, at?)`         | boolean | 支持组名；**空/缺省列表 = 放行**                                     |
 | `matchesPlace(list, at?)`        | boolean | Place 白名单（无组名概念）；**空/缺省列表 = 放行**，不内置兜底       |
 | `actionable(needKinds?)`         | boolean | 破坏性动作自查：未就绪或观战中 → `false`；缺省列表时「除秘境外可动」 |
@@ -242,7 +251,8 @@ reactor 侧（如 `chatWindow`）同理加 `places`。两点例外口径：①�
    看到大面积停摆先 `dump()` 看 `reason`。
 2. **`worldSignals` 的 `cross.*` 可能返回 `undefined`**：feat 里不要写
    `worldSignals.cross.c4() === false`（无从判定 ≠ 判定为否），要么走 `worldState`，要么用 `!`。
-3. **`kind` 不等于「人在这张图上」**：跨服赛季整季 `kind=kvk_*`；判「此刻在战场图」必须用 `crossMap`。
+3. **`kind` 不等于「人在这张图上」**：跨服赛季整季 `kind=kvk_*`；判「此刻在战场图」用 `crossMap`，
+   判「此刻在哪张图（地图专属玩法成立否）」用 `mapKind()`（§2.3）。C8 整季可自由切图，别拿赛季位当地图位。
 4. **秘境一路的 `mapType`/`watchingType` 都不能单看**：`mapType` 会被 `PabController.getPabMapType()`
    覆写，所以 `pab` 判定走 `watchingType===PAB` 且排在链首；反过来 `watchingType` 是**接管位而非观战位**
    （PAB 也占它），故 `watching` 显式排除 PAB。
@@ -307,7 +317,8 @@ pocketcc.worldSignals.cross.anyServer(); // 官方 isInAnyServer() 同义，交�
 | 2026-10-11 | P3 第 1 刀落地：24 个 A 档 feat 加 `kinds:['homeland']`（含本来无 `scenes` 的 `allianceGift`/`allianceHelp`/`globalMap`），`scenes` 全部保留 ⇒ 进峡谷/天梯/秘境图时这 24 个走 pause，回本服图自动 resume 并补扫。另订正一处统计口径：34 个功能力里只有 29 个是 reactor feat，其余 5 个（closePopup/openBag/sceneToggle/battlePanelHotkeys/flyHome）是 `core/hotkeys.js` 的 `bind()` 热键，**不经 reactor 门控**——它们接 Place/Kind 需先改 hotkeys 本体（第 3 刀）。                                                                                                                                                                                                                                                                                                                                                                                                      |
 | 2026-10-11 | P3 第 2 刀落地：`autoDefense` 进 B 档（`kinds:['homeland','wushuang','kvk','adp_war']`，刻意不含 pab/cnc/cnc25 ⇒ 进秘境/征服者时整个 feat pause，回图自动 resume），并在 `strategyShield` 开头接 §4.3 那两道降级闸（②③④ 不降级）。附带把 `core/defense.js` 的两处游戏符号口径换成本层：`gameData.isKVK()` → `matchesKind(['kvk'])`、`serverStateIsFight()` → `phase()!=='fight'`（取证：`GameTools.isKVK`@34412 三支全走 `judgeKVK(eightServerType)`，与 `CrossUtils`@1651 同名谓词同源 ⇒ 语义不变）；`game-api.js` 里那个把 `isKVK()` 说成「判跨服战场图」的注释同步订正为形态位。                                                                                                                                                                                                                                                                                      |
 | 2026-10-11 | P3 第 3 刀落地：本层新增 `matchesPlace()` 纯判据（`scene-watcher` 的 world 门改为复用，不再内联）；`core/hotkeys.js` 接上本层，`bind()` 新支持 `kinds`/`places`（与 scenes 取交集，拿不到世界态时退回旧口径）。声明侧：C 档的 `closePopup`/`openBag`/`sceneToggle`（热键）与 `chatWindow`（reactor）只加 `places`（不看 Kind），B 档的 `flyHome` 加 `kinds`（排掉 pab）——详见 §4.6。`battlePanelHotkeys`/`secretRealm` 保持 D 档不动。                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| 2026-11-28 | 盟决换服重连归类修复（真机 dump：敌对战服 4397 内 `ServerId=4397`/`OriginServerId=4402`/`crossType=7`/`mapType=202`，旧逻辑误报 `kind:homeland`/`crossMap:false`）。`worldSignals` 新增 `serverId`/`originServerId`/`crossLogin`/`crossType` 四路信号；`kindOf()` 新增第 ⑥ 步跨服登录态分支（`crossType=7`→`adp_war`，其余形态号→`unknown` 保守档）；`crossMap` 加 `crossLogin` 兜底。真机回归样本进 `tests/core/world-cross-login.test.js`。§2.2/§2.3/§6/§7 同步。 |
+| 2026-11-28 | 盟决换服重连归类修复（真机 dump：敌对战服 4397 内 `ServerId=4397`/`OriginServerId=4402`/`crossType=7`/`mapType=202`，旧逻辑误报 `kind:homeland`/`crossMap:false`）。`worldSignals` 新增 `serverId`/`originServerId`/`crossLogin`/`crossType` 四路信号；`kindOf()` 新增第 ⑥ 步跨服登录态分支（`crossType=7`→`adp_war`，其余形态号→`unknown` 保守档）；`crossMap` 加 `crossLogin` 兜底。真机回归样本进 `tests/core/world-cross-login.test.js`。§2.2/§2.3/§6/§7 同步。                                                                                                                                                                                                                                                                                                                                                                                                      |
 | 2026-10-11 | P3 第 4 刀落地：①`quickAttack`/`imperialDecree` 补 B 档 `kinds:['homeland','wushuang','kvk']`（真收窄：盟决不再触发）；②`pab-watcher` 并入世界态——删 `core/pab-watcher.js`（1s 轮询+`pab` 门+`pab.change`），秘境检测改由 `world-state` 的 `kind===pab`（scene-watcher 事件+2s 兜底）承担，其默认全拦折进 `scene-watcher` 的 world 门（`kind===pab` 只放行 `kinds` 含 `'pab'`），`secretRealm` 声明 `kinds:['pab']`；`reactor.js` 摘掉 `scene.change`/`pab.change` 两条 recompute 订阅；③`scenes` 声明退役：全部 reactor feat 的 `scenes` 等价迁移为 `places`（Home→base、NWorldMap→world），`scene-watcher` 删 `scene` 门，`hotkeys.js` 的 5 个 `bind()` 仍留 `scenes`；④`launchSilo` 经静态复核发现两个「发射井」概念（天梯核心建筑 vs 每周二联盟活动）、本 feat 属后者且图属 kind 静态不可判 ⇒ 保持 `kinds:['homeland']` 未升 B，待真机 `dump()`。§1/§3.3/§4.1 同步。 |
 | 2026-10-11 | 第 4 刀审查回改：①world 门秘境分支补上 `matchesPlace`（此前 `kind===pab` 时 places 被单方面短路，与「kinds×places 是与关系」契约不符）；②确认不声明 kinds 的 feat 在秘境被拦（默认全拦的副作用），§4.6 补秘境例外口径、`chatWindow` 注释同步；③三个热键 C 档的 `places` 去掉与 `scenes` 不等价的 `base_other`（scenes 仍是必要条件，多给部分是死声明）；④secret-realm 拍宠物引擎 `stop()` 补引擎存活位 `#active`（cycle 睡眠期的定时器不会被撤，只清引用拦不住 pause→resume 后的孤儿循环）。                                                                                                                                                                                                                                                                                                                                                                             |
-| 2026-11-26 | 快捷战斗扩基地：`quickAttack` `places:['world']` → `['base','world']`（基地内卡片不置灰、基地里打开目标面板同样可用；世界地图面板类晚加载由 run 期 5s 重试补齐，挂满即停）。`battlePanelHotkeys` 热键 `scenes` 增 `Home`（现为 `['NWorldMap','Home']`），路径改为从场景根直挂 `UICanvas/PopLayer/NBattleMain/ui/BattlePanel`（UICanvas 为 UIManager 持久根节点，Home/NWorldMap 同构），基地内排兵（上卡车/出征）的 1-8/G 生效。 |
+| 2026-11-26 | 快捷战斗扩基地：`quickAttack` `places:['world']` → `['base','world']`（基地内卡片不置灰、基地里打开目标面板同样可用；世界地图面板类晚加载由 run 期 5s 重试补齐，挂满即停）。`battlePanelHotkeys` 热键 `scenes` 增 `Home`（现为 `['NWorldMap','Home']`），路径改为从场景根直挂 `UICanvas/PopLayer/NBattleMain/ui/BattlePanel`（UICanvas 为 UIManager 持久根节点，Home/NWorldMap 同构），基地内排兵（上卡车/出征）的 1-8/G 生效。                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| 2026-12-24 | 新增 `mapKind()`（§2.3/§3.2）：只反查 `mapType` 回答「此刻渲染的是哪张图」，与 `kind`（形态位）/`crossMap`（是否跨服）并列第三种读法。背景是 C8（永恒八国）整季允许在大世界与 KVK 地图间自由切换：赛季位 `kvk.isKVK()` 整季为真，拿它当地图位会让 KVK 专属玩法在本服图上照派 KVK 坐标。已改：自动下田的田种池/机械田池按图分桶（`map:'h'                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 'k'`）、`kvkGather`/`kvkAllianceTower`/`kvkWorldBoss` 在「明确不在 kvk_* 图」时整拍停手（`not-on-kvk-map`），未知图仍走原几何/fail-closed 判定。 |

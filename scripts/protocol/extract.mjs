@@ -21,7 +21,7 @@ import { scanDefinitions } from './scan.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REG_DIR = path.join(HERE, 'registry');
-const DOMAINS = ['shared', 'activity', 'alliance', 'battle', 'cq26', 'player', 'system'];
+const DOMAINS = ['shared', 'activity', 'alliance', 'battle', 'cq26', 'kvk', 'player', 'system'];
 
 // ── 读旧表（首次运行无 registry/ 时为空）──────────────────────────────
 /** @type {Map<number, {dir: 'C2S'|'S2C'|null, note: string, src: string, fields: string}>} */

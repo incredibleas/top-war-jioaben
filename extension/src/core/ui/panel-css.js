@@ -859,9 +859,13 @@ export const PANEL_CSS = `
     .pc-moptacts{display:flex;align-items:center;gap:6px;flex:0 0 auto;}
     /* 已选/上限计数（fd.maxSelect）：与全选/清空同组靠右 */
     .pc-moptcount{font-size:var(--pc-fs-s2);opacity:.7;font-variant-numeric:tabular-nums;}
-    .pc-moptall,.pc-moptnone{padding:1px 8px;border-radius:6px;cursor:pointer;font:inherit;font-size:var(--pc-fs-s2);
-      border:1px solid rgba(var(--pc-w),.4);background:transparent;color:var(--pc-title);}
-    @media (hover:hover){.pc-moptall:hover,.pc-moptnone:hover{background:rgba(var(--pc-w),.1);}}
+    .pc-moptall,.pc-moptnone{padding:2px 10px;border-radius:999px;cursor:pointer;font:inherit;font-size:var(--pc-fs-s2);line-height:1.35;
+      border:1px solid rgba(var(--pc-w),.2);background:rgba(var(--pc-w),.055);color:var(--pc-soft);
+      transition:background .12s,border-color .12s,color .12s;}
+    @media (hover:hover){
+      .pc-moptall:hover{background:rgba(94,179,232,.18);border-color:rgba(94,179,232,.5);color:var(--pc-title);}
+      .pc-moptnone:hover{background:rgba(255,110,110,.14);border-color:rgba(255,110,110,.42);color:var(--pc-red);}
+    }
     .pc-moptgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:4px 8px;width:100%;}
     .pc-mopt{display:flex;align-items:flex-start;gap:4px;font-size:var(--pc-fs-s1);min-width:0;cursor:pointer;line-height:1.3;}
     /* checkbox 左右外边距收窄到 2px（浏览器默认 4/3px 会白吃掉窄列宽度，间距统一交给 gap） */
@@ -873,6 +877,24 @@ export const PANEL_CSS = `
     .pc-mopt span,.pc-mopt{white-space:normal;overflow-wrap:anywhere;}
     /* 短标签字段（fd.nowrap）：禁止折字，列宽不够时由 grid track 的 min-content 撑开列而不是把两字拆两行 */
     .pc-mopt.pc-moptnw{white-space:nowrap;overflow-wrap:normal;}
+    /* 胶囊按钮样式（fd.chips）：固定 4 列等宽圆角按钮块，隐藏原生 checkbox（仍可键盘聚焦），选中蓝底 + ✓ */
+    .pc-moptgrid.pc-moptgridchips{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;}
+    .pc-mopt.pc-moptchip{display:block;position:relative;padding:0;line-height:1.25;}
+    .pc-moptchip input[type=checkbox]{position:absolute;width:1px;height:1px;margin:0;opacity:0;pointer-events:none;}
+    .pc-moptlbl{display:flex;align-items:center;justify-content:center;gap:3px;width:100%;box-sizing:border-box;
+      min-height:30px;padding:4px 6px;border-radius:8px;border:1px solid rgba(var(--pc-w),.14);
+      background:rgba(var(--pc-w),.045);color:var(--pc-soft);font-size:var(--pc-fs-s1);
+      white-space:nowrap;overflow-wrap:normal;user-select:none;cursor:inherit;
+      transition:background .12s,border-color .12s,color .12s,box-shadow .12s;}
+    @media (hover:hover){.pc-moptchip input:not(:disabled) + .pc-moptlbl:hover{border-color:rgba(94,179,232,.5);
+      background:rgba(94,179,232,.12);color:var(--pc-title);}}
+    .pc-moptchip input:checked + .pc-moptlbl{border-color:rgba(120,180,255,.78);color:var(--pc-active-fg);font-weight:600;
+      background:linear-gradient(180deg,rgba(86,158,255,.34),rgba(54,118,228,.24));
+      box-shadow:inset 0 1px 0 rgba(var(--pc-w),.14),0 1px 5px rgba(12,40,90,.28);}
+    .pc-moptchip input:checked + .pc-moptlbl::before{content:'✓';font-size:var(--pc-fs-s2);line-height:1;opacity:.9;}
+    .pc-moptchip input:focus-visible + .pc-moptlbl{outline:2px solid rgba(150,205,255,.8);outline-offset:1px;}
+    .pc-mopt.pc-moptchip.pc-moptdis{opacity:1;cursor:default;}
+    .pc-moptchip input:disabled + .pc-moptlbl{opacity:.42;cursor:default;}
     /* 矩阵布局（fd.matrix）：原生 table，border-spacing:0 + 单侧边框避免双线，圆角生效 */
     table.pc-mmtx{width:100%;border-collapse:separate;border-spacing:0;font-size:max(11px,var(--pc-fs-s2));
       border:1px solid rgba(var(--pc-w),.15);border-radius:6px;overflow:hidden;}
@@ -1119,6 +1141,83 @@ export const PANEL_CSS = `
       .pc-frline .pc-frkbtn{--pc-ctl-px:2px;gap:3px;}
       .pc-frskill{gap:2px;}
       .pc-frdel{width:16px;}
+    }
+    /* KVK 中立区采集：队伍行（type:'kvkgather'）。
+       队伍行复用 farmrules 的 .pc-frline/.pc-frkinds/.pc-frkpop 骨架，仅追加队号/加速两段专属宽度。 */
+    .pc-kvkgather{display:flex;flex-direction:column;gap:6px;width:100%;margin:2px 0 6px;}
+    .pc-kvkgather .pc-fruletop .kvk-gadd{margin-left:auto;}
+    .kvk-grow .pc-frbox{padding:6px 7px;}
+    .kvk-gspeed{flex:0 0 auto;width:74px;padding:0 4px;}
+    @media (max-width:430px){
+      .kvk-gspeed{width:68px;--pc-ctl-px:2px;}
+      .pc-kvkgather .pc-frline{gap:3px;}
+      .kvk-grow .pc-frbox{padding:6px 5px;}
+    }
+    @media (max-width:340px){
+      .kvk-gspeed{width:62px;}
+      .pc-kvkgather .pc-frline{gap:2px;}
+      .kvk-grow .pc-frbox{padding:6px 4px;}
+    }
+    /* KVK 方舟争夺：队列行（type:'kvkark'）。
+       骨架同 kvkgather（.pc-frline/.pc-frkinds/.pc-frkpop），三格：[预设][目标方舟摘要][×]。 */
+    .pc-kvkark{display:flex;flex-direction:column;gap:6px;width:100%;margin:2px 0 6px;}
+    .pc-kvkark .pc-fruletop .kvk-aadd{margin-left:auto;}
+    .kvk-arow .pc-frbox{padding:6px 7px;}
+    @media (max-width:430px){
+      .pc-kvkark .pc-frline{gap:3px;}
+      .kvk-arow .pc-frbox{padding:6px 5px;}
+    }
+    @media (max-width:340px){
+      .pc-kvkark .pc-frline{gap:2px;}
+      .kvk-arow .pc-frbox{padding:6px 4px;}
+      .pc-kvkark .pc-frline .pc-frkbtn{--pc-ctl-px:2px;gap:3px;}
+    }
+    /* KVK 方舟争夺：方舟位置小地图（type:'kvkarkmap'）。
+       只读投影：底图只有坐标网格（无位图，远端体单文件不带资源），点位为真实坐标百分比；
+       圆点/自身标记可悬停看 title，但不绑点击（cursor 保持 default，无 hover 高亮反馈）。 */
+    .pc-kvkmap{display:flex;flex-direction:column;gap:6px;width:100%;margin:2px 0 6px;}
+    .kvk-maphead{display:flex;align-items:center;gap:8px;min-width:0;}
+    .kvk-maphead .pc-rngtitle{flex:0 0 auto;}
+    .kvk-mcount{flex:1 1 auto;min-width:0;font-size:var(--pc-fs-s2);color:var(--pc-muted-2);font-variant-numeric:tabular-nums;
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+    .kvk-mtoggle{flex:0 0 auto;display:flex;align-items:center;justify-content:center;
+      width:24px;height:24px;padding:0;border:none;border-radius:6px;background:transparent;
+      color:var(--pc-title);font:inherit;font-size:var(--pc-fs-l2);line-height:1;cursor:pointer;}
+    @media (hover:hover){.kvk-mtoggle:hover{background:rgba(var(--pc-w),.12);}}
+    .kvk-mapwrap{position:relative;width:100%;margin:0 auto;border:1px solid rgba(var(--pc-w),.16);border-radius:8px;overflow:hidden;
+      background:
+        repeating-linear-gradient(to right,rgba(120,170,255,.13) 0 1px,transparent 1px 25%),
+        repeating-linear-gradient(to bottom,rgba(120,170,255,.13) 0 1px,transparent 1px 25%),
+        #0b121c;}
+    /* 底图 = 运行期取到的游戏 HUD 小地图贴图：满铺拉伸到 worldPx 比例（与点位投影同源），
+       未取到时 img 无 src 不占位，露出上面的坐标网格兜底 */
+    .kvk-mapbg{position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:fill;
+      pointer-events:none;user-select:none;-webkit-user-drag:none;}
+    .kvk-arkdot{position:absolute;z-index:2;width:24px;height:24px;transform:translate(-50%,-50%);border-radius:50%;
+      border:1px solid rgba(210,232,255,.6);background:rgba(18,28,42,.88);color:#dbeaff;
+      font-size:var(--pc-fs-s2);font-weight:700;line-height:22px;text-align:center;
+      cursor:default;user-select:none;box-shadow:0 2px 8px rgba(0,0,0,.45);}
+    .kvk-arkdot.is-on{border-color:#9fd4ff;background:#3f7fd4;color:#fff;
+      box-shadow:0 0 0 2px rgba(120,190,255,.35),0 2px 10px rgba(0,0,0,.5);}
+    .kvk-memk{position:absolute;z-index:3;width:10px;height:10px;transform:translate(-50%,-50%) rotate(45deg);border-radius:2px;
+      background:#35e0c2;border:1.5px solid #eafff9;pointer-events:none;cursor:default;
+      box-shadow:0 0 0 2px rgba(53,224,194,.22),0 2px 6px rgba(0,0,0,.5);}
+    .kvk-mlegend{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:var(--pc-fs-s2);
+      color:var(--pc-muted-2);line-height:1.5;min-width:0;}
+    .kvk-mlegend > span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;}
+    .kvk-mlegend b{color:var(--pc-title);font-weight:600;font-variant-numeric:tabular-nums;}
+    .kvk-mlg-dot{display:inline-block;flex:0 0 auto;width:10px;height:10px;border-radius:50%;
+      border:1px solid rgba(210,232,255,.6);background:rgba(18,28,42,.88);}
+    .kvk-mlg-dot.is-on{background:#3f7fd4;border-color:#9fd4ff;}
+    .kvk-mlg-self{display:inline-block;flex:0 0 auto;width:8px;height:8px;transform:rotate(45deg);border-radius:2px;
+      background:#35e0c2;border:1px solid #eafff9;}
+    .kvk-mcap{font-size:var(--pc-fs-s2);opacity:.62;line-height:1.5;}
+    @media (max-width:430px){
+      .kvk-arkdot{width:22px;height:22px;line-height:20px;}
+    }
+    @media (max-width:340px){
+      .kvk-arkdot{width:20px;height:20px;line-height:18px;font-size:var(--pc-fs-s3);}
+      .kvk-memk{width:9px;height:9px;}
     }
     /* 下田时段字段（type:'timeranges'，自动下田：每行=一个时段，原生 time 选时:分，× 删除，行存在即生效）。
        骨架同 minerules/ranges，行盒单行：[起始 ~ 结束 ×]；交互走面板级事件委托（见 wirePanel）。 */

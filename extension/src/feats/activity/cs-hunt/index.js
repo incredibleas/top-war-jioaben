@@ -30,6 +30,7 @@
  * 世界态门控（对齐可行性报告 §7.2 的 A 档保守口径）：夺宝是跨服玩法，出征前人在本服常态图（Home/NWorldMap），
  *   跑动中镜头可能被游戏飞到目标服图（tInfo.sid），kind 归属尚无静态证据——真机复核口径：活动跑动中
  *   `pocketcc.worldState.dump()` 看 kind 若落 cross 族，则把 kinds 升为 ['homeland','cross']（A→B，同发射井报告的处置）。
+ *   KVK 赛季内同样参与（kinds 显含 'kvk'，用户 2026-12-24 确认）。
  *   秘境（kind===pab）由 world 门默认全拦，本 feat 不声明 'pab' 即自然停摆，无需额外自判。
  */
 import { reactor } from '../../../core/reactor.js';
@@ -563,7 +564,7 @@ reactor.register({
     'marchStorage',
   ],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   // 面板可用性：控制器不在场（未进玩法子包/活动未开）或不在开赛期（ctrl.open≠1）时整卡置灰
   available: function () {
     if (!csHunt.present()) return { ok: false, reason: '夺宝奇兵尚未开放' };

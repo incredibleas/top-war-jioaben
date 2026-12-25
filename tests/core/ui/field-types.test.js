@@ -454,8 +454,8 @@ test('huntlist events 声明：三路 change（chk/sel/n）+ 两路 click（lvbt
   );
 });
 
-test('huntlist catalog 对齐：乱序保留已存值 / 补缺行 / 剔已删行', () => {
-  // 存档：star 在前（乱序）+ ghost（目录已删）+ 缺 wolf
+test('huntlist catalog 对齐：乱序保留已存值 / 补缺行 / 目录外历史行原样附在末尾', () => {
+  // 存档：star 在前（乱序）+ ghost（当前目录里没有：切图/换季的旧行）+ 缺 wolf
   const stored = [
     { key: 'star', count: 5, mode: 'rally', on: true },
     { key: 'ghost', count: 9, mode: 'x', on: true },
@@ -463,11 +463,45 @@ test('huntlist catalog 对齐：乱序保留已存值 / 补缺行 / 剔已删行
   const { ctx, calls } = hlCtx(stored);
   hlEv('.pc-hlchk').run({ target: hlEl('wolf', 0, 'on', { checked: false }) }, ctx);
   const list = ctx.c.list;
-  assert.equal(list.length, 2); // ghost 剔除
-  assert.equal(list[0].key, 'wolf'); // 按 catalog 序补齐
+  assert.deepEqual(
+    list.map((r) => r.key),
+    ['wolf', 'star', 'ghost'], // 目录行按目录序在前，历史行垫后
+  );
   assert.equal(list[0].on, false); // 本次写入
   assert.deepEqual(list[1], { key: 'star', count: 5, mode: 'rally', on: true }); // 已存值保留
+  assert.deepEqual(list[2], { key: 'ghost', count: 9, mode: 'x', on: true }); // 历史行不剔除（账号级设置）
   assert.equal(calls.commit, 1);
+});
+
+test('huntlist 换图/换季不刷走设置：目录换了一批行，旧行连同上限/勾选/等级仍在存档里', () => {
+  // 上一季的 KVK 行（9201/9202）带用户设置；本季目录换成 9001/9002 + 难民营
+  const stored = [
+    { key: 'kvk:9201', count: 4, mode: 'single', on: true, lvMin: 2, lvMax: 3 },
+    { key: 'kvk:9202', count: 2, mode: 'rally5', on: true },
+  ];
+  const cur = [
+    { key: 'kvk:9001', defaultCount: 1, defaultMode: 'single', defaultOn: false },
+    { key: 'refugeeCamp', defaultCount: 1, defaultMode: 'rally5', defaultOn: false },
+  ];
+  const ctx = {
+    c: { list: stored },
+    fd: { key: 'list', catalog: cur },
+    commit() {},
+    refresh() {},
+  };
+  hlEv('.pc-hlsel').run({ target: hlEl('kvk:9001', 0, 'mode', { value: 'single' }) }, ctx);
+  const list = ctx.c.list;
+  assert.deepEqual(
+    list.map((r) => r.key),
+    ['kvk:9001', 'refugeeCamp', 'kvk:9201', 'kvk:9202'],
+  );
+  assert.deepEqual(
+    list.filter((r) => r.key.startsWith('kvk:92')),
+    [
+      { key: 'kvk:9201', count: 4, mode: 'single', on: true, lvMin: 2, lvMax: 3 },
+      { key: 'kvk:9202', count: 2, mode: 'rally5', on: true },
+    ],
+  );
 });
 
 test('huntlist key 反查：DOM 行序与 catalog 错位时按 hkey 写对行', () => {
@@ -544,6 +578,168 @@ test('huntlist 无 catalog：不对齐，按存档原序 key 反查（防御分�
   assert.equal(ctx.c.list, stored); // 未重建（同一引用）
   assert.equal(stored[0].mode, 'rally');
   assert.equal(calls.commit, 1);
+});
+
+// ───────────── huntlist 双目（本服图/KVK 图）并集：渲染只出当前图，存档按并集对齐 ─────────────
+// 目录随图变（KVK 图行集来自 auto_hunt×130137 派生）时，若仍用渲染目录对齐存档，切图就会把另一张图的行整批剔掉。
+
+const HL_HOME_ROW = {
+  key: 'h:warlord',
+  label: '本服战锤',
+  maxCount: 0,
+  defaultCount: 1,
+  defaultMode: 'rally5',
+  defaultOn: false,
+  levelMode: 'server',
+};
+const HL_KVK_ROW = {
+  key: 'kvk:9101',
+  label: 'KVK 星级怪',
+  maxCount: 5,
+  defaultCount: 1,
+  defaultMode: 'single',
+  defaultOn: false,
+  levelMode: 'star',
+  pointType: 1,
+};
+const HL_CAMP_ROW = {
+  key: 'refugeeCamp',
+  label: '难民营',
+  maxCount: 0,
+  defaultCount: 1,
+  defaultMode: 'rally5',
+  defaultOn: false,
+  openItem: 1700039,
+};
+
+/** KVK 图上下文：渲染目录 = [KVK 行, 难民营]，对齐并集 = [本服行, KVK 行, 难民营] */
+function hlKvkCtx(stored) {
+  const calls = { commit: 0, refresh: 0 };
+  return {
+    ctx: {
+      c: { list: stored },
+      fd: {
+        key: 'list',
+        catalog: [HL_KVK_ROW, HL_CAMP_ROW],
+        get storageCatalog() {
+          return [HL_HOME_ROW, HL_KVK_ROW, HL_CAMP_ROW];
+        },
+      },
+      commit: () => calls.commit++,
+      refresh: () => calls.refresh++,
+    },
+    calls,
+  };
+}
+
+test('huntlist 并集对齐：渲染只出当前图的行，另一张图的存档不丢', () => {
+  const stored = [{ key: 'h:warlord', count: 3, mode: 'rally10', on: true }];
+  const { ctx, calls } = hlKvkCtx(stored);
+  hlEv('.pc-hlchk').run({ target: hlEl('kvk:9101', 0, 'on', { checked: true }) }, ctx);
+  const list = ctx.c.list;
+  assert.deepEqual(
+    list.map((r) => r.key),
+    ['h:warlord', 'kvk:9101', 'refugeeCamp'],
+  );
+  assert.equal(list[0].count, 3); // 本服行原值保留（切图不丢）
+  assert.equal(list[0].mode, 'rally10');
+  assert.equal(list[1].on, true); // 本次写入
+  assert.equal(list[2].on, false); // 缺行按默认补齐
+  assert.equal(calls.commit, 1);
+});
+
+test('huntlist 行目录按 key 查：对齐并集与渲染目录下标不同也不串行', () => {
+  const { ctx } = hlKvkCtx([]);
+  // 对齐后 kvk 行下标=1，而渲染目录下标 1 是难民营 → 若按 idx 取目录行，上限会取错（0=不限）
+  const el = hlEl('kvk:9101', 0, 'count', { value: '9' });
+  hlEv('.pc-hln').run({ target: el }, ctx);
+  assert.equal(ctx.c.list[1].count, 5); // 命中 KVK 行自身 maxCount=5
+  assert.equal(el.value, 5);
+});
+
+test('huntlist 星级行弹层文案：levelMode=star 用「星级」，其余仍「等级」', () => {
+  const seen = { name: '', sub: '', hint: '' };
+  const mkInput = () => {
+    const el = {
+      value: '',
+      min: 0,
+      max: 0,
+      step: 0,
+      placeholder: '',
+      aria: '',
+      setAttribute(k, v) {
+        if (k === 'aria-label') this.aria = v;
+      },
+      removeAttribute() {},
+      focus() {},
+    };
+    return el;
+  };
+  const from = mkInput();
+  const to = mkInput();
+  const dlg = {
+    dataset: {},
+    querySelector(sel) {
+      if (sel === '.pc-lvfrom') return from;
+      if (sel === '.pc-lvto') return to;
+      if (sel === '.pc-lvname')
+        return {
+          set textContent(v) {
+            seen.name = v;
+          },
+        };
+      if (sel === '.pc-lvsub')
+        return {
+          set textContent(v) {
+            seen.sub = v;
+          },
+        };
+      if (sel === '.pc-lvhint')
+        return {
+          set textContent(v) {
+            seen.hint = v;
+          },
+        };
+      return null;
+    },
+    showModal() {},
+    setAttribute() {},
+  };
+  const bounds = {
+    min: 1,
+    max: 5,
+    defMin: 1,
+    defMax: 5,
+    step: 1,
+    hint: '星级 1–5 · 按 910032 折算搜索等级',
+  };
+  const run = (mo) => {
+    const ctx = {
+      c: { list: [] },
+      fd: { key: 'list', catalog: [mo], levelBounds: () => bounds },
+      box: { querySelector: (sel) => (sel === '.pc-lvdlg' ? dlg : null) },
+      commit() {},
+      refresh() {},
+    };
+    const btn = {
+      dataset: { lv: mo.key },
+      closest: (sel) => {
+        if (sel === '.pc-lvbtn') return btn;
+        if (sel === '.pc-hlrow') return { dataset: { hkey: mo.key } };
+        return null;
+      },
+    };
+    hlEv('.pc-lvbtn').run({ target: btn }, ctx);
+  };
+  run(HL_KVK_ROW);
+  assert.match(seen.name, /星级区间$/);
+  assert.equal(from.aria, '起始星级');
+  assert.equal(to.aria, '结束星级');
+  assert.match(seen.sub, /910032/);
+  assert.equal(from.value, 1); // 未自定义 → 预填系统默认
+  run({ ...HL_HOME_ROW, pointType: 3 });
+  assert.match(seen.name, /等级区间$/);
+  assert.equal(from.aria, '起始等级');
 });
 
 // ───────────── farmrules 事件级 dispatch + mount 生命周期（T2：数据事件走 dispatcher / 浮层走 mount） ─────────────
@@ -910,6 +1106,38 @@ test('multiopts options 函数形式 + 数组初始化：全选现扫 cfg / c[ke
   };
   moEv('click').run({ target: moButton('all') }, ctx);
   assert.deepEqual(ctx.c.opts, [5, 6]);
+});
+
+test('multiopts chips 渲染：4 列按钮块 + 隐藏 checkbox 包裹文字 + 满额置灰', () => {
+  const html = multioptsType.render(
+    [1],
+    {
+      key: 'team',
+      label: '战斗预设',
+      options: [
+        { value: 1, label: '战斗1' },
+        { value: 2, label: '战斗2' },
+        { value: 3, label: '战斗3' },
+      ],
+      chips: true,
+      maxSelect: 1,
+    },
+    { team: [1] },
+  );
+  assert.match(html, /class="pc-moptgrid pc-moptgridchips"/);
+  assert.match(
+    html,
+    /<label class="pc-mopt pc-moptchip"><input type="checkbox" class="pc-moptchk" value="1" checked><span class="pc-moptlbl">战斗1<\/span><\/label>/,
+  );
+  assert.match(
+    html,
+    /<label class="pc-mopt pc-moptchip pc-moptdis"><input type="checkbox" class="pc-moptchk" value="2" disabled><span class="pc-moptlbl">战斗2<\/span><\/label>/,
+  );
+  assert.doesNotMatch(html, /grid-template-columns/);
+  assert.match(
+    multioptsType.render([1], { key: 'ores', options: MO_OPTS }, {}),
+    /<label class="pc-mopt">/,
+  );
 });
 
 // ───────────── minerules 事件级 dispatch（T3：change 不重刷 / 星级也是下拉 / 加行关总开关） ─────────────

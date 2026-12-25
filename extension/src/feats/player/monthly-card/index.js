@@ -65,7 +65,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.monthlyCard',
   symbols: ['dataCenter', 'tableManager', 'tableName'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: { enabled: false },
   fields: [
