@@ -5,7 +5,7 @@
  *   1. 队长无队 → 7521 建队（`{cfg:1}`，实录报文实证）；
  *   2. 队长审批 → 21374 置脏 → 7528 复核申请池 → 池内 7523 `{uid,op:1}`（池外按配置忽略/拒绝）；
  *   3. 队长凑够 targetMemberNum 且全员派兵到位（每人 marchId 非零）→ 7527 `{op:1}` 发起出发召集（服务端随后派 21372 给全队）；
- *      人数不达标（含仅队长 1 人，服务器 min_ppl_num=2）绝不发起；凑人超时（面板 waitMin）只留等待日志；
+ *      人数不达标时等满 waitMin 按现有人数发车（≥2 人且全员出兵，服务器 min_ppl_num=2；仅队长 1 人继续等待留痕）；
  *   4. 两角色共用：入队后表态要奖励/陪跑 7520 `{op:1|2}`（队长恒要奖励，不发此包）；
  *      本人满编出征 7519（NET.send，`{marchType:137,...}`，体内无 treasureId）；
  *      收 21372 召集 → 7527 `{op:1}` 同意出发。
@@ -129,9 +129,10 @@ const WAIT_HOME_MAX_MS = 300000;
 /** @type {number} 回城等待期快照轮询重查间隔（毫秒）：行军不在队列表即判已到家 */
 const HOME_POLL_MS = 10000;
 /**
- * @type {number} 队长凑人超时留痕的默认分钟数（借鉴竞对 setting.team.waitmin 默认 3）：
- *   人数未达 targetMemberNum 时等满本分钟数打一条等待日志；不发 7527——人数不达标发车必被服务器拒
- *   （min_ppl_num=2 主表实测）；0 表示在面板里显式关闭留痕。
+ * @type {number} 队长凑人超时发车的默认分钟数（借鉴竞对 setting.team.waitmin 默认 3）：
+ *   人数未达 targetMemberNum 时等满本分钟数，按现有成员发起出发（≥2 人且全员出兵；
+ *   1 人发 7527 必被服务器拒 system_131840，min_ppl_num=2 主表实测，继续等待留痕）；
+ *   0 表示在面板里显式关闭超时发车、静默等人齐。
  *   【导出】面板 index.js 的 defaults/normalize 与此共用同一默认值，防两处口径漂移。
  */
 export const DEFAULT_WAIT_MIN = 3;
@@ -1018,9 +1019,10 @@ export class TeamEngine {
     //    任一角色收到 21372 召集（readyMember 含本人）后表态同意。
     //    闸门语义是「当前召集窗口内本人未表态」而非「本队终身一次」：窗口重开时 #onReadyChange 会重武装
     //    #marchStartTeamId；快照 readyUids/#selfReadySeen 已含本人则不重发（7527 若是切换语义会误取消准备）。
-    // 人数闸（用户口径）：memberCount 未达 targetMemberNum（含仅队长 1 人，服务器 min_ppl_num=2）绝不发起——
-    //    旧「凑人超时放宽人数」会让 1 人队发 7527 被拒（system_131840 误显「次数不足」）并逐拍重试；
-    //    waitMin 到点只打等待留痕。allMarched 仍须成立（未派兵者会被拒 common_159995）。
+    // 人数闸（用户口径）：memberCount 未达 targetMemberNum 时不发起——凑人超时（waitMin）到点后
+    //    按现有人数发车（用户口径 2026-12-25），但仍须 ≥2 人且全员出兵：1 人发 7527 会被回
+    //    system_131840 误显「次数不足」（min_ppl_num=2），未派齐会被回 common_159995，都是逐拍重试死循环。
+    //    旧「凑人超时只留痕」已升级为超时发车；1 人/未派齐时继续留痕等待。
     var selfReady =
       this.#selfReadySeen ||
       (Array.isArray(t.readyUids) && t.readyUids.indexOf(gameData.myUidStr()) >= 0);
@@ -1036,7 +1038,9 @@ export class TeamEngine {
         waitMin > 0 &&
         !!this.#teamSince &&
         Date.now() - this.#teamSince >= waitMin * 60000;
-      if (called || (full && allMarched)) {
+      // 超时发车闸：等满 waitMin 且现有人数过服务器下限、全员出兵 → 不再等满员
+      var waitLaunch = waitedOut && allMarched && t.memberCount >= 2;
+      if (called || (full && allMarched) || waitLaunch) {
         var wasCalled = this.#called;
         this.#marchStartTeamId = t.id;
         this.#called = false;
@@ -1050,11 +1054,13 @@ export class TeamEngine {
         }
       } else if (full || waitedOut) {
         // 召集闸未开的静默期留痕（对齐调度决策日志规范）：页外 21372 不可达时卡点只能靠本行事后归因。
-        //   full（人已达目标）是「差出兵」卡点；waitedOut 且未满员是「凑人未达标」卡点（只留痕，永不发起）
+        //   full（人已达目标）是「差出兵」卡点；waitedOut 但未超时发车 = 1 人队或仍有成员未派兵
         log.info(
           'waiting for rally depart reason=%s; members=%d/%d; marched=%d; selfMarch=%s; waited=%ds (re-checked with 7501 polling roughly every %ds)',
           !full
-            ? 'not enough members for configured target (launch withheld)'
+            ? t.memberCount < 2
+              ? 'timeout launch withheld: solo team (server min 2)'
+              : 'timeout launch withheld: some members not dispatched'
             : t.marchedCount === 0
               ? 'nobody dispatched'
               : 'some members failed to dispatch',

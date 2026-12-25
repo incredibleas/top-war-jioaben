@@ -291,7 +291,7 @@ function normalize(raw) {
   var n = Number(raw.targetMemberNum) || 0;
   if (n < 2) n = 2;
   if (n > 5) n = 5; // 主表 max_ppl_num=5（§9.1 实测）；<2 由服务器拒（2 人可开整局，§9.3 实样），引擎按达标才发起
-  var wm = Number(raw.waitMin); // 凑人超时留痕默认 3（借鉴竞对 waitmin）；显式 0=关提示、静默等人齐，非法/负值亦回默认
+  var wm = Number(raw.waitMin); // 凑人超时发车默认 3（借鉴竞对 waitmin）；显式 0=关超时发车、静默等人齐，非法/负值亦回默认
   if (!(wm >= 0)) wm = DEFAULT_WAIT_MIN;
   var out = {
     mode: mode,
@@ -666,17 +666,17 @@ reactor.register({
       min: 2,
       step: 1,
       showIf: isMain,
-      hint: '人数达到此值且全员派兵后才召集出发；不足（含仅队长 1 人）不发起。2 人即可开完整局。',
+      hint: '人数达到此值且全员派兵后才召集出发；未凑齐时等「凑人超时发车」到点按现有人数（≥2）发起。2 人即可开完整局。',
     },
     {
       key: 'waitMin',
       type: 'number',
-      label: '凑人超时提示（分钟）',
+      label: '凑人超时发车（分钟）',
       section: '组队',
       min: 0,
       step: 1,
       showIf: isMain,
-      hint: '人数未凑齐时，等满本分钟数记录一条等待提示（不会发起出发）；0=不提示。',
+      hint: '人数未凑齐时，等满本分钟数按当前成员发起出发（至少 2 人且全员已派兵）；0=不超时发车，一直等人齐。',
     },
     {
       key: 'rolePool',
