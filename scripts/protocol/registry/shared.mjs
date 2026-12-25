@@ -165,6 +165,11 @@ export default [
         file: 'core/map.js',
       },
       {
+        name: 'CMD_MAP_POINTS',
+        feat: 'wl-beast',
+        file: 'feats/cq26/wl-beast/constants.js',
+      },
+      {
         name: 'CMD_WORLD_INFO',
         feat: 'wl-chest',
         file: 'feats/cq26/wl-chest/constants.js',
@@ -781,6 +786,11 @@ export default [
         name: 'PUSH_TILE_INFO',
         feat: 'secret-realm',
         file: 'feats/activity/secret-realm/constants.js',
+      },
+      {
+        name: 'PUSH_TILE',
+        feat: 'wl-beast',
+        file: 'feats/cq26/wl-beast/constants.js',
       },
       {
         name: 'PUSH_TILE',
