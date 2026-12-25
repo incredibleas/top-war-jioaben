@@ -1,5 +1,7 @@
 /**
  * 战斗预设槽的环/行军队列角标/队列选择/补员计划/战斗预设信息卡渲染（dock/view 只做 DOM 与事件装配）。
+ * 信息卡含狂鲨军阵补位格行（fextraHtml：已配置=单位胶囊 / 未配置=虚线占位 / 无容量不渲染）；
+ * 补员计划缺口兵种行在名称后标注来源份额（.utag「补位格 N」）。
  */
 import { esc } from '../dock/format.js';
 import { fmtLargeNum } from '../../../../core/map.js';
@@ -126,6 +128,47 @@ function fgridHtml(cells) {
       '</span></div>';
   }
   return '<div class="fgrid" role="group" aria-label="出征单位九宫格">' + html + '</div>';
+}
+
+/**
+ * 狂鲨军阵补位格行（九宫格下方同一 section）：仅 hasSlot 时渲染。
+ * 已配置=蓝色标签 + 单位胶囊（22px 兵种图标 + 名称 + Lv + ×N；图标复用 hydrateIcons）；
+ * 未配置=虚线弱化行（仅提示可去游戏内预设配置，不计目标/缺口）；无容量返回空串。
+ * @param {{hasSlot?:boolean, configured?:boolean, cell?:object}} extra 投影 extra
+ * @returns {string}
+ */
+export function fextraHtml(extra) {
+  var ex = extra || {};
+  if (!ex.hasSlot) return '';
+  if (!ex.configured || !ex.cell) {
+    return (
+      '<div class="fextra unset" title="狂鲨军阵提供补位格，可在游戏内战斗预设中配置补位兵">' +
+      '<span class="flabel">补位格</span><span class="fempty">未配置</span></div>'
+    );
+  }
+  var c = ex.cell;
+  var num = Math.max(0, Number(c.num) || 0);
+  var level = Math.max(0, Number(c.level) || 0);
+  var tip = '狂鲨军阵 · 补位格 · ' + (c.name || '') + ' Lv.' + level + ' ×' + num;
+  return (
+    '<div class="fextra" title="' +
+    esc(tip) +
+    '" aria-label="' +
+    esc(tip) +
+    '"><span class="flabel">补位格</span><span class="funit"><span class="uico ' +
+    (Number(c.type) === 101 ? 'tank' : 'air') +
+    '">' +
+    (c.iconPath ? '<img data-ipath="' + esc(c.iconPath) + '" hidden alt="">' : '') +
+    '<span class="uph">' +
+    esc((c.name || '?').slice(0, 1)) +
+    '</span></span><span class="fname">' +
+    esc(c.name || '') +
+    '</span><span class="flv">Lv.' +
+    level +
+    '</span><span class="cnum">×' +
+    num +
+    '</span></span></div>'
+  );
 }
 
 /**
@@ -311,15 +354,19 @@ function itemRoutes(items) {
   return out;
 }
 
-/** 缺口兵种行：`名称 Lv.N` + `缺 N / 目标 M`。 */
+/** 缺口兵种行：`名称 Lv.N`（+ 来源标签 `补位格 N`）+ `缺 N / 目标 M`。 */
 function unitHtml(it) {
   var level = Math.max(0, Number(it && it.level) || 0);
   var gap = Math.max(0, Number(it && it.gap) || 0);
   var need = Math.max(0, Number(it && it.need) || (Number(it && it.have) || 0) + gap);
+  var extraNeed = Math.max(0, Number(it && it.extraNeed) || 0);
   return (
     '<div class="unit"><span class="un">' +
     esc((it && it.name) || '') +
     (level > 0 ? ' Lv.' + level : '') +
+    (extraNeed > 0
+      ? '<span class="utag">补位格 ' + fmtLargeNum(extraNeed, false, true) + '</span>'
+      : '') +
     '</span><span class="uv">缺 <b>' +
     fmtLargeNum(gap, false, true) +
     '</b> / 目标 ' +
@@ -430,7 +477,7 @@ export function renderPlanHtml(planPop) {
 
 /**
  * 战斗预设信息卡（兵员已齐 / 行军中）：统计块 + 统一「行军状态」行 +
- * 编队英雄头像 + 军阵出征单位九宫格；行军中主按钮「定位队列」。
+ * 编队英雄头像 + 军阵出征单位九宫格 + 补位格行（仅狂鲨军阵有补位容量时）；行军中主按钮「定位队列」。
  * @param {object} m 槽投影
  * @returns {string}
  */
@@ -487,6 +534,7 @@ export function renderInfoHtml(m) {
     fmtLargeNum(marching ? covered : target, false, true) +
     '</span></div>' +
     fgridHtml(cells) +
+    fextraHtml(p.extra) +
     '</div>';
   var locate = marching
     ? '<button type="button" class="ok" data-preset-locate="1">定位队列</button>'

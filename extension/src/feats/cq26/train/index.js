@@ -93,7 +93,7 @@ import { createLog } from '../../../core/log.js';
 import { storage } from '../../../core/storage.js';
 import { reactor } from '../../../core/reactor.js';
 import { netApi } from '../../../core/net.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { bits, gameData, gameConf } from '../../../core/game-api.js';
 import { item } from '../../../core/item.js';
 import { createCycle } from '../../../core/cycle.js';
@@ -593,7 +593,7 @@ function sleepToDailyReset() {
  */
 function buildTrainTroop(presetIdx) {
   var data = new Battle().plan().preset(presetIdx).adjust({ ignoreMarched: true }).build();
-  if (!data || !data.armyListNew || !data.armyListNew.length) return null;
+  if (!data || marchTroopCount(data) <= 0) return null;
   if (data.presetHasHeroes && (!data.heroList || !data.heroList.length)) return null;
   var troop = {
     heroList: (data.heroList || []).map(function (id) {

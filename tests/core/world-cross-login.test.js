@@ -55,6 +55,8 @@ function withStub(opt) {
       default: { mapType, watchingType: 0 },
       NWorldMapType: {
         1: 'world',
+        2: 'kvk',
+        4: 'c4',
         12: 'adp_war',
         16: 'sq_nomal',
         17: 'cnc_26',
@@ -181,6 +183,37 @@ test('版本漂移 mapType 补表：sq_nomal→homeland、cnc_26/cnc_high_26→c
   });
   assert.equal(cq26.kind, 'cnc25');
   assert.equal(cq26.reason, 'maptype-cnc_26');
+});
+
+test('mapKind：mapType 反查口径；赛季开着但人在本服图时与 kind 相反', () => {
+  const onKvk = withStub({
+    crossType: -1,
+    c4: true,
+    mapType: 4,
+    user: { ServerId: 4402, OriginServerId: 4402 },
+  });
+  assert.equal(onKvk.kind, 'kvk_c4');
+  assert.equal(worldState.mapKind(), 'kvk_c4');
+
+  // 永恒八国整季都能切回本服图：形态位仍真（kind=kvk_c4），眼前却是本服图（mapKind=homeland）
+  const home = withStub({
+    crossType: -1,
+    c4: true,
+    mapType: 202,
+    user: { ServerId: 4402, OriginServerId: 4402 },
+  });
+  assert.equal(home.kind, 'kvk_c4');
+  assert.equal(worldState.mapKind(), 'homeland');
+  assert.equal(home.crossMap, false);
+
+  // mapType 表外：地图档未知，交调用方决定放行方向
+  withStub({
+    crossType: -1,
+    c4: true,
+    mapType: 999,
+    user: { ServerId: 4402, OriginServerId: 4402 },
+  });
+  assert.equal(worldState.mapKind(), '');
 });
 
 test('worldSignals：userData 实时读，跨服登录判据不依赖 mapType', () => {

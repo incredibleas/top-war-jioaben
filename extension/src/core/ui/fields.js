@@ -107,9 +107,13 @@ export function buildFieldsHTML(fid, f) {
       bodyOpen = false;
     }
     if (section && sectionChanged) {
-      if (fd.secCollapsible) {
+      // secCollapsible / secCollapsed 可为函数 (cfg)=>boolean：运行时按当前配置/赛季动态决定是否折叠（如印石季占位头）
+      const collapsible =
+        typeof fd.secCollapsible === 'function' ? !!fd.secCollapsible(c) : !!fd.secCollapsible;
+      if (collapsible) {
         // 可折叠子分组（如卡车拦截「拦截判定」）：标题行带箭头可点，其后字段包进 .pc-fsec-body（secCollapsed 默认收起）
-        const collapsed = !!fd.secCollapsed;
+        const collapsed =
+          typeof fd.secCollapsed === 'function' ? !!fd.secCollapsed(c) : !!fd.secCollapsed;
         // fd.secSummary(cfg) 可选：折叠头右侧的计数摘要（如「4/4」），收起时也能一眼看到现状
         const summary =
           typeof fd.secSummary === 'function' ? String(fd.secSummary(c, fid) || '') : '';

@@ -622,9 +622,13 @@ function _cacheApply(m) {
 function _seed(arr) {
   if (!arr) return;
   _cache.clear();
+  _known.clear();
   for (var i = 0; i < arr.length; i++) {
     var m = arr[i];
-    if (m && m.id) _cache.set(m.id, m);
+    if (m && m.id) {
+      _cache.set(m.id, m);
+      if (m.state !== State.ARRIVED_HOME) _known.set(m.id, m);
+    }
   }
   _lastSync = Date.now();
 }

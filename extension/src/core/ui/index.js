@@ -4,6 +4,7 @@
 // 换号（UID 变化）由 player.js 走整页 reload，无需 in-place 刷新；仅登录卡死降级补载时监听 player.configs-reloaded 回写控件。
 import { storage, isStorageContextInvalidated } from '../storage.js';
 import { bus, EVT } from '../bus.js';
+import { createLog } from '../log.js';
 import { getUid } from '../player.js';
 import { configs, findFeature, applyFeature } from '../registry.js';
 import { gameData } from '../game-api.js';
@@ -31,15 +32,31 @@ import {
 import { wirePanel, wireControls } from './wire.js';
 import { mountTheme } from './theme.js';
 import { mountRunLogOverlay } from './run-log-overlay.js';
+import { installDayRefresh } from './day-refresh.js';
+import { createRefreshBuffer } from './refresh-buffer.js';
 import { dashcamAvailable, hostKind, isMobileTouchExtHost } from '../host.js';
 import { installMobileTouchUI } from '../mobile-touch.js';
 import { installSelectDropdown } from '../select-menu.js';
 
-/** 扩展重载后旧页面的存储桥已断：面板顶部只读警告（不自动刷新、不打断游戏进程） */
+/** @type {ReturnType<createLog>} 模块日志器（tag=CORE） */
+const logCore = createLog('CORE');
+
+/**
+ * 扩展重载后旧页面的存储桥已断：面板顶部只读警告（不自动刷新、不打断游戏进程）
+ */
 const CTX_LOST_BANNER_HTML =
   '<div class="pc-upd" data-tone="warn" role="alert">' +
   '<div class="pc-upd-msg">扩展已重载，请刷新页面</div>' +
   '</div>';
+
+// 必须在模块求值时订阅：startFeatures() 早于 mountUI()，异步读盘/目录恢复/配置重推在此期间
+// 发出的 UI_REFRESH(rebuild) 不能在 mountUI 注册监听前丢失；早到 payload 缓存到 attach 后按序回放。
+const refreshBuffer = createRefreshBuffer(function (err) {
+  logCore.warn('ui refresh handler threw. %s', (err && err.message) || String(err));
+});
+bus.on(EVT.UI_REFRESH, function (payload) {
+  refreshBuffer.push(payload);
+});
 
 /**
  * 挂载浮动图标与面板（Shadow DOM 隔离）。幂等：已挂载则直接返回。
@@ -143,7 +160,9 @@ export async function mountUI() {
   function isTextEditor(el) {
     return (
       el instanceof Element &&
-      el.matches('input:not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]')
+      el.matches(
+        'input:not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]',
+      )
     );
   }
   panel.addEventListener('focusin', (event) => {
@@ -357,7 +376,7 @@ export async function mountUI() {
     }
   }
 
-  bus.on(EVT.UI_REFRESH, function (payload) {
+  function handleUIRefresh(payload) {
     const fid = payload && payload.rebuild;
     if (fid) {
       // 行集变化必把配置重推一次，只重建 DOM 不够：面板读的是扁平键 configs[fid]（读盘即恢复），
@@ -375,7 +394,13 @@ export async function mountUI() {
     refreshTexts(panel);
     refreshTreeGates(panel); // 功能侧推面板时顺带核一次活动闸门（cq26 家族任何一拍 pokePanel 都能把类别灰/亮带回实时态）
     refreshFeatureAvailability(panel); // 活动开/关也常由功能侧 pokePanel 播报，卡片置灰态同拍跟上
-  });
+    refreshFieldVisibility(panel); // 字段级 showIf 依赖运行时态（如印石季/常规季切换），随刷新一拍补齐
+  }
+  refreshBuffer.attach(handleUIRefresh);
+
+  // 0 点跨日广播：面板只在 UI_REFRESH/开面板时重读状态行，驻留跨过 0 点会整夜显示昨日旧账；
+  // 日界后广播一次 UI_REFRESH，让各 feat get() 的读路径判日就地收敛（面板关着时上面的 handler 早退，零开销）。
+  installDayRefresh({ emit: () => bus.emit(EVT.UI_REFRESH) });
 
   let pos = await readIconPos();
   applyPos(pos);
@@ -527,6 +552,7 @@ export async function mountUI() {
     refreshTexts(panel);
     refreshTreeGates(panel); // 活动开/退常在面板收起期间发生，展开时按实时判据回算左树类别可点态
     refreshFeatureAvailability(panel); // 同上：收起期间场景/战斗态/活动闸可能已翻，展开时补核卡片置灰态
+    refreshFieldVisibility(panel); // 收起期间运行时态可能已翻（如印石季切换），展开时补核字段级显隐
     renderDiamonds();
     // 升级读数向后台现要一次（4h 一轮的 alarms 之间面板可能已开着）；回执经镜像广播 → renderUpdateUI 自动跟上
     fetchSnapshot();

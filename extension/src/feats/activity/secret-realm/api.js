@@ -115,6 +115,18 @@ function msValue(v) {
 }
 
 /**
+ * 秒级时间戳统一转毫秒：游戏 `baseActivityInfo.generateSecretTimeSec/teamStartTimeSec` 与印石
+ * `CQ26Controller.status.stealBeginTime/stealEndTime` 等字段均以**秒**存储（与 DATA.ServerTime 同量纲），
+ * 本层统一归成毫秒供面板/比较使用；取不到回 0。
+ * @param {*} v 秒值（Long/数字）
+ * @returns {number} 毫秒
+ */
+function secValue(v) {
+  var n = msValue(v);
+  return n > 0 ? n * 1000 : 0;
+}
+
+/**
  * 游戏常量模块的枚举体（游戏 bundle 的命名导出形态：`a.NRequestIdV2=枚举`、无 default）。
  * ns() 只认 default，对这类模块会原样返回命名空间壳，壳上没有枚举键；
  * 先按同名成员取，再退回 ns()/模块本体，兼容两种导出风格。
@@ -131,9 +143,11 @@ function namedEnums(mod, name) {
 
 /**
  * 归一游戏 `baseActivityInfo`（或 9470/21538 的 info）为纯数字快照。
- * 字段口径见源码 PabActivityTimeBar：startTimeMs/endTime/battleTimeMsList/prepareTimeSec/fightDurationSec/currStageEndTimeMs。
+ * 字段口径见源码 PabActivityTimeBar：startTimeMs/endTime/battleTimeMsList/prepareTimeSec/fightDurationSec/currStageEndTimeMs；
+ * 印石（CQ26）额外读取 CQ26ActivityPabMain 用到的 generateSecretTimeSec/teamStartTimeSec（秒→毫秒）
+ * 与 enigmaSecretType2（印石判据，isCq26 源码口径 = -3）。
  * @param {object|null} info 游戏活动信息对象
- * @returns {{type:number,state:number,startMs:number,endMs:number,fightMs:number,stageEndMs:number,battlesMs:number[],prepareSec:number,fightDurSec:number,at:number}|null}
+ * @returns {{type:number,state:number,startMs:number,endMs:number,fightMs:number,stageEndMs:number,battlesMs:number[],prepareSec:number,fightDurSec:number,generateSecretMs:number,teamStartMs:number,enigmaSecretType2:number,at:number}|null}
  */
 function parseActivityInfo(info) {
   if (!info || typeof info !== 'object') return null;
@@ -157,6 +171,9 @@ function parseActivityInfo(info) {
     battlesMs: battles,
     prepareSec: Number(info.prepareTimeSec) || 0,
     fightDurSec: Number(info.fightDurationSec) || 0,
+    generateSecretMs: secValue(info.generateSecretTimeSec),
+    teamStartMs: secValue(info.teamStartTimeSec),
+    enigmaSecretType2: Number(info.enigmaSecretType2) || 0,
     at: Date.now(),
   };
 }
@@ -708,7 +725,7 @@ export const secretRealm = {
    *   （fightTime=0）→ 周日选项持续置灰、写包闸持续 not-signed，直到玩家在游戏里打开活动界面才自愈。
    *   判新旧：缓存落地时刻晚于池内容最后一次变化即以缓存为准；同刻仍信池（游戏权威）。
    *   字段均为毫秒，`state` 口径同 activityState。
-   * @returns {{type:number,state:number,startMs:number,endMs:number,fightMs:number,stageEndMs:number,battlesMs:number[],prepareSec:number,fightDurSec:number,at:number}|null}
+   * @returns {{type:number,state:number,startMs:number,endMs:number,fightMs:number,stageEndMs:number,battlesMs:number[],prepareSec:number,fightDurSec:number,generateSecretMs:number,teamStartMs:number,enigmaSecretType2:number,at:number}|null}
    */
   activitySnapshot() {
     var p = secretRealm.getPabController();
@@ -731,7 +748,15 @@ export const secretRealm = {
         '|' +
         live.battlesMs.join(',') +
         '|' +
-        live.prepareSec;
+        live.prepareSec +
+        '|' +
+        live.fightDurSec +
+        '|' +
+        live.generateSecretMs +
+        '|' +
+        live.teamStartMs +
+        '|' +
+        live.enigmaSecretType2;
       if (sig !== liveSig) {
         // 首次观测无法知道池是何时写的，记 0（=不声称比缓存新）；此后内容真变了才记当前时刻。
         var first = liveSig === '';
@@ -751,6 +776,157 @@ export const secretRealm = {
     }
     if (liveOk) return live;
     return cached || live;
+  },
+  /**
+   * 本届异能秘境是否「印石秘境」（CQ26 / series-frost 季）。
+   *   游戏口径（RealPabController.isCq26，原样照搬）：
+   *     `(-3 === UserData.enigmaSecretType2 && -2 === UserData.enigmaSecretType)
+   *      || (2 === baseActivityInfo.type && -3 === baseActivityInfo.enigmaSecretType2)`。
+   *   先问控制器上的 isCq26()（游戏权威）；实例未接管/测试桩无此方法时回退到 UserData 标记，
+   *   再回退到仍在期内的服务端快照（type=2 且 enigmaSecretType2=-3）。
+   * @returns {boolean}
+   */
+  isCq26SecretRealm() {
+    var p = secretRealm.getPabController();
+    if (p && typeof p.isCq26 === 'function') {
+      try {
+        return !!p.isCq26();
+      } catch (e) {
+        /* 回退到 UserData/快照判据 */
+      }
+    }
+    var dc = game.get(SYM.modules.dataCenter);
+    var ud = dc && dc.DATA && dc.DATA.UserData;
+    if (ud && Number(ud.enigmaSecretType2) === -3 && Number(ud.enigmaSecretType) === -2) {
+      return true;
+    }
+    var snap = secretRealm.activitySnapshot();
+    return !!(snap && snap.type === 2 && snap.enigmaSecretType2 === -3 && snap.endMs > Date.now());
+  },
+  /**
+   * 当前赛季代次键：'cq26'（印石季）| 'v1'（常规季）。面板结构（折叠占位头）与赛季相关。
+   * @returns {string}
+   */
+  secretRealmGen() {
+    return secretRealm.isCq26SecretRealm() ? 'cq26' : 'v1';
+  },
+  /**
+   * 本人 UID 精确文本（游戏 9470/9471 请求体 `{uid: UserData.StrUid}` 同口径）。
+   *   StrUid 取不到时回退 UID（禁止 Number 转换，14 位以上会丢精度）。
+   * @returns {string}
+   */
+  selfUidText() {
+    var dc = game.get(SYM.modules.dataCenter);
+    var ud = dc && dc.DATA && dc.DATA.UserData;
+    if (!ud) return '';
+    try {
+      if (ud.StrUid != null) return String(ud.StrUid);
+    } catch (e) {
+      /* _uid 为空时 StrUid getter 可能抛错，回退 UID */
+    }
+    return secretRealm.uidText(ud.UID);
+  },
+  /**
+   * 印石（CQ26）现场态只读快照：`CQ26Controller.getInstance()` 的 `status` + `theftData.canSteal`。
+   *   来源（RealCQ26Controller / CQ26Response）：
+   *     status = {cid,round,beginTime,endTime,status,stealBeginTime,stealEndTime,treasuryBeginTime,treasuryEndTime}，
+   *       时间字段均为**秒**（与 DATA.ServerTime 同量纲）→ 本层统一转毫秒；
+   *     status.status 取值见 PBEnumSeriesFrostStatus（0 无 / 1 预览 / 10 预热 / 20 轮次进行 / 21 轮次奖励 / 30 全部结束）；
+   *     theftData.canSteal 由推送 22016 原样写入，游戏判定可夺宝用 `canSteal.citySpecId` 非零。
+   *   类/实例/字段缺失回 null（面板显示 —，不误判）。
+   * @returns {{cid:number,round:number,status:number,beginMs:number,endMs:number,stealBeginMs:number,stealEndMs:number,treasuryBeginMs:number,treasuryEndMs:number,canSteal:boolean,canStealSpecId:number}|null}
+   */
+  cq26Status() {
+    var C = probe('CQ26Controller.cls', function () {
+      try {
+        var raw = game.get('CQ26Controller');
+        // 游戏 bundle 命名导出形态：模块壳上直接挂 CQ26Controller 类（无 default）；ns() 兜底兼容 default 形态
+        var Cls = raw && (raw.CQ26Controller || ns(raw));
+        return Cls && typeof Cls.getInstance === 'function' ? Cls : null;
+      } catch (e) {
+        return null;
+      }
+    });
+    if (!C) return null;
+    var inst;
+    try {
+      inst = C.getInstance() || null;
+    } catch (e) {
+      inst = null;
+    }
+    if (!inst) return null;
+    var st = inst.status;
+    if (!st || typeof st !== 'object') return null;
+    var cs = inst.theftData && inst.theftData.canSteal;
+    var specId = cs && typeof cs === 'object' && cs.citySpecId != null ? msValue(cs.citySpecId) : 0;
+    return {
+      cid: Number(st.cid) || 0,
+      round: Number(st.round) || 0,
+      status: Number(st.status) || 0,
+      beginMs: secValue(st.beginTime),
+      endMs: secValue(st.endTime),
+      stealBeginMs: secValue(st.stealBeginTime),
+      stealEndMs: secValue(st.stealEndTime),
+      treasuryBeginMs: secValue(st.treasuryBeginTime),
+      treasuryEndMs: secValue(st.treasuryEndTime),
+      canSteal: specId > 0,
+      canStealSpecId: specId,
+    };
+  },
+  /**
+   * 印石门票持有量（游戏 CQ26ActivityPabMain：`_ticketItemId = Number(getDataConfigData(52000377))`，
+   *   余量 = `UserData.getItemAmount(_ticketItemId)`；52000377 是 dataConfig 键、值是门票道具 id）。
+   *   任一环取不到：itemId=0 / count=null（面板显示 —，不拿 0 冒充）。
+   * @returns {{itemId:number,count:number|null}}
+   */
+  cq26Ticket() {
+    var conf = sharedValue('gameConf');
+    var itemId;
+    try {
+      itemId =
+        Number(conf && typeof conf.dataConfig === 'function' && conf.dataConfig(52000377)) || 0;
+    } catch (e) {
+      itemId = 0;
+    }
+    if (!(itemId > 0)) return { itemId: 0, count: null };
+    var dc = game.get(SYM.modules.dataCenter);
+    var ud = dc && dc.DATA && dc.DATA.UserData;
+    if (!ud || typeof ud.getItemAmount !== 'function') return { itemId: itemId, count: null };
+    try {
+      return { itemId: itemId, count: Number(ud.getItemAmount(itemId)) || 0 };
+    } catch (e) {
+      return { itemId: itemId, count: null };
+    }
+  },
+  /**
+   * 印石只读状态行的刷新指纹（1s 拍比较用）：时间轴已过标记 + 夺宝窗口阶段/可夺宝 + 轮次状态 + 门票余量。
+   *   只读不缓存；变化才让面板重算文本，避免每秒无谓刷 DOM。
+   * @returns {string}
+   */
+  cq26StatusKey() {
+    var now = Date.now();
+    var snap = secretRealm.activitySnapshot();
+    var st = secretRealm.cq26Status();
+    var tk = secretRealm.cq26Ticket();
+    var passed = 0;
+    if (snap) {
+      if (snap.generateSecretMs > 0 && now >= snap.generateSecretMs) passed |= 1;
+      if (snap.teamStartMs > 0 && now >= snap.teamStartMs) passed |= 2;
+      if (snap.fightMs > 0 && now >= snap.fightMs) passed |= 4;
+    }
+    var phase = 0;
+    if (st && st.stealBeginMs > 0 && st.stealEndMs > 0) {
+      phase = now < st.stealBeginMs ? 1 : now < st.stealEndMs ? 2 : 3;
+    }
+    return [
+      passed,
+      st ? st.status : -1,
+      st ? st.stealBeginMs : 0,
+      st ? st.stealEndMs : 0,
+      st && st.canSteal ? 1 : 0,
+      phase,
+      tk.count == null ? 'n' : tk.count,
+    ].join('|');
   },
   /**
    * 组队上下文只读快照。大厅与秘境图都可执行；仅联盟秘境(type=1，TES/V1 协议族)
@@ -776,14 +952,13 @@ export const secretRealm = {
       (!windowEnd || now < windowEnd)
     );
     var team = (p && p.myTeam) || null;
-    var dc = game.get(SYM.modules.dataCenter);
-    var selfUid = dc && dc.DATA && dc.DATA.UserData && dc.DATA.UserData.UID;
+    var selfUid = secretRealm.selfUidText();
     return {
       ok: open,
       state: state,
       type: type,
       team: team,
-      selfUid: secretRealm.uidText(selfUid),
+      selfUid: selfUid,
       leaderUid: secretRealm.uidText(team && team.uid),
     };
   },

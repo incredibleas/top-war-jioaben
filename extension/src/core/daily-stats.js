@@ -156,8 +156,9 @@ export function createDailyLedger(name, opts) {
         var today = dayKey();
         if (saved && saved.date === today) {
           state.counts = diskCounts;
-          state.seen = diskSeen.slice(-seenCap);
+          state.seen = seenCap > 0 ? diskSeen.slice(-seenCap) : [];
         } else {
+          diskSeen = [];
           state.counts = Object.create(null);
           state.seen = [];
         }
@@ -168,12 +169,21 @@ export function createDailyLedger(name, opts) {
           var b = preBumps[i];
           state.counts[b.key] = (state.counts[b.key] || 0) + b.n;
         }
-        // countOnce 对账：读回前已计、但盘上 seen 早已见过的 id（跨页重推）回抵，防重计
+        // countOnce 对账：读回前已计、但盘上当日 seen 早已见过的 id（跨页重推）回抵，防重计；
+        // 盘上未见过的新 id 补入 seen（含内存去重集合，读回后同 id 重推仍拦住，并随快照落盘）
         var diskSeenSet = new Set(diskSeen);
+        var restored = new Set();
         for (var j = 0; j < preOnce.length; j++) {
           var p = preOnce[j];
           if (diskSeenSet.has(p.id)) {
             state.counts[p.key] = Math.max(0, (state.counts[p.key] || 0) - p.n);
+            continue;
+          }
+          if (restored.has(p.id)) continue;
+          restored.add(p.id);
+          if (!seenSet.has(p.id)) {
+            seenSet.add(p.id);
+            seenPush(p.id);
           }
         }
         preBumps = [];
@@ -206,7 +216,8 @@ export function createDailyLedger(name, opts) {
 
   /**
    * 按 id 去重计一次（行军类：奖励到账通道收口处调，id=邮件 id / marchId / 箱 id）。
-   * 未读回前也先计（读回时与盘上 seen 对账回抵），不丢事件。
+   * 读前先踢 ensureLoaded：已加载时顺带跳日收敛（跨 0 点后首次到账不会先记入昨日账再被滚清）；
+   * 未读回前也先计（读回时与盘上 seen 对账回抵/补入，不丢事件）。
    * @param {string} id 去重键（Int64 一律字符串）
    * @param {string|string[]} key 计数键；数组=同一去重事件计多个计数器（如到账总+分类型），读回对账逐键回抵
    * @param {number} [n] 增量（缺省 1）
@@ -214,7 +225,9 @@ export function createDailyLedger(name, opts) {
    */
   function countOnce(id, key, n) {
     var sid = String(id == null ? '' : id);
-    if (!sid || seenSet.has(sid)) return false;
+    if (!sid) return false;
+    ensureLoaded();
+    if (seenSet.has(sid)) return false;
     seenSet.add(sid);
     seenPush(sid);
     var inc = n == null ? 1 : Number(n) || 0;

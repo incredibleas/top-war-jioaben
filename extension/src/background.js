@@ -878,16 +878,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg && msg.type === 'pcc-cred-refresh') {
-    // MAIN 只能提交「本次登录 token」，不能读库；记录存在与否、属于哪个 uid 都在后台判定。
+    // MAIN 只能提交「本次登录 token」（webgameqq 附 code 佐证），不能读库；记录存在与否、属于哪个 uid 都在后台判定。
     const token = String(msg.token || '');
     if (!token || token.length > 16384) {
       sendResponse({ ok: false, err: 'bad token' });
       return false;
     }
+    const qqCode = typeof msg.qqCode === 'string' && msg.qqCode.length <= 8192 ? msg.qqCode : '';
     chrome.storage.local
       .get(CRED_KEY)
       .then((raw) => {
-        const r = updateTokenInDoc(raw[CRED_KEY], token);
+        const r = updateTokenInDoc(raw[CRED_KEY], token, undefined, qqCode);
         if (!r.changed) return r;
         return chrome.storage.local
           .set({ [CRED_KEY]: r.doc })

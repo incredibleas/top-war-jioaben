@@ -190,6 +190,8 @@ var burstPacer = createWaker();
 var quotaWarned = false;
 /** @type {boolean} 「货架表不可读」warn 去重 */
 var rowsWarned = false;
+/** @type {boolean} 最近一次 configure 时货架表是否可读（false=配置在表不可读时归一，恢复后需重推） */
+var rowsReadyForCfg = false;
 /** @type {boolean} 首次 2444/2441 应答的全量 dump 是否已打过（一次性固化推断形态） */
 var dumpedBuy = false;
 var dumpedRedPack = false;
@@ -222,6 +224,7 @@ function install(ctx) {
 function configure(partial) {
   if (!partial) return MCFG;
   MCFG = partial;
+  rowsReadyForCfg = !!gameData.cq26ShopRows();
   if (installed && aliveFn()) cycle.kick();
   return MCFG;
 }
@@ -372,6 +375,16 @@ function goldBudget() {
  */
 function productKey(itemId, num) {
   return 'i' + (Number(itemId) || 0) + 'x' + (Number(num) || 0);
+}
+
+/**
+ * 是否表可读期的商品键（品种+数量，`i<itemId>x<num>`）：用于在货架表不可读/部分可读时
+ *   识别并保留已保存配置，不与旧数值 cfg 键、占位键 `cfgN` 混淆。
+ * @param {*} k 配置 goods 的键
+ * @returns {boolean}
+ */
+function isProductKey(k) {
+  return /^i\d+x\d+$/.test(String(k));
 }
 
 /**
@@ -816,6 +829,7 @@ async function burst(reason, retry) {
   // 写动作唯一入口自查活动闸：轮询拍虽已被 gatedPass 拦在前头，但 push 贴脸路径不经过它，
   //   而密所本身只存在于 CQ26 期（符号缺失即判未开启）——不拦就会在漂移/退场瞬间漏出 2444。
   if (!gameData.cq26IsOpen()) return;
+  noteRowsRecovery();
   if (bursting) {
     // 贴脸 push 撞上正在飞的另一轮 burst（轮询兜底或上一条 push）：**不整轮丢弃**，攒一个补扫标志，
     //   由当前轮 finally 末尾合并再跑一轮，否则「轮询 burst 在飞 → 新所的开市 push 被吞」只能等下一拍（60s）。
@@ -1139,6 +1153,7 @@ async function cycleRun() {
  * @returns {Promise<number>} 下拍延迟毫秒
  */
 async function cyclePass() {
+  noteRowsRecovery();
   var nowSec = gameData.serverTime() | 0;
   if (nowSec > 0) rolloverReject(nowSec);
   var quota = resolveQuota();
@@ -1567,12 +1582,14 @@ function buildFields() {
  *   不越权买用户明确关掉的货）；表不可读时 goodsPool 退成占位键，同样从同名占位/旧 cfg 键承接。
  * 注：max 只承接**商品键**登记的值（新 UI 的「本期总上限」）；旧存档 per-cfg 键下的 `max`
  *   （已废弃的旧「购买上限」输入，语义不同）不复活，随旧键一并丢弃。
+ * 表不可读/部分表时：池外已存的商品键（`i<id>x<num>`）连同 on/max 与 goodsOrder 保留，
+ *   避免加载时序把用户配置短暂抹掉后回不来；真正恢复后由 noteRowsRecovery 触发 rebuild 重推。
  * @param {object} c 面板合并后配置
  * @returns {object}
  */
-function normalizeCfg(c) {
+export function normalizeCfg(c) {
   c = c || {};
-  var raw = c.goods || {};
+  var raw = c.goods && typeof c.goods === 'object' ? c.goods : {};
   var pool = goodsPool();
   var goods = {};
   for (var i = 0; i < pool.length; i++) {
@@ -1581,6 +1598,16 @@ function normalizeCfg(c) {
     goods[pk] = {
       on: e ? e.on !== 0 : !anyOff(raw, pool[i].cfgs),
       max: Math.max(0, Math.floor(Number(e && e.max) || 0)),
+    };
+  }
+  var rawKeys = Object.keys(raw);
+  for (var r = 0; r < rawKeys.length; r++) {
+    var rk = rawKeys[r];
+    if (goods[rk] || !isProductKey(rk)) continue;
+    var re = raw[rk];
+    goods[rk] = {
+      on: re ? re.on !== 0 : true,
+      max: Math.max(0, Math.floor(Number(re && re.max) || 0)),
     };
   }
   return {
@@ -1653,6 +1680,19 @@ function noteRows() {
   if (rowsWarned) return;
   rowsWarned = true;
   log.warn('shop goods table projection unavailable, cannot judge gates, skip burst.');
+}
+
+/**
+ * 配置是在表不可读（占位池）时归一的，现在表恢复了 → 广播 rebuild 重推配置/重建面板。
+ * 只触发一次，直到下次 configure 重新观测；面板早期未挂载时由 core/ui/refresh-buffer 回放。
+ * @returns {boolean} 是否触发了恢复重推
+ */
+function noteRowsRecovery() {
+  if (rowsReadyForCfg || !gameData.cq26ShopRows()) return false;
+  rowsReadyForCfg = true;
+  log.info('shop goods table recovered, reapplying config.');
+  bus.emit(EVT.UI_REFRESH, { rebuild: 'cq26Shop' });
+  return true;
 }
 
 // ── 注册 ──────────────────────────────────────────────────────────────

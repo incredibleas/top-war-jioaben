@@ -188,7 +188,7 @@ extension/
    │     │                   presetpool/rallygrid/queueskills/button/checkbox/note）+ index 注册表 + ctx/row-drag/uid-core 共享核
    │     ├─ welcome.js       启动署名告知页（非模态，不参与任何准入判定）
    │     └─ consts/dom/icon-pos/icon-svg/panel-css  零依赖叶子原语
-   └─ feats/                 功能模块：目录层级对齐面板六类别，71 个 feat 注册点 = 69 个 index.js + system/map 簇的两个独立入口
+   └─ feats/                 功能模块：目录层级对齐面板六类别，72 个 feat 注册点 = 70 个 index.js + system/map 簇的两个独立入口
       ├─ player/            玩家设置（29）：daily-supply / monthly-card / ad-diamond / bounty-quest / auto-coin-collect /
       │                     secret-weapon-drop / one-click-claim / daily-deal / limited-time-offer / shopping-cart /
       │                     vip-daily-gift / decoration-free-gift / birthday-bless / hero-recruit / mail-auto-read /
@@ -197,9 +197,9 @@ extension/
       │                     beast-breed / city-skill / gather-preset（采集编队解锁，隐藏默认项）
       ├─ alliance/          联盟设置（8）：alliance-help / alliance-gift / alliance-science / alliance-behemoth /
       │                     alliance-defender / alliance-rally / alliance-boss（联盟机甲）/ relic-reward
-      ├─ activity/          活动设置（14）：sea-treasure / mecha-treasure / domain-treasure / mask-dance /
-      │                     super-value-gift / red-bag / aureole-slot / city-award / bargain-shop / titan-blessing /
-      │                     floatcar / launch-silo / secret-realm（异能秘境）/ cs-hunt（夺宝奇兵）
+      ├─ activity/          活动设置（15）：sea-treasure / mecha-treasure / domain-treasure / domain-treasure-gift（领域寻宝礼包）/
+      │                     mask-dance / super-value-gift / red-bag / aureole-slot / city-award / bargain-shop /
+      │                     titan-blessing / floatcar / launch-silo / secret-realm（异能秘境）/ cs-hunt（夺宝奇兵）
       ├─ cq26/              CQ26印石赛季（11）：excav（战区宝藏）/ wl-chest（遗失之箱）/ energy-convoy（能量补充车队）/
       │                     ice-shake（急速解冻）/ train（雪原列车）/ shop（霜之密所抢购）/ wl-mine（荒芜冰原矿区）/
       │                     mammoth（猛犸突袭）/ wl-beast（冰原巨熊）/ ark-energy（保卫能量）/ feast（巨兽盛宴）
@@ -599,7 +599,7 @@ npm run publish:dashcam          -- --channel=snapshot [--targets=all]  # dashca
 - 游戏页右下角浮动图标（可拖拽，位置记忆），点开呼出固定尺寸面板（设计宽 570，默认居中显示，可按住标题栏拖动且自动钳制在视口内，切 TAB 后位置/尺寸不变；窄视口随视口收缩）：三端共用 6 个类别（**玩家设置 / 联盟设置 / 活动设置 / CQ26印石 / 战斗设置 / 系统设置**，与 `core/menu.js` 的 `CATEGORIES` 1:1，也与 `feats/` 目录层级对齐）；结构为标题栏（标题 + 钻石胶囊 + 主题/收起）+ 类别 TAB（lg 左栏竖排，窄档顶部横滑）+ 当前类别 pane（组卡子项全档单列网格：标签 + 内联状态 + 勾选）：
   - **玩家设置** — 「基础设置」组（每日补给 / 广告领钻石 / 自动收取金币 / 军火库生产 / 秘密武器空投 / 一键领取 / 每日特惠 / 生日祝福，只出勾选，组内子项把当日次数内联到开关行）；机械制药、玩家点赞、战争之源、卡车争夺、自动下田、自动打野、惧星集结、雷达任务、次元矿洞、异能兽培育、城市技能各自为独立卡片（可展开详细参数）。
   - **联盟设置** — 「基础设置」组（联盟帮助 / 联盟礼物 / 联盟科技 / 联盟守卫 / 联盟保卫战，只出勾选）；联盟集结、联盟机甲、遗迹奖励为独立卡片。
-  - **活动设置** — 「基础设置」组（海上夺宝 / 重装母舰 / 领域寻宝 / 假面舞会，只出勾选）；泰坦祝福、花车空投、占领发射井、异能秘境、夺宝奇兵为独立卡片。
+  - **活动设置** — 「基础设置」组（海上夺宝 / 重装母舰 / 领域寻宝 / 领域寻宝礼包 / 假面舞会 / 超值活动领取 / 红包自动领取 / 摇摇机 / 城市庆典宝箱，只出勾选）；泰坦祝福、花车空投、占领发射井、异能秘境、夺宝奇兵为独立卡片。
   - **CQ26印石** — 「基础设置」组（战区宝藏 / 遗失之箱 / 能量补充车队 / 急速解冻，只出勾选）；雪原列车、霜之密所抢购、荒芜冰原矿区、猛犸突袭、冰原巨熊、保卫能量、巨兽盛宴为独立功能项。**整个类别受活动闸门 `cq26Open` 管**：赛季未开启（含符号投影不可得）时该类别及其二级项置灰不可点，不误导玩家「开了却没跑」。
   - **战斗设置** — 快捷战斗（触屏快捷条显隐三态 + 按钮布局拖拽 + 城皮切换字段）、奉旨出征、自动防御、快速修理。
   - **系统设置** — 运行日志、聊天窗口、全局地图、镜头跳转、自动重连、定时刷新、后台保活、快捷键一览。四张浮层功能卡（聊天窗口/全局地图/镜头跳转/运行日志）标题行带「唤出」按钮与对应快捷键说明（`Ctrl+K`/`Ctrl+M`/`Ctrl+G`/`Ctrl+L`）：点一下直接开对应浮层并收起面板（手机无快捷键时的入口）；聊天窗口/全局地图/镜头跳转未启用时按钮置灰不可点、对应快捷键不响应且不消费事件，取消勾选会关闭已打开的对应浮层；行为日志浮窗（`Ctrl+L`/唤出）独立于系统日志开关与 dashcam 能力，三端恒可用。系统 pane 顺序为：聊天窗口 → 全局地图 → 镜头跳转 → 运行日志卡（默认折叠，卡头启用 checkbox 为系统日志实时上报开关：内含「系统日志」区〔等级四档默认 `debug`、实时上报与端口；实时上报行与端口不随勾选置灰/禁用，iOS 无 dashcam 保持禁用降级〕与「行为日志」区〔说明文案与「清空行为日志」按钮，点击切行内确认后清内存/once/已落盘分块；iOS 仍可用〕）→ 自动重连 → 定时刷新 → 后台保活 → 快捷键一览 → 软件更新卡 → 设置备份卡。软件更新与设置备份**不再弹独立对话框**：更新卡展示版本状态并可检查更新/清除已下载包/立即刷新，刷新与清除在卡内切行内确认；备份卡提供导出/导入入口，导入选文件后在卡内核对文件名、覆盖范围与跨账号提醒，取消/确认均在卡内完成；旧三格系统动作栏（更新/备份/退出）与退出确认弹窗 `#pc-sysdlg` 已移除。系统日志只走浏览器 Console 与 dashcam，不提供面板内诊断视图；行为日志由独立浮窗展示（300 行上限、连续同文案折叠、拖拽缩放几何记忆），与系统日志互不影响。

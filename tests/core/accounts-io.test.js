@@ -11,6 +11,7 @@ import {
   listAccounts,
   mergeRecords,
   normalizeDoc,
+  normalizeQQCode,
   normalizeRecord,
   parseImport,
   parseToken,
@@ -280,17 +281,219 @@ test('formatLastLogin：MM-DD HH:mm，无效值返回空串', () => {
 
 /**
  * 按角色级 token 的 CSV 字段口径拼一枚合法样本（0=serverId 1=platform 4=issuedAt 10=uid）
- * @param {{serverId:number, uid:string, issuedAt?:number}} o
+ * @param {{serverId:number, uid:string, issuedAt?:number, platform?:string}} o
  * @returns {string}
  */
 function makeToken(o) {
   const f = new Array(12).fill('');
   f[0] = String(o.serverId);
-  f[1] = 'webgame';
+  f[1] = o.platform || 'webgame';
   f[4] = String(o.issuedAt || 1797200000000);
   f[10] = o.uid;
   return Buffer.from(f.join(','), 'utf8').toString('base64');
 }
+
+/** @type {string} QQ 登录佐证样本（access_token/openid 非空的 JSON 原文） */
+const QQ_CODE = JSON.stringify({ access_token: 'AT1234567890123456', openid: 'OID123', ret: 0 });
+
+test('normalizeQQCode：仅接受含 access_token/openid 的 JSON 原文', () => {
+  assert.equal(normalizeQQCode('  ' + QQ_CODE + '  '), QQ_CODE);
+  assert.equal(normalizeQQCode('not-json'), '');
+  assert.equal(normalizeQQCode('{"access_token":"AT","ret":0}'), '');
+  assert.equal(normalizeQQCode('{"openid":"OID","ret":0}'), '');
+  assert.equal(normalizeQQCode('null'), '');
+  assert.equal(normalizeQQCode('[]'), '');
+  assert.equal(normalizeQQCode(123), '');
+  assert.equal(
+    normalizeQQCode(JSON.stringify({ access_token: 'a'.repeat(4096), openid: 'o' })),
+    '',
+  );
+});
+
+test('normalizeRecord：webgameqq 保留合法 code，非 QQ 平台或脏值丢弃', () => {
+  const qqToken = makeToken({
+    serverId: 4402,
+    uid: '14179309129759',
+    platform: 'webgameqq',
+  });
+  const rec = normalizeRecord({ serverInfoToken: qqToken, webgameqqCode: ' ' + QQ_CODE + ' ' });
+  assert.equal(rec.platform, 'webgameqq');
+  assert.equal(rec.webgameqqCode, QQ_CODE);
+
+  const noCode = normalizeRecord({ serverInfoToken: qqToken });
+  assert.equal('webgameqqCode' in noCode, false);
+
+  const dirty = normalizeRecord({ serverInfoToken: qqToken, webgameqqCode: 'bad' });
+  assert.equal('webgameqqCode' in dirty, false);
+
+  const other = normalizeRecord({ serverInfoToken: TOKEN_A, webgameqqCode: QQ_CODE });
+  assert.equal('webgameqqCode' in other, false);
+});
+
+test('mergeRecords：导入记录缺 code 时保留旧 code，带新 code 则覆盖', () => {
+  const qqToken = makeToken({
+    serverId: 4402,
+    uid: '14179309129759',
+    platform: 'webgameqq',
+  });
+  const base = normalizeDoc({
+    v: 2,
+    entries: {
+      14179309129759: { serverInfoToken: qqToken, webgameqqCode: QQ_CODE },
+    },
+  });
+  const incoming = normalizeRecord({ serverInfoToken: qqToken });
+  const kept = mergeRecords(base, [incoming], 1000).doc.entries['14179309129759'];
+  assert.equal(kept.webgameqqCode, QQ_CODE);
+
+  const freshCode = JSON.stringify({ access_token: 'AT9999999999999999', openid: 'OID2', ret: 0 });
+  const next = normalizeRecord({ serverInfoToken: qqToken, webgameqqCode: freshCode });
+  const replaced = mergeRecords(base, [next], 2000).doc.entries['14179309129759'];
+  assert.equal(replaced.webgameqqCode, freshCode);
+});
+
+test('updateTokenInDoc：webgameqq 登录补齐/刷新 code，token 未变也算 changed', () => {
+  const qqToken = makeToken({
+    serverId: 4402,
+    uid: '14179309129759',
+    platform: 'webgameqq',
+  });
+  const raw = {
+    v: 2,
+    entries: {
+      14179309129759: {
+        serverInfoToken: qqToken,
+        platform: 'webgameqq',
+        lastLoginTime: 1797200000000,
+      },
+    },
+  };
+  const first = updateTokenInDoc(raw, qqToken, 1797300000000, QQ_CODE);
+  assert.equal(first.changed, true);
+  assert.equal(first.doc.entries['14179309129759'].webgameqqCode, QQ_CODE);
+
+  const same = updateTokenInDoc(first.doc, qqToken, 1797300000000, QQ_CODE);
+  assert.equal(same.changed, false);
+  assert.equal(same.doc, null);
+
+  const freshCode = JSON.stringify({ access_token: 'AT9999999999999999', openid: 'OID2', ret: 0 });
+  const codeOnly = updateTokenInDoc(first.doc, qqToken, 1797300000000, freshCode);
+  assert.equal(codeOnly.changed, true);
+  assert.equal(codeOnly.doc.entries['14179309129759'].webgameqqCode, freshCode);
+
+  const noCode = updateTokenInDoc(codeOnly.doc, qqToken, 1797400000000);
+  assert.equal(noCode.changed, false);
+  assert.equal(noCode.doc, null);
+
+  const freshToken = makeToken({
+    serverId: 4402,
+    uid: '14179309129759',
+    platform: 'webgameqq',
+    issuedAt: 1797200000001,
+  });
+  const rotated = updateTokenInDoc(codeOnly.doc, freshToken, 1797400000000);
+  assert.equal(rotated.changed, true);
+  assert.equal(rotated.doc.entries['14179309129759'].serverInfoToken, freshToken);
+  assert.equal(rotated.doc.entries['14179309129759'].webgameqqCode, freshCode);
+});
+
+test('updateTokenInDoc：非 webgameqq 平台忽略 code 参数', () => {
+  const webToken = makeToken({ serverId: 4402, uid: '14179309129759', platform: 'webgame' });
+  const raw = {
+    v: 2,
+    entries: {
+      14179309129759: { serverInfoToken: TOKEN_A, platform: 'webgame' },
+    },
+  };
+  const r = updateTokenInDoc(raw, webToken, 1797300000000, QQ_CODE);
+  assert.equal(r.changed, true);
+  assert.equal('webgameqqCode' in r.doc.entries['14179309129759'], false);
+});
+
+test('serializeAccount：带 webgameqqCode 时一并导出并可导入还原', () => {
+  const qqToken = makeToken({
+    serverId: 4402,
+    uid: '14179309129759',
+    platform: 'webgameqq',
+  });
+  const rec = normalizeRecord({
+    name: '主号',
+    serverInfoToken: qqToken,
+    webgameqqCode: QQ_CODE,
+    lastLoginTime: 1796316000000,
+  });
+  const out = serializeAccount(rec, 1796400000000);
+  assert.equal(out.webgameqqCode, QQ_CODE);
+  assert.equal(out.platform, 'webgameqq');
+
+  const imported = parseImport(JSON.stringify({ v: 2, entries: { 14179309129759: out } }));
+  assert.equal(imported.records[0].webgameqqCode, QQ_CODE);
+
+  const webOut = serializeAccount(normalizeRecord({ serverInfoToken: TOKEN_A }), 1796400000000);
+  assert.equal('webgameqqCode' in webOut, false);
+});
+
+test('parseImport：Android 扁平导出附带 topwar_app_webgameqqCode 时挂到 webgameqq 记录', () => {
+  const qqToken = makeToken({
+    serverId: 4402,
+    uid: '14179309129759',
+    platform: 'webgameqq',
+  });
+  const r = parseImport(
+    JSON.stringify({
+      topwar_app_serverToken: qqToken,
+      topwar_app_webgameqqCode: QQ_CODE,
+    }),
+  );
+  assert.equal(r.kind, 'records');
+  assert.equal(r.records.length, 1);
+  assert.equal(r.records[0].platform, 'webgameqq');
+  assert.equal(r.records[0].webgameqqCode, QQ_CODE);
+});
+
+test('parseImport：扁平多键只给 canonical QQ 记录挂 code，非 QQ token 不挂', () => {
+  const canonical = makeToken({
+    serverId: 4402,
+    uid: '14179309129759',
+    platform: 'webgameqq',
+  });
+  const alias = makeToken({
+    serverId: 3828,
+    uid: '11981629951662',
+    platform: 'webgameqq',
+  });
+  const r = parseImport(
+    JSON.stringify({
+      topwar_ios_serverToken: alias,
+      topwar_app_serverToken: canonical,
+      topwar_app_webgameqqCode: QQ_CODE,
+    }),
+  );
+  const byUid = new Map(r.records.map((rec) => [rec.uid, rec]));
+  assert.equal(byUid.get('14179309129759').webgameqqCode, QQ_CODE);
+  assert.equal('webgameqqCode' in byUid.get('11981629951662'), false);
+
+  const nonQQ = parseImport(
+    JSON.stringify({
+      topwar_app_serverToken: TOKEN_B,
+      topwar_app_webgameqqCode: QQ_CODE,
+    }),
+  );
+  assert.equal('webgameqqCode' in nonQQ.records[0], false);
+});
+
+test('parseImport：扁平 JSON 混入非 token/QQ 键仍判无法识别', () => {
+  assert.throws(
+    () =>
+      parseImport(
+        JSON.stringify({
+          topwar_app_serverToken: TOKEN_B,
+          extra: 'x',
+        }),
+      ),
+    /无法识别格式/,
+  );
+});
 
 test('updateTokenInDoc：登录回写刷新已存在账号的 token 与登录时间，名/兄弟记录不动', () => {
   const fresh = makeToken({ serverId: 4402, uid: '14179309129759', issuedAt: 1797200000000 });

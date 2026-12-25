@@ -374,7 +374,7 @@ function persistMirror() {
   if (!mirrorLoaded) return;
   Promise.resolve(
     storage.data.set(MIRROR_NAME, {
-      date: todayStr(),
+      date: mirrorDay,
       byItem: todayByItem,
       insts: mirrorInstIds.slice(-BLACKLIST_MAX),
     }),
@@ -665,6 +665,7 @@ function onUserDataPush(ev) {
   if (!aliveFn()) return;
   var d = safeParse(ev && ev.data) || {};
   if (d.danceRec == null && d.myReceiveDance == null) return;
+  rollDayIfNeeded(); // 跨 0 点后的权威推送先收敛到今日，避免并入昨日镜像再被 roll 清掉
   var n = 0;
   var rec = d.danceRec || {};
   for (var k in rec) {
@@ -902,6 +903,7 @@ async function claimOne(cand) {
       }
     : await locateCityReward(cand.x, cand.y, cand.pid, dst);
   if (!memo.hit && !aliveFn()) return;
+  rollDayIfNeeded(); // 901 在飞跨 0 点：后续判重/记账按今日镜像
   if (res.kind !== 'ok') {
     // 只对「结论可翻转」的失败回填重试：`no-reward`（那城此刻就是没宝箱）与 `rejected`
     // （服务器明确业务拒绝）都是确定结论，重试只会把无效 901 放大 CLAIM_RETRY_MAX 倍、
@@ -1001,6 +1003,7 @@ async function claimOne(cand) {
   );
   if (threw) return;
   if (!aliveFn()) return;
+  rollDayIfNeeded(); // 2503 在飞跨 0 点：成功/拒绝都按今日镜像记账与拉黑
   if (!ret || !ret.ok) {
     // 可预期的业务拒（射程/名额/次数）走 info，不刷 warn；随即当日拉黑，一个实例只撞一次墙
     var raw = String((ret && ret.data) == null ? '' : ret.data).trim();
@@ -1196,6 +1199,7 @@ reactor.register({
       get: function () {
         // 权威与镜像都拿不到时不谎报 0（登录期是否全量下发未实证，见 maskDanceState 注释）
         if (!mirrorLoaded && !gameData.maskDanceState()) return '—';
+        rollDayIfNeeded(); // 读路径懒式跨日收敛：0 点驻留面板不显昨日镜像
         // 无分母：限额逐道具口径，daily_limit 全局求和是编造的总上限（见 register 注释）
         return dailyText(claimedCount());
       },

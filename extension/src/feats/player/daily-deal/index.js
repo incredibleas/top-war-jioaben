@@ -313,7 +313,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.dailyDeal',
   symbols: ['dataCenter'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: { enabled: false },
   fields: [

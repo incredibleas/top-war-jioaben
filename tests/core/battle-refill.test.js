@@ -1,6 +1,6 @@
 // battle.js「缺格补兵 autoFill / 英雄闸 heroStatus」单测（docs/core/battle.md §3.1/§5/§6 的可执行契约）。
-// 覆盖：① 未调 autoFill 零回归；② 空缺格用本队军种最高级补满；③ 规格表缺失回落旧口径（默认排除雷神，
-// allowThor 显式覆盖时参与）；④ 无英雄不设军种优先、按全局参考照常补；④b 雷神默认按预设顶部推导
+// 覆盖：① 默认开启与显式关闭/覆盖；② 空缺格用本队军种最高级补满；③ 规格表缺失默认排除雷神，
+// allowThor 显式覆盖时参与；④ 无英雄不设军种优先、按全局参考照常补；④b 雷神默认按预设顶部推导
 // （不设等级封顶：取同军种最高等级可派兵，顶部是雷神才默认允许雷神，跨军种/无英雄取各自最高级）；⑤ minimal 与满编快照不受影响；
 // ⑥ heroStatus 可派差集五形态；
 // ⑦ 军种投票（票数/平票比战力/再平按军种号）；⑧ 本队军种无兵跨军种兜底（cross=true）；
@@ -31,12 +31,29 @@ const world = {
   heroPower: {},
   /** @type {number} 重算器单格容量（发满语义的上限） */
   cellCap: 100,
+  /** @type {number} 狂鲨军阵补位格(pos30)容量（0=无补位容量/非狂鲨） */
+  extraCap: 0,
+  /** @type {Object<number, boolean>} 在途军阵：formationV2 → true */
+  formationMarching: {},
+  /** @type {Object<number, boolean>} 预设槽号(0 起) → 军阵 formationV2 */
+  presetFormationV2: {},
+  /** @type {boolean} true=重算器不可用（marchStorage 探针拿不到实例，走降级过滤） */
+  recalcUnavailable: false,
+  /** @type {boolean} true=假重算器不按在途军阵清 formationV2（专测 build 本地兜底清 extraArmy） */
+  recalcKeepFormation: false,
+  /** @type {number} 第 N 次 checkPreMarchExtraList 调用抛错（0=不注入失败；用于中途 recalc 失败回滚） */
+  recalcFailAt: 0,
+  /** @type {number} checkPreMarchExtraList 调用计数（resetWorld 清零） */
+  recalcCalls: 0,
 };
 
 /** PresetMarchController.instance 形态的固定壳（读 world.presets） */
 const presetCtlShell = {
   getPreMarchByIndex(index) {
     return world.presets[index] || null;
+  },
+  getFormationV2ByIndex(index) {
+    return world.presetFormationV2[index] || 0;
   },
 };
 
@@ -51,20 +68,36 @@ const tableShell = {
 /**
  * 重算器假实现（checkPreMarchExtraList 语义）：兵池是**单次调用的局部副本**（重算只读、不改写游戏数据），
  * 按传入数组序逐格扣池、发满到格容量（min(cellCap, 可派数)），num<=0 / 可派 0 的条目被剔；
+ * 补位格 pos30：entry.extraArmy 存在且有军阵补位名额(world.extraCap)时按 min(extraCap, 可派数) 发满，
+ * 无容量/兵在外则置 null；军阵在途（checkMarch=true 且 world.formationMarching）时 formationV2 打回 0；
  * checkMarch=true 时把 heroIds 截断为可派名单。不自己排序——数组序就是 battle.js 承诺的 pos 升序。
  */
 const marchStorageShell = {
   getMaxCoutByPos(pos, formationV2, heroIds) {
+    if (pos === 30) return formationV2 && world.extraCap > 0 ? world.extraCap : 0;
     return world.readCapacity(pos, formationV2, heroIds);
   },
   checkPreMarchExtraList(entries, opts) {
+    world.recalcCalls += 1;
+    if (world.recalcFailAt > 0 && world.recalcCalls >= world.recalcFailAt) {
+      throw new Error('fake recalc failure');
+    }
     const checkMarch = !opts || opts.checkMarch !== false;
     const can =
       checkMarch && world.heroCtl
         ? new Set(world.heroCtl.getHaveHeroCanMarchList().map((h) => h && h._id))
         : null;
+    const pool = Object.assign({}, world.pool);
     entries.forEach((entry) => {
-      const pool = Object.assign({}, world.pool);
+      if (
+        !world.recalcKeepFormation &&
+        checkMarch &&
+        entry.formationV2 > 0 &&
+        world.formationMarching &&
+        world.formationMarching[entry.formationV2]
+      ) {
+        entry.formationV2 = 0;
+      }
       const out = [];
       (entry.armyInfo || []).forEach((a) => {
         if ((a.num | 0) <= 0) return; // 预设空格不参与重算（与游戏侧一致，整条被剔）
@@ -75,6 +108,16 @@ const marchStorageShell = {
         out.push({ armyId: a.armyId, num: take, pos: a.pos, heroCap: a.heroCap || 0 });
       });
       entry.armyInfo = out;
+      if (entry.extraArmy && entry.extraArmy.armyId) {
+        const avail = pool[entry.extraArmy.armyId] | 0;
+        const take = entry.formationV2 && world.extraCap > 0 ? Math.min(world.extraCap, avail) : 0;
+        if (take > 0) {
+          pool[entry.extraArmy.armyId] = avail - take;
+          entry.extraArmy = { armyId: entry.extraArmy.armyId, armyNum: take };
+        } else {
+          entry.extraArmy = null;
+        }
+      }
       if (can) entry.heroIds = (entry.heroIds || []).filter((id) => can.has(id));
     });
   },
@@ -113,17 +156,31 @@ globalThis.__require = function (name) {
     case 'HeroController':
       return { HeroController: { getInstance: () => world.heroCtl } };
     case 'MarchStorageController':
-      return { MarchStorageController: { getInstance: () => marchStorageShell } };
+      return {
+        MarchStorageController: {
+          getInstance: () => (world.recalcUnavailable ? null : marchStorageShell),
+        },
+      };
     case 'TableManager':
       return { TABLE: tableShell };
     case 'TableName':
       return { TableName: {} };
+    case 'FightFormationAdvController':
+      return {
+        default: {
+          Instance: {
+            getAdvFormationMarching: (code) =>
+              !!(world.formationMarching && world.formationMarching[code]),
+          },
+        },
+      };
     default:
       return null;
   }
 };
 
-const { Battle } = await import('../../extension/src/core/battle.js');
+const { Battle, marchTroopCount } = await import('../../extension/src/core/battle.js');
+const { reprobe } = await import('../../extension/src/core/acl-engine.js');
 
 /** 重置假游戏态（用例隔离） */
 function resetWorld() {
@@ -136,6 +193,14 @@ function resetWorld() {
   world.heroPower = {};
   world.cellCap = 100;
   world.readCapacity = () => world.cellCap;
+  world.extraCap = 0;
+  world.formationMarching = {};
+  world.presetFormationV2 = {};
+  world.recalcUnavailable = false;
+  world.recalcKeepFormation = false;
+  world.recalcFailAt = 0;
+  world.recalcCalls = 0;
+  reprobe('MarchStorageController.instance');
 }
 
 /**
@@ -164,13 +229,14 @@ function army(armyId, o) {
  * 造一份预设（PresetMarchController.getPreMarchByIndex 的返回形态）。
  * @param {{armyId:number, num:number, pos:number}[]} armys 战斗预设（pos 为 grid 0..8）
  * @param {number[]} heroIds 预设英雄
+ * @param {object|object[]|null} [extraArmy] 预设补位兵（原样存进 extraArmy，可为 Armys 风格数组或接口风格对象）
  * @returns {object}
  */
-function preset(armys, heroIds) {
+function preset(armys, heroIds, extraArmy) {
   return {
     Armys: armys.map((a) => ({ ArmyId: a.armyId, Num: a.num, Pos: a.pos })),
     HeroIds: heroIds.slice(),
-    extraArmy: null,
+    extraArmy: extraArmy || null,
   };
 }
 
@@ -316,8 +382,8 @@ test('不满换兵：雷神候选受两类雷神识别约束', () => {
   assert.equal(build(80, true).armyListNew[0].armyId, 15);
 });
 
-// ── ① 零回归：未调 autoFill() ─────────────────────────────────────────
-test('未调 autoFill()：校准载荷保持原状，不挂 autoFillInfo', () => {
+// ── ① 默认开启补位 / 显式关闭零回归 ─────────────────────────────────
+test('adjust() 默认开启统一补位：挂 autoFillInfo；adjust({autoFill:false}) 零补位且不挂', () => {
   resetWorld();
   world.presets = [
     preset(
@@ -342,7 +408,34 @@ test('未调 autoFill()：校准载荷保持原状，不挂 autoFillInfo', () =>
   assert.equal(d.presetHasHeroes, true);
   assert.deepEqual(d.presetHeroIds, [1]);
   assert.deepEqual(d.extraArmy, {});
-  assert.ok(!('autoFillInfo' in d), '未调 autoFill() 不得挂 autoFillInfo');
+  assert.deepEqual(d.autoFillInfo, { branch: 0, filled: [], skipped: [] });
+
+  const off = new Battle().plan().preset(1).adjust({ autoFill: false }).build();
+  assert.deepEqual(off.armyListNew, d.armyListNew);
+  assert.deepEqual(off.extraArmy, {});
+  assert.ok(!('autoFillInfo' in off), 'autoFill:false 不得挂 autoFillInfo');
+
+  world.pool[12] = 0;
+  world.armies.push(army(13, { level: 9 }));
+  world.pool[13] = 100;
+  const refilled = [
+    { pos: 1, armyId: 11, armyNum: 100 },
+    { pos: 2, armyId: 13, armyNum: 100 },
+  ];
+  assert.deepEqual(new Battle().plan().preset(1).adjust().build().armyListNew, refilled);
+  assert.deepEqual(new Battle().plan().preset(1).adjust({ autoFill: false }).build().armyListNew, [
+    { pos: 1, armyId: 11, armyNum: 100 },
+  ]);
+  for (const plan of [
+    new Battle().plan().preset(1).adjust({ autoFill: false }).autoFill(),
+    new Battle().plan().preset(1).autoFill().adjust({ autoFill: false }),
+  ]) {
+    assert.deepEqual(
+      plan.build().armyListNew,
+      refilled,
+      '显式 autoFill() 覆盖关闭，与链式顺序无关',
+    );
+  }
 });
 
 // ── ② 空缺格 → 本队军种最高级、发满 ──────────────────────────────────
@@ -743,4 +836,443 @@ test('多格空缺：按 pos 升序逐格定案（后格只能吃剩余），重
     skipped: [],
   });
   assert.deepEqual(build().armyListNew, d.armyListNew, '同一 fake 重复 build 结果确定');
+});
+
+// ── ⑪ 补位格 pos30：统一补位（仅预设已配置 + 有补位容量 + 被剔空时） ─────
+test('grid 满 + 接口形态补位格空缺 → 补 pos30（extraArmy live 发满，filled.pos=30）', () => {
+  resetWorld();
+  world.presets = [preset([{ armyId: 11, num: 100, pos: 0 }], [1], { armyId: 12, armyNum: 100 })];
+  world.presetFormationV2 = { 0: 9001 };
+  world.extraCap = 30;
+  world.armies = [
+    army(11, { level: 4, power: 10 }),
+    army(12, { level: 4, power: 20 }),
+    army(13, { level: 4, power: 30 }),
+  ];
+  world.pool = { 11: 100, 12: 0, 13: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    11: specRow(101, 4),
+    12: specRow(101, 4),
+    13: specRow(101, 4),
+  });
+
+  const d = new Battle().plan().preset(1).adjust().build();
+  assert.deepEqual(d.armyListNew, [{ pos: 1, armyId: 11, armyNum: 100 }]);
+  assert.deepEqual(d.extraArmy, { armyId: 13, armyNum: 30 });
+  assert.deepEqual(d.autoFillInfo, {
+    branch: 101,
+    filled: [{ pos: 30, armyId: 13, cross: false }],
+    skipped: [],
+  });
+  assert.equal(d.formationV2, 9001);
+
+  const off = new Battle().plan().preset(1).adjust({ autoFill: false }).build();
+  assert.deepEqual(off.extraArmy, {});
+  assert.ok(!('autoFillInfo' in off));
+  world.pool[12] = 15;
+  const original = new Battle().plan().preset(1).adjust().build();
+  assert.deepEqual(original.extraArmy, { armyId: 12, armyNum: 15 });
+  assert.deepEqual(original.autoFillInfo, { branch: 0, filled: [], skipped: [] });
+});
+
+test('九宫格与补位格同时空缺：先九宫格（pos 升序）后补位格，live 采纳补位容量上限', () => {
+  resetWorld();
+  world.presets = [
+    preset(
+      [
+        { armyId: 11, num: 100, pos: 0 },
+        { armyId: 12, num: 100, pos: 1 },
+      ],
+      [1],
+      [{ ArmyId: 14, Pos: 30, Num: 100 }],
+    ),
+  ];
+  world.presetFormationV2 = { 0: 9001 };
+  world.extraCap = 20; // 小于预设/配置数量 100 → 采纳 live 20
+  world.armies = [
+    army(11, { level: 5, power: 5 }),
+    army(12, { level: 4, power: 4 }),
+    army(14, { level: 3, power: 3 }),
+    army(21, { type: 101, level: 5, power: 30 }),
+    army(22, { type: 101, level: 4, power: 20 }),
+    army(23, { type: 101, level: 3, power: 10 }),
+  ];
+  world.pool = { 11: 0, 12: 0, 14: 0, 21: 100, 22: 100, 23: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    11: specRow(101, 5),
+    12: specRow(101, 4),
+    14: specRow(101, 3),
+  });
+
+  const d = new Battle().plan().preset(1).adjust().build();
+  assert.deepEqual(d.armyListNew, [
+    { pos: 1, armyId: 21, armyNum: 100 },
+    { pos: 2, armyId: 22, armyNum: 100 },
+  ]);
+  assert.deepEqual(d.extraArmy, { armyId: 23, armyNum: 20 });
+  assert.deepEqual(d.autoFillInfo, {
+    branch: 101,
+    filled: [
+      { pos: 1, armyId: 21, cross: false },
+      { pos: 2, armyId: 22, cross: false },
+      { pos: 30, armyId: 23, cross: false },
+    ],
+    skipped: [],
+  });
+  assert.equal(marchTroopCount(d), 220);
+});
+
+test('补位参考含 extraRaw：更高等级的普通补位兵盖过九宫格雷神顶部，仍排除雷神候选', () => {
+  resetWorld();
+  world.presets = [
+    preset(
+      [
+        { armyId: 11, num: 100, pos: 0 },
+        { armyId: 12, num: 100, pos: 1 },
+      ],
+      [1],
+      [{ ArmyId: 14, Pos: 30, Num: 100 }],
+    ),
+  ];
+  world.armies = [
+    army(11, { level: 5, power: 10 }),
+    army(12, { level: 4, power: 5 }),
+    army(13, { level: 15, power: 20 }),
+    army(91, { level: 18, power: 99, thor: true }),
+  ];
+  world.pool = { 11: 100, 12: 0, 13: 100, 91: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    11: specRow(101, 5, true),
+    12: specRow(101, 4),
+    14: specRow(101, 20),
+  });
+
+  const d = new Battle().plan().preset(1).adjust().build();
+  // 若只看九宫格，顶部为雷神 → 91 优先；计入普通补位兵后只允许普通候选 13。
+  assert.deepEqual(d.autoFillInfo, {
+    branch: 101,
+    filled: [{ pos: 2, armyId: 13, cross: false }],
+    skipped: [],
+  });
+});
+
+test('补位参考含 extraRaw：补位兵本身是雷神 → 雷神准入（对象形 extraArmy 字段名兼容）', () => {
+  resetWorld();
+  world.presets = [
+    preset(
+      [
+        { armyId: 11, num: 100, pos: 0 },
+        { armyId: 12, num: 100, pos: 1 },
+      ],
+      [1],
+      { armyId: 14, armyNum: 100 }, // 接口风格对象形态
+    ),
+  ];
+  world.armies = [
+    army(11, { level: 5, power: 10 }),
+    army(12, { level: 4, power: 5 }),
+    army(13, { level: 15, power: 20 }),
+    army(91, { level: 18, power: 99, thor: true }),
+  ];
+  world.pool = { 11: 100, 12: 0, 13: 100, 91: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    11: specRow(101, 5),
+    12: specRow(101, 4),
+    14: specRow(101, 25, true),
+  });
+
+  const d = new Battle().plan().preset(1).adjust().build();
+  assert.deepEqual(d.autoFillInfo, {
+    branch: 101,
+    filled: [{ pos: 2, armyId: 91, cross: false }],
+    skipped: [],
+  });
+});
+
+test('补位格军种优先：先补原补位兵军种，等级/战力更高的其它军种排后', () => {
+  resetWorld();
+  world.presets = [
+    preset([{ armyId: 11, num: 100, pos: 0 }], [1], [{ ArmyId: 14, Pos: 30, Num: 100 }]),
+  ];
+  world.presetFormationV2 = { 0: 9001 };
+  world.extraCap = 40;
+  world.armies = [
+    army(11, { type: 101, level: 5, power: 10 }),
+    army(14, { type: 201, level: 20, power: 5 }),
+    army(71, { type: 201, level: 15, power: 50 }),
+    army(72, { type: 301, level: 19, power: 120 }),
+    army(73, { type: 101, level: 9, power: 99 }),
+  ];
+  world.pool = { 11: 100, 14: 0, 71: 100, 72: 100, 73: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    11: specRow(101, 5),
+    14: specRow(201, 20),
+  });
+
+  const d = new Battle().plan().preset(1).adjust().build();
+  assert.deepEqual(d.extraArmy, { armyId: 71, armyNum: 40 });
+  assert.deepEqual(d.autoFillInfo.filled, [{ pos: 30, armyId: 71, cross: false }]);
+});
+
+test('预设未配置的格/补位格不补：有容量也不凭空补', () => {
+  resetWorld();
+  world.presets = [preset([{ armyId: 11, num: 100, pos: 0 }], [1], null)];
+  world.presetFormationV2 = { 0: 9001 };
+  world.extraCap = 30;
+  world.armies = [army(11, { level: 5 }), army(13, { level: 4 })];
+  world.pool = { 11: 100, 13: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({ 11: specRow(101, 5) });
+
+  const d = new Battle().plan().preset(1).adjust().build();
+  assert.deepEqual(d.armyListNew, [{ pos: 1, armyId: 11, armyNum: 100 }], '未配置的 8 个格不补');
+  assert.deepEqual(d.extraArmy, {}, '未配置补位兵不补');
+  assert.deepEqual(d.autoFillInfo, { branch: 0, filled: [], skipped: [] });
+});
+
+test('extraCap=0 与军阵在途：不尝试补位格、不写 skipped=30', () => {
+  // extraCap=0（非狂鲨）
+  resetWorld();
+  world.presets = [
+    preset([{ armyId: 11, num: 100, pos: 0 }], [1], [{ ArmyId: 14, Pos: 30, Num: 100 }]),
+  ];
+  world.presetFormationV2 = { 0: 9001 };
+  world.extraCap = 0;
+  world.armies = [army(11, { level: 5 }), army(14, { level: 4 }), army(13, { level: 4 })];
+  world.pool = { 11: 100, 14: 0, 13: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    11: specRow(101, 5),
+    14: specRow(101, 4),
+  });
+
+  let d = new Battle().plan().preset(1).adjust().build();
+  assert.deepEqual(d.extraArmy, {});
+  assert.deepEqual(d.autoFillInfo, { branch: 0, filled: [], skipped: [] });
+
+  // 军阵在途 → 重算器把 formationV2 打回 0 → 补位名额视为 0
+  resetWorld();
+  world.presets = [
+    preset([{ armyId: 11, num: 100, pos: 0 }], [1], [{ ArmyId: 14, Pos: 30, Num: 100 }]),
+  ];
+  world.presetFormationV2 = { 0: 9001 };
+  world.extraCap = 30;
+  world.formationMarching = { 9001: true };
+  world.armies = [army(11, { level: 5 }), army(14, { level: 4 }), army(13, { level: 4 })];
+  world.pool = { 11: 100, 14: 0, 13: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    11: specRow(101, 5),
+    14: specRow(101, 4),
+  });
+
+  d = new Battle().plan().preset(1).adjust().build();
+  assert.equal(d.formationV2, 0);
+  assert.deepEqual(d.extraArmy, {});
+  assert.deepEqual(d.autoFillInfo, { branch: 0, filled: [], skipped: [] });
+});
+
+test('候选全部失败：skipped=[30]，九宫格补位保留；未尝试候选不刷 skipped', () => {
+  resetWorld();
+  world.presets = [
+    preset(
+      [
+        { armyId: 11, num: 100, pos: 0 },
+        { armyId: 12, num: 100, pos: 1 },
+      ],
+      [1],
+      [{ ArmyId: 14, Pos: 30, Num: 100 }],
+    ),
+  ];
+  world.presetFormationV2 = { 0: 9001 };
+  world.extraCap = 20;
+  world.armies = [
+    army(11, { level: 4, power: 30 }),
+    army(12, { level: 4, power: 20 }),
+    army(14, { level: 4, power: 10 }),
+    army(13, { level: 4, power: 40 }),
+  ];
+  world.pool = { 11: 100, 12: 0, 14: 0, 13: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    11: specRow(101, 4),
+    12: specRow(101, 4),
+    14: specRow(101, 4),
+  });
+
+  const d = new Battle().plan().preset(1).adjust().build();
+  assert.deepEqual(d.armyListNew, [
+    { pos: 1, armyId: 11, armyNum: 100 },
+    { pos: 2, armyId: 13, armyNum: 100 },
+  ]);
+  assert.deepEqual(d.extraArmy, {});
+  assert.deepEqual(d.autoFillInfo, {
+    branch: 101,
+    filled: [{ pos: 2, armyId: 13, cross: false }],
+    skipped: [30],
+  });
+});
+
+test('补位格试配中途 recalc 失败：回滚到补位前快照（fail closed）', () => {
+  resetWorld();
+  world.presets = [
+    preset(
+      [
+        { armyId: 11, num: 100, pos: 0 },
+        { armyId: 12, num: 100, pos: 1 },
+      ],
+      [1],
+      [{ ArmyId: 14, Pos: 30, Num: 100 }],
+    ),
+  ];
+  world.presetFormationV2 = { 0: 9001 };
+  world.extraCap = 20;
+  world.armies = [
+    army(11, { level: 4, power: 30 }),
+    army(12, { level: 4, power: 20 }),
+    army(14, { level: 4, power: 10 }),
+    army(13, { level: 4, power: 40 }),
+  ];
+  world.pool = { 11: 100, 12: 0, 14: 0, 13: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    11: specRow(101, 4),
+    12: specRow(101, 4),
+    14: specRow(101, 4),
+  });
+  world.recalcFailAt = 3; // 1=首次校准；2=九宫格补位试配；3=补位格试配 → 失败
+
+  const d = new Battle().plan().preset(1).adjust().build();
+  assert.deepEqual(d.armyListNew, [{ pos: 1, armyId: 11, armyNum: 100 }], '九宫格补位也被回滚');
+  assert.deepEqual(d.extraArmy, {});
+  assert.deepEqual(d.autoFillInfo, { branch: 0, filled: [], skipped: [] });
+  assert.equal(d.formationV2, 9001);
+});
+
+test('九宫格无候选但补位格有候选仍能补；只有补位兵时 marchTroopCount 不为 0', () => {
+  resetWorld();
+  world.presets = [
+    preset([{ armyId: 51, num: 100, pos: 0 }], [1], [{ ArmyId: 60, Pos: 30, Num: 100 }]),
+  ];
+  world.presetFormationV2 = { 0: 9001 };
+  world.extraCap = 50;
+  world.armies = [
+    army(51, { type: 101, level: 10, power: 10 }),
+    army(60, { type: 201, level: 30, power: 10, thor: true }),
+    army(61, { type: 201, level: 35, power: 50, thor: true }),
+  ];
+  world.pool = { 51: 0, 60: 0, 61: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    51: specRow(101, 10),
+    60: specRow(201, 30, true),
+  });
+
+  const d = new Battle().plan().preset(1).adjust().build();
+  assert.deepEqual(d.armyListNew, []);
+  assert.deepEqual(d.extraArmy, { armyId: 61, armyNum: 50 });
+  assert.deepEqual(d.autoFillInfo, {
+    branch: 101,
+    filled: [{ pos: 30, armyId: 61, cross: false }],
+    skipped: [],
+  });
+  assert.equal(marchTroopCount(d), 50);
+});
+
+test('B1 build 本地兜底清军阵时同步清 out.extraArmy', () => {
+  resetWorld();
+  world.recalcKeepFormation = true; // 模拟重算器未校验在途军阵，走 build 本地 guard
+  world.presets = [
+    preset([{ armyId: 11, num: 100, pos: 0 }], [1], [{ ArmyId: 14, Pos: 30, Num: 40 }]),
+  ];
+  world.presetFormationV2 = { 0: 9001 };
+  world.extraCap = 30;
+  world.formationMarching = { 9001: true };
+  world.armies = [army(11, { level: 5 }), army(14, { level: 4 })];
+  world.pool = { 11: 100, 14: 100 };
+  world.heroMarchable = [{ _id: 1 }];
+  world.tables = { hero: { 1: { army_type: 101, power: 10 } } };
+  armyTable({
+    11: specRow(101, 5),
+    14: specRow(101, 4),
+  });
+
+  const d = new Battle().plan().preset(1).adjust().build();
+  assert.equal(d.formationV2, 0);
+  assert.deepEqual(d.extraArmy, {});
+});
+
+test('B2 filterFallback：军阵在途清 extraArmy；按 remaining 扣减截断', () => {
+  const fallbackBuild = (setup) => {
+    resetWorld();
+    setup();
+    world.recalcUnavailable = true;
+    reprobe('MarchStorageController.instance');
+    return new Battle().plan().preset(1).adjust().build();
+  };
+
+  // 军阵在途 → formationV2=0 + extraArmy {}
+  let d = fallbackBuild(() => {
+    world.presets = [
+      preset([{ armyId: 11, num: 100, pos: 0 }], [1], [{ ArmyId: 14, Pos: 30, Num: 40 }]),
+    ];
+    world.presetFormationV2 = { 0: 9001 };
+    world.formationMarching = { 9001: true };
+    world.pool = { 11: 100, 14: 100 };
+    world.heroMarchable = [{ _id: 1 }];
+  });
+  assert.equal(d.recalcDegraded, true);
+  assert.equal(d.formationV2, 0);
+  assert.deepEqual(d.extraArmy, {});
+
+  // 同兵种：九宫格扣完 remaining → 补位格不能再发
+  d = fallbackBuild(() => {
+    world.presets = [
+      preset([{ armyId: 11, num: 100, pos: 0 }], [1], [{ ArmyId: 11, Pos: 30, Num: 30 }]),
+    ];
+    world.presetFormationV2 = { 0: 9001 };
+    world.pool = { 11: 60 };
+    world.heroMarchable = [{ _id: 1 }];
+  });
+  assert.deepEqual(d.armyListNew, [{ pos: 1, armyId: 11, armyNum: 60 }]);
+  assert.deepEqual(d.extraArmy, {});
+
+  // 异兵种：按 remaining 截断补位兵数量
+  d = fallbackBuild(() => {
+    world.presets = [
+      preset([{ armyId: 11, num: 100, pos: 0 }], [1], [{ ArmyId: 14, Pos: 30, Num: 40 }]),
+    ];
+    world.presetFormationV2 = { 0: 9001 };
+    world.pool = { 11: 100, 14: 15 };
+    world.heroMarchable = [{ _id: 1 }];
+  });
+  assert.deepEqual(d.extraArmy, { armyId: 14, armyNum: 15 });
+});
+
+test('B3 marchTroopCount：armyListNew 之和 + extraArmy.armyNum', () => {
+  assert.equal(marchTroopCount(null), 0);
+  assert.equal(marchTroopCount({ armyListNew: [], extraArmy: {} }), 0);
+  assert.equal(
+    marchTroopCount({
+      armyListNew: [{ armyNum: 30 }, { armyNum: 20 }],
+      extraArmy: { armyId: 14, armyNum: 15 },
+    }),
+    65,
+  );
 });

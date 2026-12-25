@@ -52,7 +52,7 @@ import { createLog } from '../../../core/log.js';
 import { reactor } from '../../../core/reactor.js';
 import { gameData } from '../../../core/game-api.js';
 import { storage } from '../../../core/storage.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { march } from '../../../core/march.js';
 import { createCycle } from '../../../core/cycle.js';
 import { battlePresetOptions } from '../../../core/preset-label.js';
@@ -365,6 +365,19 @@ function rolloverState(nowSec) {
   startLoad();
 }
 
+/**
+ * 面板「今日巨熊」取值：每只当日只打一次 ⇒ 只数即次数；取持久化的 doneSet（跨页面重载不丢），不再用会归零的内存计数。
+ * 读前踢一次跳日归零（同 auto-hunt todayText 口径）：0 点驻留面板或停拍时读路径即可收敛到新一天；
+ * 仅在 CQ26 开放且服务器时刻有效时调用 rolloverState（同拍幂等，同日早退不落盘）。
+ * @returns {string}
+ */
+function todayText() {
+  if (!gameData.cq26IsOpen()) return '—';
+  var nowSec = Math.floor(gameData.serverTime() || 0);
+  if (nowSec > 0) rolloverState(nowSec);
+  return '已打 ' + doneSet.size + ' 只';
+}
+
 // ── 调度 cycle ────────────────────────────────────────────────────────
 /**
  * 档位（毫秒）：chainMs 打出一条后短歇续攻下一分区 / activeMs 有待试分区但本拍被闸门挡下 /
@@ -486,7 +499,7 @@ const cycle = createCycle({
  */
 function buildTroop() {
   var plan = new Battle().plan().preset(MCFG.preset).adjust().build();
-  if (!plan.armyListNew || !plan.armyListNew.length) {
+  if (!plan || marchTroopCount(plan) <= 0) {
     // 该预设的兵此刻都在途（多半是上一只熊还没打完）——串行信号，属高频自愈，debug 不刷屏
     log.debug(
       'preset #%d troops all dispatched (finish prev bear first), skip attack.',
@@ -652,10 +665,7 @@ function buildFields() {
       type: 'text',
       label: '今日巨熊',
       status: true,
-      get: function () {
-        // 每只当日只打一次 ⇒ 只数即次数；取持久化的 doneSet（跨页面重载不丢），不再用会归零的内存计数
-        return gameData.cq26IsOpen() ? '已打 ' + doneSet.size + ' 只' : '—';
-      },
+      get: todayText,
     },
     {
       key: '_damage',

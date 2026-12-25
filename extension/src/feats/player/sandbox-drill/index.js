@@ -435,7 +435,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.sandboxDrill',
   symbols: ['dataCenter', 'gameDefine?', 'presetMarch?', 'marchStorage?'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: {
     enabled: false,

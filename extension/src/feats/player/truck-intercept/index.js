@@ -50,7 +50,7 @@ import { bus, EVT } from '../../../core/bus.js';
 import { storage } from '../../../core/storage.js';
 import { reactor } from '../../../core/reactor.js';
 import { netApi } from '../../../core/net.js';
-import { Battle } from '../../../core/battle.js';
+import { Battle, marchTroopCount } from '../../../core/battle.js';
 import { bits, l10n, gameData } from '../../../core/game-api.js';
 import { item } from '../../../core/item.js';
 import { createCycle } from '../../../core/cycle.js';
@@ -366,13 +366,15 @@ function matchWanted(view) {
 
 // ── 当日拉黑 ─────────────────────────────────────────────────────────────
 /**
- * 跨日收敛：日期一变即清空内存拉黑表与当日计数表
+ * 跨日收敛：日期一变即清空内存拉黑表与当日计数表。
+ * 计数未读回盘前（!statsLoaded）不碰 stats：由 loadStats 按盘值/日界初始化，避免内存 0 覆盘。
  */
 function ensureDay() {
   var today = todayStr();
-  if (blocked.day === today && stats.day === today) return;
-  blocked = { day: today, trucks: [] };
-  stats = { day: today, refreshUsed: 0, tried: 0, win: 0, fail: 0, rejected: 0 };
+  if (blocked.day !== today) blocked = { day: today, trucks: [] };
+  if (statsLoaded && stats.day !== today) {
+    stats = { day: today, refreshUsed: 0, tried: 0, win: 0, fail: 0, rejected: 0 };
+  }
 }
 
 /**
@@ -397,19 +399,27 @@ async function loadBlocked() {
   }
 }
 
+/** @type {number} 计数读盘世代号：重激活/重入后旧回执作废，不覆盖新载入状态 */
+var statsLoadSeq = 0;
+/** @type {number} run 世代号：重入后旧 run 的异步收尾不再触发面板刷新/补踢 */
+var runSeq = 0;
+
 /**
- * 读回当日计数（run 启动时一次）：存档 date 与今日相符才采纳，否则保持 ensureDay 的归零值
- * @returns {Promise<void>}
+ * 读回当日计数（run 启动时一次）：存档 date 与今日相符才采纳，否则取今日归零值。
+ * 读回完成前 statsLoaded=false：ensureDay/saveStats 都不会改写或落盘 stats。
+ * @returns {Promise<boolean>} 本次读回是否生效（false=已被更新的读盘取代）
  */
 async function loadStats() {
-  ensureDay();
+  var seq = ++statsLoadSeq;
   var saved;
   try {
     saved = await storage.data.get(DATA_NAME_STATS);
   } catch (e) {
     saved = null;
   }
-  if (saved && typeof saved === 'object' && saved.date === todayStr()) {
+  if (seq !== statsLoadSeq) return false;
+  var today = todayStr();
+  if (saved && typeof saved === 'object' && saved.date === today) {
     stats = {
       day: saved.date,
       refreshUsed: Number(saved.refreshUsed) || 0,
@@ -418,14 +428,19 @@ async function loadStats() {
       fail: Number(saved.fail) || 0,
       rejected: Number(saved.rejected) || 0,
     };
+  } else {
+    stats = { day: today, refreshUsed: 0, tried: 0, win: 0, fail: 0, rejected: 0 };
   }
   statsLoaded = true;
+  return true;
 }
 
 /**
- * 落盘当日计数（fire-and-forget，失败仅记日志；storage.data 串行队列保证不串写）
+ * 落盘当日计数（fire-and-forget，失败仅记日志；storage.data 串行队列保证不串写）。
+ * 未读回盘前不写（否则拿内存 0 覆掉盘上当日计数）。
  */
 function saveStats() {
+  if (!statsLoaded) return;
   storage.data
     .set(DATA_NAME_STATS, {
       date: stats.day,
@@ -547,15 +562,15 @@ function dailyLeft() {
 
 // ── 编队 ────────────────────────────────────────────────────────────────
 /**
- * 从战斗预设造 6476 troop（heroList:[{heroId}] / armyPosList:[{pos,armyId,armyNum}] / formationV2）。
+ * MarchData → 6476 troop 投影（纯函数；heroList:[{heroId}] / armyPosList:[{pos,armyId,armyNum}]
+ *   / formationV2 + 有补位兵时的 extraArmyPos:{pos:0,armyId,armyNum}）。
  * battle 产出的 heroList 是纯 id 数组、armyListNew 即 armyPosList 口径，这里做字段名/形态适配。
- * 出兵口径＝活动派兵（adjust({ignoreMarched:true})）：兵池变小（战损等）时按实时额度校准每格数量，
- *   不再直接复用满编 raw——raw 的 num 是预设保存时的快照上限，超发会被服务端拒绝导致出兵失败。
+ * 空兵判据按 marchTroopCount（九宫格 + 补位格），补位兵在场时同样可派。
+ * @param {object|null} data Battle 产出的 MarchData
  * @returns {object|null} 无兵可派返回 null
  */
-function buildTroop() {
-  var data = new Battle().plan().preset(presetIdx).adjust({ ignoreMarched: true }).build();
-  if (!data || !data.armyListNew || !data.armyListNew.length) return null;
+export function troopFromPlan(data) {
+  if (!data || marchTroopCount(data) <= 0) return null;
   var armyPosList = data.armyListNew.map(function (a) {
     var e = { pos: a.pos | 0, armyId: a.armyId, armyNum: a.armyNum | 0 };
     if (a.heroCap) e.heroCap = a.heroCap;
@@ -565,7 +580,26 @@ function buildTroop() {
   var heroList = (data.heroList || []).map(function (id) {
     return { heroId: id };
   });
-  return { heroList: heroList, armyPosList: armyPosList, formationV2: data.formationV2 | 0 };
+  var troop = { heroList: heroList, armyPosList: armyPosList, formationV2: data.formationV2 | 0 };
+  if (data.extraArmy && data.extraArmy.armyId) {
+    troop.extraArmyPos = {
+      pos: 0,
+      armyId: data.extraArmy.armyId,
+      armyNum: data.extraArmy.armyNum | 0,
+    };
+  }
+  return troop;
+}
+
+/**
+ * 从战斗预设造 6476 troop。
+ * 出兵口径＝活动派兵（adjust({ignoreMarched:true})）：兵池变小（战损等）时按实时额度校准每格数量，
+ *   不再直接复用满编 raw——raw 的 num 是预设保存时的快照上限，超发会被服务端拒绝导致出兵失败。
+ * @returns {object|null} 无兵可派返回 null
+ */
+function buildTroop() {
+  var data = new Battle().plan().preset(presetIdx).adjust({ ignoreMarched: true }).build();
+  return troopFromPlan(data);
 }
 
 // ── 战力/军种探测 + 克制判定 ──────────────────────────────
@@ -885,6 +919,7 @@ async function lootFlow(cand) {
         ret.code,
         safeStringify(ret.data),
       );
+      ensureDay(); // 跨 0 点在飞应答：先收敛到今日再入账，避免记入昨日随后被清
       stats.rejected++;
       saveStats();
       bus.emit(EVT.UI_REFRESH); // 服务器硬拒（已在上方排除 CODE_NOT_SENT）：计入拒绝旁路量，不计入 tried
@@ -901,6 +936,7 @@ async function lootFlow(cand) {
       if (Array.isArray(nv.lootRewardResult)) v.lootRewardResult = nv.lootRewardResult;
     }
     if (typeof d.isWin === 'boolean') {
+      ensureDay();
       stats.tried++;
       if (d.isWin) stats.win++;
       else stats.fail++;
@@ -970,6 +1006,7 @@ async function doScan(resyncOnly) {
       lastReloadAt = Date.now();
       if (!aliveFn()) return;
       if (ret.code !== CODE_NOT_SENT) {
+        ensureDay();
         stats.refreshUsed++;
         powerAge++;
         saveStats();
@@ -1419,6 +1456,7 @@ function planNextRefresh() {
  * @returns {Promise<number>} 下拍 delay（毫秒）；0 = 立即再跑（alive=false 或 pending 补扫）。
  */
 async function cycleRun() {
+  if (!statsLoaded) return cfg.activeRefresh; // 统计/拉黑读盘未完成前不抢跑（run 读回后会 kickNow）
   if (roundEpoch !== interceptEpoch) {
     roundEpoch = interceptEpoch;
     queue = [];
@@ -1498,6 +1536,9 @@ function install(ctx) {
  */
 function run(ctx) {
   ctxRef = ctx;
+  var seq = ++runSeq;
+  statsLoaded = false; // 重激活重新读回当日计数，读回前不放行改写/落盘/抢跑
+  statsLoading = true;
   interceptEpoch++;
   ctx.on.resp(CMD_REFRESH, syncDispatch);
   ctx.on.push(CMD_REFRESH_PUSH, syncDispatch);
@@ -1513,6 +1554,10 @@ function run(ctx) {
   ctx.on.push(CMD_REFRESH_PUSH, onRefreshPush); // 订阅须挂 run：pause 会统一摘 triggers，install 只跑一次不重挂
   log.info('started.');
   Promise.all([loadBlocked(), loadStats()]).then(function () {
+    if (seq !== runSeq) return;
+    statsLoading = false;
+    if (!ctx.alive()) return;
+    bus.emit(EVT.UI_REFRESH);
     if (interceptAlive()) kickNow();
   });
 }
@@ -1520,8 +1565,10 @@ function run(ctx) {
 /**
  * 立即唤醒一轮并保证这一轮一定出列表：清掉 plannedPointMs，使 cycleRun 不把这次当作 tick-hop 分段醒。
  *   kick 的语义都是「人工改了表 / 推送说有新机会 / 冷启动」，落到分段醒判据上会被误判成"还没到点"而跳过列表，故必须先清标记。
+ * 统计读盘未完成前忽略触发（run 的 Promise.all 读回后会统一 kickNow，避免读数前抢跑改写 stats）。
  */
 function kickNow() {
+  if (!statsLoaded) return;
   plannedPointMs = 0;
   cycle.kick();
 }
@@ -1561,7 +1608,8 @@ function todayRefreshText() {
     if (!statsLoading) {
       statsLoading = true;
       loadStats()
-        .then(function () {
+        .then(function (ok) {
+          if (!ok) return;
           statsLoading = false;
           bus.emit(EVT.UI_REFRESH);
         })
@@ -1572,7 +1620,7 @@ function todayRefreshText() {
     }
     return '—';
   }
-  if (stats.day !== todayStr()) return '0 次';
+  ensureDay(); // 读路径懒式归零：0 点驻留面板/停拍时也不显昨日旧账
   return stats.refreshUsed + ' 次';
 }
 
@@ -1589,7 +1637,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.truckIntercept',
   symbols: ['dataCenter', 'tableManager'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: {
     enabled: false,

@@ -53,6 +53,9 @@ function boundsFor(fd, mo) {
   }
 }
 
+/** 等级口径用词：星级怪（KVK 目录 `levelMode:'star'`）说「星级」，其余说「等级」 */
+const lvWord = (mo) => (mo && mo.levelMode === 'star' ? '星级' : '等级');
+
 /**
  * 就地重画一枚齿轮按钮（确定/恢复默认后调用，不整卡重绘）。
  * @param {object} ctx 字段上下文
@@ -67,9 +70,22 @@ function paintLevelBtn(ctx, key) {
   const view = levelChipView(row, mo ? boundsFor(ctx.fd, mo) : null);
   for (const btn of ctx.box.querySelectorAll('.pc-lvbtn')) {
     if (btn.dataset.lv !== key) continue;
-    btn.title = '等级：' + view.text + ' · 点击设置';
+    btn.title = lvWord(mo) + '：' + view.text + ' · 点击设置';
     btn.classList.toggle('pc-lvcustom', view.custom);
   }
+}
+
+/**
+ * 行 key → 渲染目录行。
+ * 对齐数组按下「两图并集」排（存档侧），渲染目录只出当前图的行，两者下标不再等价 ⇒ 一律按 key 查。
+ * @param {object} ctx 字段上下文
+ * @param {string} key 行 key
+ * @returns {object|null}
+ */
+function catalogOf(ctx, key) {
+  const cat = ctx.fd.catalog || [];
+  for (const mo of cat) if (mo && mo.key === key) return mo;
+  return null;
 }
 
 /** 按 key 找已对齐存档行下标（对话框不在行节点内，不能走 rowIdx） */
@@ -161,15 +177,18 @@ function huntListInnerHTML(list, fd, fid) {
           ? '搜索等级由本地表实时反查'
           : mo.levelMode === 'server'
             ? '搜索等级由服务端下发'
-            : '';
+            : mo.levelMode === 'star'
+              ? '星级按 910032 折算搜索等级'
+              : '';
       const title = mo.openItem
         ? `${mo.label} · 用求救信(${mo.openItem})开营 · 无每日上限`
         : `${mo.label} · groupType ${mo.groupType} / pointType ${mo.pointType}${levelNote ? ' / ' + levelNote : ''}`;
       const hasLevel = mo.pointType === 1 || mo.pointType === 3;
+      const word = lvWord(mo);
       const lv = hasLevel ? levelChipView(r, boundsFor(fd, mo)) : { text: '', custom: false };
       // 齿轮入口：等级值不常显（避免整行视觉噪音），当前区间收在 title/弹层里
       const lvLine = hasLevel
-        ? `<div class="pc-lvline"><button type="button" class="pc-lvbtn${lv.custom ? ' pc-lvcustom' : ''}" data-lv="${escAttr(String(mo.key))}" title="等级：${escAttr(lv.text)} · 点击设置" aria-label="设置「${escAttr(String(mo.label))}」的搜索等级区间">` +
+        ? `<div class="pc-lvline"><button type="button" class="pc-lvbtn${lv.custom ? ' pc-lvcustom' : ''}" data-lv="${escAttr(String(mo.key))}" title="${word}：${escAttr(lv.text)} · 点击设置" aria-label="设置「${escAttr(String(mo.label))}」的搜索${word}区间">` +
           `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94a7.1 7.1 0 0 0 .06-.94 7.1 7.1 0 0 0-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 0 0-.61.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.3.61.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.04.24.25.42.49.42h3.8c.24 0 .45-.18.49-.42l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.48 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg></button></div>`
         : '';
       return (
@@ -208,23 +227,52 @@ function huntListInnerHTML(list, fd, fid) {
 }
 
 /**
- * 按 catalog 全量对齐存档数组：逐 key 保留已存值、补齐缺失行、剔除目录已删行，令「下标==catalog 下标==该行 key」。
+ * 对齐用的行集：优先 `fd.storageCatalog`（所有地图目录的并集），缺省回落到渲染目录 `fd.catalog`。
+ * 目录随图变（本服图 / KVK 图各一套行 key）时，用渲染目录对齐会把另一张图那批行从存档里剔掉，来回切图即丢配置。
+ * @param {object} fd 字段描述符
+ * @returns {Array<object>|null}
+ */
+function alignSource(fd) {
+  const s = fd.storageCatalog;
+  const v = typeof s === 'function' ? s() : s;
+  if (Array.isArray(v)) return v;
+  return Array.isArray(fd.catalog) ? fd.catalog : null;
+}
+
+/**
+ * 按对齐行集全量对齐存档数组：逐 key 保留已存值、补齐缺失行、并把目录里暂时没有的历史行原样附在末尾。
  * 迁自 wire.js hlTarget 的 align 钩子。存档可能早于目录新增行或顺序错位，直接按下标写会勾到别的怪行、新 key 行永不落盘。
+ *
+ * 历史行不剔除：目录随图/随赛季变（KVK 行按形态派生），另一张图/另一个赛季的行此刻看不见，但它的勾选、
+ * 攻打上限、等级是账号级设置，不能因为切图或换季就从存档里刷掉（回来后还得重新设一遍）。多留的行不渲染也不参战。
  * @param {object} ctx 字段上下文
  */
 function alignCatalog(ctx) {
   const fd = ctx.fd;
   const c = ctx.c;
-  if (!Array.isArray(fd.catalog)) return; // 无目录不对齐（本 module 仅 huntlist 命中，正常情况下恒有 catalog）
+  const src = alignSource(fd);
+  if (!src) return; // 无目录不对齐（本 module 仅 huntlist 命中，正常情况下恒有 catalog）
   const prev = Array.isArray(c[fd.key]) ? c[fd.key] : [];
   const stored = {};
   for (const r of prev) if (r && r.key) stored[r.key] = r;
-  c[fd.key] = fd.catalog.map((mo) => {
+  const seen = {};
+  const next = [];
+  for (const mo of src) {
+    if (!mo || !mo.key || seen[mo.key]) continue;
+    seen[mo.key] = true;
     const old = stored[mo.key];
-    return old
-      ? { ...old }
-      : { key: mo.key, count: mo.defaultCount | 0, mode: mo.defaultMode, on: !!mo.defaultOn };
-  });
+    next.push(
+      old
+        ? { ...old }
+        : { key: mo.key, count: mo.defaultCount | 0, mode: mo.defaultMode, on: !!mo.defaultOn },
+    );
+  }
+  for (const r of prev) {
+    if (!r || !r.key || seen[r.key]) continue;
+    seen[r.key] = true;
+    next.push({ ...r });
+  }
+  c[fd.key] = next;
 }
 
 /**
@@ -298,15 +346,18 @@ export const huntlistType = {
         if (!r) return;
         const dlg = ctx.box.querySelector('.pc-lvdlg');
         if (!dlg) return;
-        const mo = (ctx.fd.catalog || [])[r.idx];
-        if (!mo) return;
         const row = r.list[r.idx];
+        const mo = catalogOf(ctx, row && row.key);
+        if (!mo) return;
         const b = boundsFor(ctx.fd, mo);
         const from = dlg.querySelector('.pc-lvfrom');
         const to = dlg.querySelector('.pc-lvto');
         dlg.dataset.hkey = mo.key;
-        dlg.querySelector('.pc-lvname').textContent = (mo.label || '') + ' · 等级区间';
+        dlg.querySelector('.pc-lvname').textContent =
+          (mo.label || '') + ' · ' + lvWord(mo) + '区间';
         dlg.querySelector('.pc-lvsub').textContent = b ? b.hint || '' : '系统数据未就绪';
+        from.setAttribute('aria-label', '起始' + lvWord(mo));
+        to.setAttribute('aria-label', '结束' + lvWord(mo));
         from.value = posInt(row.lvMin) || (b ? posInt(b.defMin) : '') || '';
         to.value = posInt(row.lvMax) || (b ? posInt(b.defMax) : '') || '';
         for (const el of [from, to]) {
@@ -355,8 +406,8 @@ export const huntlistType = {
           close();
           return;
         }
-        const mo = (ctx.fd.catalog || [])[idx];
         const row = ctx.c[ctx.fd.key][idx];
+        const mo = catalogOf(ctx, row && row.key);
         if (act === 'reset') {
           delete row.lvMin;
           delete row.lvMax;
@@ -417,7 +468,7 @@ export const huntlistType = {
         let v = parseInt(el.value, 10);
         if (isNaN(v) || v < 0) v = 0;
         if (part === 'count') {
-          const cat = ctx.fd.catalog && ctx.fd.catalog[r.idx];
+          const cat = catalogOf(ctx, r.list[r.idx].key);
           const cap =
             cat && Number.isFinite(cat.maxCount) && cat.maxCount > 0 ? cat.maxCount | 0 : 0;
           if (cap > 0 && v > cap) v = cap;

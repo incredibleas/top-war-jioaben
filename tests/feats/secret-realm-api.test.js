@@ -24,6 +24,8 @@ globalThis.chrome = globalThis.chrome || {
 };
 
 const { game } = await import('../../extension/src/core/game.js');
+const { registerSharedValue, sharedValue, reprobe } =
+  await import('../../extension/src/core/acl-engine.js');
 const { secretRealm } = await import('../../extension/src/feats/activity/secret-realm/api.js');
 
 // ── 假次通道：sendPBV2/send 只捕获回调不上线，应答由用例手动触发 ─────────
@@ -69,7 +71,13 @@ const PabCls = class {
     return TEAM_INSTANCE;
   }
 };
+/** 印石相关用例的动态桩（缺省 null，不影响其余用例） */
+let dcUser = null;
+let cq26Cls = null;
 game.get = (name) => {
+  if (name === 'DataCenter') return dcUser ? { DATA: { UserData: dcUser } } : null;
+  if (name === 'CQ26Controller')
+    return cq26Cls ? { __esModule: true, CQ26Controller: cq26Cls } : null;
   if (name === 'TMWatchNetMgr') return { __esModule: true, default: { Instance: fakeMgr } };
   if (name === 'PabController') return { __esModule: true, default: PabCls };
   if (name === 'NRequestIdV2') return { __esModule: true, NRequestIdV2: V2ENUM };
@@ -87,8 +95,10 @@ game.get = (name) => {
   }
   return null;
 };
+const prevGameConf = sharedValue('gameConf');
 after(() => {
   game.get = realGameGet;
+  registerSharedValue('gameConf', () => prevGameConf);
 });
 
 /** 计 abort 监听挂/摘次数，验证收口后不泄漏 */
@@ -231,4 +241,169 @@ test('activitySnapshot：本端 9470 落地后不被陈旧游戏池遮蔽（周�
   TEAM_INSTANCE.baseActivityInfo = infoRow({ fightTime: sun, state: 4 });
   assert.equal(secretRealm.activitySnapshot().state, 4, '池内容变化后以池为准');
   delete TEAM_INSTANCE.baseActivityInfo;
+});
+
+// ── 印石（CQ26）只读探针：解析/身份/控制器状态/门票/本人 UID ──
+
+test('parseActivityInfo：印石 generateSecretTimeSec/teamStartTimeSec 秒→毫秒，enigmaSecretType2 保留', () => {
+  delete TEAM_INSTANCE.baseActivityInfo;
+  secretRealm.noteActivityInfo(
+    infoRow({
+      type: 2,
+      state: 2,
+      enigmaSecretType2: -3,
+      generateSecretTimeSec: 1790012345,
+      teamStartTimeSec: 1790056789,
+    }),
+  );
+  const s = secretRealm.activitySnapshot();
+  assert.equal(s.type, 2);
+  assert.equal(s.enigmaSecretType2, -3);
+  assert.equal(s.generateSecretMs, 1790012345000);
+  assert.equal(s.teamStartMs, 1790056789000);
+  // 缺省/0 → 0（面板显示 —）
+  secretRealm.noteActivityInfo(infoRow());
+  const v1 = secretRealm.activitySnapshot();
+  assert.equal(v1.generateSecretMs, 0);
+  assert.equal(v1.teamStartMs, 0);
+  assert.equal(v1.enigmaSecretType2, 0);
+});
+
+test('isCq26SecretRealm / secretRealmGen：控制器权威 → UserData 标记 → 在期快照三层回退', () => {
+  delete TEAM_INSTANCE.baseActivityInfo;
+  delete TEAM_INSTANCE.isCq26;
+  dcUser = null;
+  // ① 快照判据：type=2 且 enigmaSecretType2=-3 且未过期 → 印石
+  secretRealm.noteActivityInfo(
+    infoRow({ type: 2, state: 1, endTime: Date.now() + 3600e3, enigmaSecretType2: -3 }),
+  );
+  assert.equal(secretRealm.isCq26SecretRealm(), true);
+  assert.equal(secretRealm.secretRealmGen(), 'cq26');
+  // 过期的印石快照不算
+  secretRealm.noteActivityInfo(
+    infoRow({ type: 2, state: 1, endTime: Date.now() - 1000, enigmaSecretType2: -3 }),
+  );
+  assert.equal(secretRealm.isCq26SecretRealm(), false);
+  // 常规季快照 → v1
+  secretRealm.noteActivityInfo(infoRow());
+  assert.equal(secretRealm.isCq26SecretRealm(), false);
+  assert.equal(secretRealm.secretRealmGen(), 'v1');
+  // ② UserData 标记（常规季快照下仍能判印石）
+  dcUser = { enigmaSecretType2: -3, enigmaSecretType: -2 };
+  assert.equal(secretRealm.isCq26SecretRealm(), true);
+  dcUser = { enigmaSecretType2: 0, enigmaSecretType: -2 };
+  assert.equal(secretRealm.isCq26SecretRealm(), false);
+  dcUser = null;
+  // ③ 控制器 isCq26() 权威优先
+  TEAM_INSTANCE.isCq26 = () => true;
+  assert.equal(secretRealm.isCq26SecretRealm(), true);
+  TEAM_INSTANCE.isCq26 = () => false;
+  secretRealm.noteActivityInfo(
+    infoRow({ type: 2, state: 1, endTime: Date.now() + 3600e3, enigmaSecretType2: -3 }),
+  );
+  assert.equal(secretRealm.isCq26SecretRealm(), false, '控制器有 isCq26 时不看回退判据');
+  delete TEAM_INSTANCE.isCq26;
+  secretRealm.noteActivityInfo(infoRow());
+});
+
+test('selfUidText：StrUid 优先，getter 抛错回退 UID（不做 Number 转换）', () => {
+  dcUser = { StrUid: '900000000000000001', UID: 'x' };
+  assert.equal(secretRealm.selfUidText(), '900000000000000001');
+  dcUser = {
+    get StrUid() {
+      throw new Error('uid not ready');
+    },
+    UID: {
+      toString: () => '9223372036854775807',
+      toNumber() {
+        throw new Error('must not coerce');
+      },
+    },
+  };
+  assert.equal(secretRealm.selfUidText(), '9223372036854775807');
+  dcUser = null;
+  assert.equal(secretRealm.selfUidText(), '');
+});
+
+test('cq26Status：CQ26Controller 命名导出类 → status 秒转毫秒 + theftData.canSteal.citySpecId', () => {
+  let inst = {
+    status: {
+      cid: 73,
+      round: 4,
+      status: 20,
+      beginTime: 1790000000,
+      endTime: 1790086400,
+      stealBeginTime: 1790003600,
+      stealEndTime: 1790007200,
+      treasuryBeginTime: 1790001000,
+      treasuryEndTime: 1790002000,
+    },
+    theftData: { canSteal: { citySpecId: 8123 } },
+  };
+  cq26Cls = class {
+    static getInstance() {
+      return inst;
+    }
+  };
+  reprobe('CQ26Controller.cls');
+  const st = secretRealm.cq26Status();
+  assert.deepEqual(
+    {
+      cid: st.cid,
+      round: st.round,
+      status: st.status,
+      beginMs: st.beginMs,
+      endMs: st.endMs,
+      stealBeginMs: st.stealBeginMs,
+      stealEndMs: st.stealEndMs,
+      treasuryBeginMs: st.treasuryBeginMs,
+      treasuryEndMs: st.treasuryEndMs,
+      canSteal: st.canSteal,
+      canStealSpecId: st.canStealSpecId,
+    },
+    {
+      cid: 73,
+      round: 4,
+      status: 20,
+      beginMs: 1790000000000,
+      endMs: 1790086400000,
+      stealBeginMs: 1790003600000,
+      stealEndMs: 1790007200000,
+      treasuryBeginMs: 1790001000000,
+      treasuryEndMs: 1790002000000,
+      canSteal: true,
+      canStealSpecId: 8123,
+    },
+  );
+  // 未可夺宝 / 实例缺失 / status 缺失 → 明确回值或 null（不误判）
+  inst.theftData = { canSteal: null };
+  assert.equal(secretRealm.cq26Status().canSteal, false);
+  inst.status = null;
+  assert.equal(secretRealm.cq26Status(), null);
+  inst = null;
+  assert.equal(secretRealm.cq26Status(), null);
+  cq26Cls = null;
+  reprobe('CQ26Controller.cls');
+});
+
+test('cq26Ticket：dataConfig(52000377) → 门票道具 id → UserData.getItemAmount；读不到回 null', () => {
+  registerSharedValue('gameConf', () => ({
+    dataConfig: (k) => (k === 52000377 ? 41099 : 0),
+  }));
+  dcUser = {
+    getItemAmount: (id) => (id === 41099 ? 3 : 0),
+  };
+  assert.deepEqual(secretRealm.cq26Ticket(), { itemId: 41099, count: 3 });
+  dcUser = {
+    getItemAmount: () => {
+      throw new Error('bag not ready');
+    },
+  };
+  assert.deepEqual(secretRealm.cq26Ticket(), { itemId: 41099, count: null });
+  registerSharedValue('gameConf', () => ({ dataConfig: () => 0 }));
+  assert.deepEqual(secretRealm.cq26Ticket(), { itemId: 0, count: null });
+  registerSharedValue('gameConf', () => ({}));
+  assert.deepEqual(secretRealm.cq26Ticket(), { itemId: 0, count: null });
+  dcUser = null;
+  registerSharedValue('gameConf', () => prevGameConf);
 });

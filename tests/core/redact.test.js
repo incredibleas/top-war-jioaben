@@ -10,6 +10,8 @@ test('isSensitiveKey：忽略大小写与分隔符，非凭证键不误伤', () 
   assert.equal(R.isSensitiveKey('Authorization'), true);
   assert.equal(R.isSensitiveKey('watchToken'), true);
   assert.equal(R.isSensitiveKey('csrf-token'), true);
+  assert.equal(R.isSensitiveKey('webgameqqCode'), true);
+  assert.equal(R.isSensitiveKey('app_webgameqqCode'), true);
   assert.equal(R.isSensitiveKey('tokenHash'), false);
   assert.equal(R.isSensitiveKey('tokenExpire'), false);
   assert.equal(R.isSensitiveKey('word'), false);
@@ -32,6 +34,28 @@ test('redactJsonText：普通 JSON、转义 JSON 与裸 token= 都替换为 ***'
   assert.equal(
     R.redactJsonText('{"serverInfoToken":"A"}\\n{"serverInfoToken":"B"}'),
     '{"serverInfoToken":"***"}\\n{"serverInfoToken":"***"}',
+  );
+});
+
+test('redactJsonText：QQ 登录 code、webgameqqCode 与 URL 编码形态都脱敏', () => {
+  assert.equal(
+    R.redactJsonText('{"webgameqqCode":"{\\"access_token\\":\\"AT123\\"}"}'),
+    '{"webgameqqCode":"***"}',
+  );
+  assert.equal(R.redactJsonText('{"app_webgameqqCode":"opaque"}'), '{"app_webgameqqCode":"***"}');
+  assert.equal(
+    R.redactJsonText('{"access_token":"AT1234567890123456","openid":"OID"}'),
+    '{"access_token":"***","openid":"OID"}',
+  );
+  assert.equal(
+    R.redactJsonText(
+      'platform=webgameqq&token=eyJhbGciOiJIUzI1NiJ9%2Babc%3D&code=%7B%22access_token%22%3A%22AT1234567890123456%22%2C%22openid%22%3A%22OID%22%7D',
+    ),
+    'platform=webgameqq&token=***&code=%7B%22access_token%22%3A%22***%22%2C%22openid%22%3A%22OID%22%7D',
+  );
+  assert.equal(
+    R.redactJsonText('%22webgameqqCode%22%3A%22C123%22%2C%22ok%22%3A1'),
+    '%22webgameqqCode%22%3A%22***%22%2C%22ok%22%3A1',
   );
 });
 

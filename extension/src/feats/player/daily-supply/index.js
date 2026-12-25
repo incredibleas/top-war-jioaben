@@ -351,7 +351,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.dailySupply',
   symbols: ['dataCenter', 'tableManager', 'supplyNative'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: { enabled: false },
   fields: [

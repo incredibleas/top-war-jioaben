@@ -12,6 +12,8 @@
  *   全量重拉（MECH_REFRESH_MS=20min 节流，自愈漏推）+ 增量推送（即时补新）+ 老化剔除（ts 超 10h，
  *   实证塔存活 <10h）。此外整表落 storage.slot('autoFarm.tower')：页面刷新先用盘上数据选点，
  *   不必等 1193 回来；扫描时刻 scannedAt 一并落盘，跨会话也能判断"该重扫了"。
+ *   条目另带 map 标签（'h' 本服图 / 'k' KVK 图，记录报文本身没有地图字段，按收记录时所站的图打标）：
+ *   永恒八国整季都能在本服图与 KVK 图之间来回切，机械田两张图都有、坐标各算，混用会把本服坐标当 KVK 图上的塔去派兵。
  *
  * 下田前信息获取（本模块的 verify 闭环）：
  *   901 定点确认该点仍是「本盟已建成、家族匹配」的资源塔（pointType24 & b.st=3 & b.aid=本盟 & bid 家族），
@@ -91,12 +93,15 @@ var aliveFn = function () {
 };
 
 /**
- * 机械田活表：坐标键 "x,y" → {x,y,family,level,ts(建成时刻·服务器秒),seenAt(并入时刻·墙上毫秒)}。
- * @type {Map<string, {x:number,y:number,family:number,level:number,ts:number,seenAt:number}>}
+ * 机械田活表：地图与坐标键 "h:x,y" / "k:x,y" → {x,y,family,level,ts(建成时刻·服务器秒),seenAt(并入时刻·墙上毫秒),map('h'/'k')}。
+ * @type {Map<string, {x:number,y:number,family:number,level:number,ts:number,seenAt:number,map:string}>}
  */
 var live = new Map();
 /** @type {boolean} 是否已成功拉过一次 1193（未拉前 pick 会先 await 全量，避免首轮降级） */
 var loaded = false;
+var loadedTag = '';
+var inFlightTag = '';
+var inFlightEpoch = -1;
 /** @type {Promise<boolean>|null} 1193 全量在飞 promise（单飞去重：并发 await 者共享同一等待，防「空返回」竞态） */
 var inFlight = null;
 /** @type {number} 上次 1193 成功落地的墙上时刻（毫秒），0=从未 */
@@ -105,6 +110,16 @@ var loadedAt = 0;
 var diskLoaded = false;
 /** @type {boolean} 活表有变更未落盘 */
 var dirty = false;
+/**
+ * 当前地图标签（'h' 本服图 / 'k' KVK 图）：机械田两张图都有、坐标各算，混用会拿本服的坐标去 KVK 图派兵。
+ * 由 feat 注入（判据在 auto-farm/index.js，本模块不碰世界态）；缺省 'h'（历史档只可能来自本服图）。
+ * @type {function():string}
+ */
+var mapTagFn = function () {
+  return 'h';
+};
+var signalFn = () => null;
+var mapEpochFn = () => 0;
 /** @type {Object<string, number>} bid → 塔存活时长秒缓存（MAP_BUILDING.duration；查不到存 0） */
 var lifeCache = {};
 /** @type {Object<string, number>} bid → 塔驻军容量上限缓存（MAP_BUILDING.force_capacity；查不到存 0） */
@@ -114,6 +129,15 @@ var capCache = {};
  * @type {Set<string>}
  */
 var occupiedSkipped = new Set();
+
+/** @returns {string} 当前地图标签（'h'/'k'；注入不可用按本服图） */
+function curMapTag() {
+  try {
+    return mapTagFn() === 'k' ? 'k' : 'h';
+  } catch (e) {
+    return 'h';
+  }
+}
 
 /**
  * 复刻联盟记录文本渲染（AllianceRecordController.dealOneObj 口径）：按 specId 查 alliance_information
@@ -157,7 +181,7 @@ function isFacilityRecord(e) {
  * @param {object} e 记录对象 {specId, params[], sendTime(秒)}
  * @returns {boolean} 是否并入了一条机械田
  */
-function ingestRecord(e) {
+function ingestRecord(e, tag = curMapTag()) {
   if (!e || e.specId == null) return false;
   var ts = Number(e.sendTime) || 0;
   if (ts > 1e11) ts = Math.floor(ts / 1000); // ms→s 兜底
@@ -176,7 +200,7 @@ function ingestRecord(e) {
   var x = Number(last[1]) || 0;
   var y = Number(last[2]) || 0;
   if (!x && !y) return false;
-  live.set(x + ',' + y, {
+  live.set(tag + ':' + x + ',' + y, {
     x: x,
     y: y,
     family: family,
@@ -184,6 +208,7 @@ function ingestRecord(e) {
     ore: 0, // 矿脉级靠 1034 ext.itemId 回填（记录文本里没有），0 = 未知
     ts: ts,
     seenAt: Date.now(),
+    map: tag, // 全量按请求时的图打标，推送按收到时的图
   });
   dirty = true;
   return true;
@@ -193,44 +218,58 @@ function ingestRecord(e) {
  * 全量拉联盟记录（1193）→ 解析合并进活表（叠加式，不清空）。单飞；永不 reject。
  * @returns {Promise<boolean>} 是否成功落地
  */
-function pull() {
-  if (inFlight) return inFlight; // 在飞：返回同一 promise，await 者真正等到落地而非空返回
-  inFlight = net
+function pull(tag, epoch, stillHere) {
+  inFlightTag = tag;
+  inFlightEpoch = epoch;
+  var pending = net
     .send(CMD_ALLIANCE_RECORD_DATA, {})
     .then(function (ret) {
+      if (inFlight !== pending) return false; // reset 后旧请求不能写回新活表
       inFlight = null;
-      if (!ret || !ret.ok) return false;
+      if (!stillHere() || !ret || !ret.ok) return false;
       var d = parseData(ret.data) || {};
       var arr = Array.isArray(d.ret) ? d.ret : Array.isArray(d.list) ? d.list : null;
       if (!arr) return false;
       var added = 0;
       for (var i = 0; i < arr.length; i++) {
         try {
-          if (ingestRecord(arr[i])) added++;
+          if (ingestRecord(arr[i], tag)) added++;
         } catch (err) {}
       }
       loaded = true;
+      loadedTag = tag;
       loadedAt = Date.now();
       dirty = true;
       log.info('tower scan(1193). hits=%d live=%d', added, live.size);
       return true;
     })
     .catch(function (err) {
-      inFlight = null;
+      if (inFlight === pending) inFlight = null;
       log.warn('1193 load failed, retry later. %s', err && err.message);
       return false;
     });
-  return inFlight;
+  inFlight = pending;
+  return pending;
 }
 
 /**
- * 按需刷新：从未成功拉过或距上次超过 MECH_REFRESH_MS 才打 1193（单飞复用）。
+ * 按需刷新：当前图未成功拉过或距上次超过 MECH_REFRESH_MS 才打 1193（单飞复用）。
  * @returns {Promise<boolean>} 刷新后活表是否可用
  */
 function refreshIfDue() {
-  if (loaded && Date.now() - loadedAt < MECH_REFRESH_MS) return Promise.resolve(true);
-  if (!net) return Promise.resolve(loaded);
-  return pull();
+  var tag = curMapTag();
+  if (loaded && loadedTag === tag && Date.now() - loadedAt < MECH_REFRESH_MS)
+    return Promise.resolve(true);
+  var epoch = mapEpochFn();
+  var signal = signalFn();
+  var stillHere = () =>
+    aliveFn() && !signal?.aborted && mapEpochFn() === epoch && curMapTag() === tag;
+  if (!net || !stillHere()) return Promise.resolve(false);
+  if (!inFlight) return pull(tag, epoch, stillHere);
+  if (inFlightTag === tag && inFlightEpoch === epoch) return inFlight;
+  return inFlight.then(function () {
+    return stillHere() && refreshIfDue();
+  });
 }
 
 /** 老化剔除：ts 超 MECH_MAX_AGE_SEC 的条目（塔存活 <10h，超期视为已毁）。 */
@@ -275,7 +314,8 @@ function load() {
         for (var i = 0; i < saved.list.length; i++) {
           var c = saved.list[i];
           if (!c || c.x == null || c.y == null) continue;
-          live.set((c.x | 0) + ',' + (c.y | 0), {
+          var tag = c.map === 'k' ? 'k' : 'h'; // 旧档无地图字段按本服图
+          live.set(tag + ':' + (c.x | 0) + ',' + (c.y | 0), {
             x: c.x | 0,
             y: c.y | 0,
             family: c.family | 0,
@@ -283,6 +323,7 @@ function load() {
             ore: c.ore | 0, // 旧档无此字段回 0（未探到矿脉级），不拆旧档：塔信息重建要等 1193，拆了会整晚无候选
             ts: Number(c.ts) || 0,
             seenAt: Number(c.seenAt) || 0,
+            map: tag,
           });
         }
       }
@@ -474,9 +515,11 @@ export function compareTowerCandidates(a, b) {
 function score(family, taken, isBlocked) {
   var now = gameData.serverTime();
   var my = gameData.myWorldPos();
+  var tag = curMapTag();
   var out = [];
   live.forEach(function (c) {
     if (c.family !== family) return;
+    if ((c.map || 'h') !== tag) return; // 只认当前这张图的塔：另一张图的同坐标是别的点
     var key = c.x + ',' + c.y;
     if (isBlocked && isBlocked(key)) return;
     if (taken && taken.has(key)) {
@@ -541,8 +584,13 @@ function peek(family, taken, isBlocked) {
  * @returns {Promise<{x:number,y:number,level:number,facility:number,family:number}|null>} level=矿脉级（未探到时为设施级兜底）
  */
 async function pick(family, taken, isBlocked, aboveLow, needTroops) {
+  var tag = curMapTag();
+  var epoch = mapEpochFn();
+  var signal = signalFn();
+  var stillHere = () =>
+    aliveFn() && !signal?.aborted && mapEpochFn() === epoch && curMapTag() === tag;
   await refreshIfDue();
-  if (!aliveFn()) return null;
+  if (!stillHere()) return null;
   var scored = score(family, taken, isBlocked);
   var above = aboveLow | 0;
   var need = needTroops > 0 ? needTroops | 0 : 0; // 0=未给，判据内按 MECH_MIN_SPARE 兜底
@@ -552,9 +600,9 @@ async function pick(family, taken, isBlocked, aboveLow, needTroops) {
     if (above && lowValue(c) <= above) continue; // 低位不够就不必发探针（也不计额度）
     if (probed >= MECH_PROBE_CAP) break;
     probed++;
-    var key = c.x + ',' + c.y;
+    var key = tag + ':' + c.x + ',' + c.y;
     var pr = await probeTower(c.x, c.y, family);
-    if (!aliveFn()) return null;
+    if (!stillHere()) return null;
     if (pr.status === 'error') return null;
     if (pr.status === 'gone') {
       live.delete(key);
@@ -565,7 +613,7 @@ async function pick(family, taken, isBlocked, aboveLow, needTroops) {
     // 1034 该发的两种理由：要判剩余容量（cap 可查），或本塔还没探到过矿脉级（cap 查不到也得取一次，取到就长期免探）
     if (pr.id && (cap > 0 || !(c.ore | 0))) {
       var info = await towerInfo(pr.id);
-      if (!aliveFn()) return null;
+      if (!stillHere()) return null;
       if (info.itemId) {
         var meta = resourceMeta(info.itemId);
         if (meta && meta.level) {
@@ -599,14 +647,14 @@ async function pick(family, taken, isBlocked, aboveLow, needTroops) {
   return null;
 }
 
-/** @param {string} key "x,y" @returns {object|undefined} 活表条目 */
+/** @param {string} key "x,y" @returns {object|undefined} 活表条目（只认当前这张图的塔） */
 function entryAt(key) {
-  return live.get(key);
+  return live.get(curMapTag() + ':' + key);
 }
 
-/** @param {string} key "x,y" @returns {boolean} 该坐标是否在活表（用于判断在途田是否为机械田） */
+/** @param {string} key "x,y" @returns {boolean} 该坐标是否在当前图的机械田活表（用于判断在途田是否为机械田） */
 function has(key) {
-  return live.has(key);
+  return !!entryAt(key);
 }
 
 /** @returns {number} 活表规模（诊断用） */
@@ -620,18 +668,24 @@ function scannedAt() {
 }
 
 /**
- * 安装：绑定网络底座与运行态闸门。
- * @param {{net:object, alive:function():boolean}} o
+ * 安装：绑定网络底座、运行态闸门与地图标签。
+ * @param {{net:object, alive:function():boolean, mapTag?:function():string, signal?:function(), mapEpoch?:function():number}} o
  */
 function install(o) {
   net = o.net;
   aliveFn = o.alive;
+  if (typeof o.mapTag === 'function') mapTagFn = o.mapTag;
+  if (typeof o.signal === 'function') signalFn = o.signal;
+  if (typeof o.mapEpoch === 'function') mapEpochFn = o.mapEpoch;
 }
 
 /** run 复位：清空内存活表与全部闸门（盘上数据由 load() 重新回填） */
 function reset() {
   live = new Map();
   loaded = false;
+  loadedTag = '';
+  inFlightTag = '';
+  inFlightEpoch = -1;
   inFlight = null;
   loadedAt = 0;
   diskLoaded = false;

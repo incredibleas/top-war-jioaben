@@ -254,16 +254,20 @@ function slot(op, name, value) {
 
 /**
  * 凭证回写（只写不读）：把登录链路新签发的 token 交给 background 合并进账号库。
+ * webgameqq 账号另带登录佐证 code（无则省略字段，老壳忽略未知字段）；
  * 新壳走专用 op，MAIN 永远拿不到凭证库内容；老壳没有该 op 时 reject，由调用方降级到旧读写路径。
  * @param {string} token 角色级 serverInfoToken
+ * @param {string} [qqCode] webgameqq 登录佐证（仅 platform=webgameqq 时提供）
  * @returns {Promise<{changed?:boolean, uid?:string, serverId?:number}|undefined>}
  */
-function refreshCredential(token) {
+function refreshCredential(token, qqCode) {
   if (contextInvalidated) return Promise.resolve(undefined);
   const id = `${NS}-${++seq.n}`;
+  const msg = { __ns: NS, dir: 'main->bridge', id, op: 'cred-refresh', token };
+  if (qqCode) msg.qqCode = qqCode;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    window.postMessage({ __ns: NS, dir: 'main->bridge', id, op: 'cred-refresh', token }, '*');
+    window.postMessage(msg, '*');
   });
 }
 
@@ -289,7 +293,7 @@ export const storage = {
     set: (name, value) => slot('set', name, value),
     remove: (name) => slot('remove', name),
   },
-  // 凭证回写：只提交 token，不返回库内容（新壳专用；老壳无此 op，调用方需降级）。
+  // 凭证回写：只提交 token（webgameqq 附 code 佐证），不返回库内容（新壳专用；老壳无此 op，调用方需降级）。
   refreshCredential,
   // 绕过 UID 前缀 + 绕过 blob：旧全局键迁移/认领，以及按浏览器生效的全局 UI 偏好（如欢迎页「不再显示」）。
   getRaw: (key) => call('get', key, undefined, true),

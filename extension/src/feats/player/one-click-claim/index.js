@@ -331,7 +331,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.oneClickClaim',
   symbols: ['dataCenter', 'tableManager', 'tableUtils', 'gameDefine', 'mechaTower?'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   defaults: { enabled: false },
   fields: [

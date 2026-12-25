@@ -47,7 +47,7 @@
  *   补录清单与风险详见 extension/docs/feat-机械制药.md。
  *
  * 合规：全程只读游戏数据（经 game-api ACL）+ 直发 1387/1388/1397，不调任何游戏 Update/回写、不 OpenUI。
- *   生命周期由 reactor 托管：places base/world、kinds homeland、战斗模式暂停（offInCombat）；
+ *   生命周期由 reactor 托管：places base/world、kinds homeland+kvk、战斗模式暂停（offInCombat）；
  *   pause 后 ctx.alive()=false，在飞 await 自然退出，cycle 由看门狗与 kick 复活。
  */
 import { CODE_NOT_SENT, parseData, rejectText } from '../../../core/util.js';
@@ -872,7 +872,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.potionCraft',
   symbols: ['dataCenter', 'tableManager', 'tableName', 'gameDefine'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   // 面板可用性：功能位未开启时整卡置灰（functionOn 读不到按未开处理，与 feat 自身的 functionOpen 同口径）
   available: function () {
     return functionOpen() ? true : { ok: false, reason: '制药功能未开启' };
