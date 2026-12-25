@@ -96,6 +96,7 @@ export const MENU = [
       { id: 'radarTask', kind: 'feature', label: '雷达任务', showFields: true },
       { id: 'mineCave', kind: 'feature', label: '次元矿洞', showFields: true },
       { id: 'beastBreed', kind: 'feature', label: '异能兽培育', showFields: true },
+      { id: 'beastDisplay', kind: 'feature', label: '异能兽属性显示', showFields: true },
       { id: 'citySkill', kind: 'feature', label: '城市技能', showFields: true },
     ],
   },

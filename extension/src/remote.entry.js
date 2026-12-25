@@ -69,6 +69,7 @@ import './feats/player/truck-intercept/index.js';
 import './feats/player/armory-material/index.js';
 import './feats/player/potion-craft/index.js';
 import './feats/player/beast-breed/index.js';
+import './feats/player/beast-display/index.js';
 import './feats/player/secret-weapon-drop/index.js';
 import './feats/player/one-click-claim/index.js';
 import './feats/player/daily-deal/index.js';

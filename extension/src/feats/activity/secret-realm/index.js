@@ -84,9 +84,17 @@ import {
 } from './constants.js';
 import { bus, EVT } from '../../../core/bus.js';
 import { battlePresetOptions } from '../../../core/preset-label.js';
+import { sanitizePetArmyOrder } from './leave-pets.js';
 
 /** @type {ReturnType<createLog>} feat 日志器（tag=SECRETM，沿用 createLog 大写模块名规范） */
 const log = createLog('SECRETM');
+const PET_ARMY_OPTIONS = [
+  { value: 'sea', label: '海军' },
+  { value: 'land', label: '陆军' },
+  { value: 'air', label: '空军' },
+];
+const autoPetExitOn = (c) => c?.autoPetExitEnabled === true;
+const autoPetSmartOn = (c) => autoPetExitOn(c) && c?.autoPetSmartEnabled === true;
 
 /** @type {object|null} reactor 上下文（install/run 时置入） */
 var ctxRef = null;
@@ -859,7 +867,11 @@ function buildModuleCfg(c) {
     // 商店无独立开关：只要持有清单里有任一行勾了「店」渠道就自动补货（enabled 为派生态，供 shop.js #tick 读）
     shop: { enabled: shopRestockWanted(pickItems) },
     drive: sanitizeDrive(pickDriveRaw(raw)),
-    leave: { enabled: raw.autoPetExitEnabled === true },
+    leave: {
+      enabled: raw.autoPetExitEnabled === true,
+      smart: raw.autoPetSmartEnabled === true,
+      armyOrder: sanitizePetArmyOrder([raw.petArmy1, raw.petArmy2, raw.petArmy3]),
+    },
     autoStrongBait: raw.autoStrongBait === true,
     team: {
       mode: raw.teamMode === 'member' ? 'member' : 'leader',
@@ -1081,6 +1093,10 @@ reactor.register({
     buffEffects: DEFAULT_BUFF_EFFECTS.slice(),
     driveEnabled: false,
     autoPetExitEnabled: false,
+    autoPetSmartEnabled: false,
+    petArmy1: 'sea',
+    petArmy2: 'land',
+    petArmy3: 'air',
     autoStrongBait: false,
     driveWildEngage: 'evade',
     driveBossEngage: 'stand',
@@ -1314,6 +1330,26 @@ reactor.register({
       section: '自动退场',
       hint: '默认关，不依赖自动驾驶。达成本场目标或到达场次结束时间后，按品质选满可带出的宠物并申请退场。队长在场中仅在商店停靠时退场。',
     },
+    {
+      key: 'autoPetSmartEnabled',
+      type: 'checkbox',
+      label: '智能筛选带出异能兽',
+      section: '自动退场',
+      showIf: autoPetExitOn,
+      hint: '默认关。开启后仍先按品质，再按主属性、军种顺序、副属性及资质逐级选择；未开启时保持原来的品质排序。',
+    },
+    ...[1, 2, 3].map((n) => ({
+      key: `petArmy${n}`,
+      type: 'select',
+      label: `军种优先级 ${n}`,
+      section: '自动退场',
+      options: PET_ARMY_OPTIONS,
+      showIf: autoPetSmartOn,
+      hint:
+        n === 1
+          ? '逐级比较：防御＞增伤＞减伤；增减副属性优先，其次全军攻生＞单军攻生，再看军种副属性数量和资质。重复军种会自动顺延补全。'
+          : '',
+    })),
     {
       key: 'driveEnabled',
       type: 'checkbox',

@@ -808,11 +808,12 @@ export const secretRealm = {
   /**
    * 秘境背包已捕获宠物清单（撤离带出/拿满判据的料源）的**只读副本**。
    * 数据源：`PabController.roomBagInfo.beastInfo`，条目取
-   *   `cfgId`（enigma_beast 主键，查 quality 用）与 `id`（protobuf Int64，即 8581 BAG_GET_SET 的 `uuIds` 元素）。
+   *   `cfgId`（enigma_beast 主键，查 quality 用）与 `id`（protobuf Int64，即 8581 BAG_GET_SET 的 `uuIds` 元素），
+   *   并透传快照已有的 `mainBuff/baseBuff/potential` 供智能退场排序；缺失属性只降低排序信息，不伪造查询。
    * ⚠ `beastInfo` 键**未实机确认存在**（游戏侧 roomBagInfo 常见五键里没有它）→
    *   读不到（缺字段/非数组）回 null 而非空数组，让上层能区分「清单为空」与「键不存在」，绝不拿读不到当「拿满」误离场。
    * 只读：`id` 原样透传（不做 Number/字符串化，与 protectBeasts 同一 Int64 形态，直接回填 8581 uuIds）。
-   * @returns {Array<{cfgId:number,id:*}>|null} 不在秘境/背包未初始化/键缺失回 null
+   * @returns {Array<{cfgId:number,id:*,mainBuff?:number,baseBuff?:number[],potential?:number}>|null} 不在秘境/背包未初始化/键缺失回 null
    */
   getRoomBagPets() {
     var p = secretRealm.getPabController();
@@ -823,7 +824,13 @@ export const secretRealm = {
     for (var i = 0; i < list.length; i++) {
       var b = list[i];
       if (!b || b.id == null || !(Number(b.cfgId) > 0)) return null;
-      out.push({ cfgId: Number(b.cfgId), id: b.id });
+      out.push({
+        cfgId: Number(b.cfgId),
+        id: b.id,
+        mainBuff: b.mainBuff,
+        baseBuff: b.baseBuff,
+        potential: b.potential,
+      });
     }
     return out;
   },
