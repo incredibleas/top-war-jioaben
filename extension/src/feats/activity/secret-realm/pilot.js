@@ -76,6 +76,8 @@ import {
   pickHopTile,
   pickWeakTileNearBoss,
   pickNearBossNeedQuery,
+  advBoxFromShops,
+  inAdvBox,
   exitStageWant as exitStageWantPure,
   shopStageWant as shopStageWantPure,
   beastStageWant as beastStageWantPure,
@@ -324,6 +326,11 @@ export class PilotEngine {
    *   （(95,163)/(250,96)，pt=161）而表锚点给全 4 家——若从视口找店（v3 旧病）会永远缺另外两家。
    */
   #shops = [];
+  /**
+   * @type {number|null} 最晚开放回合的 roundid（TABLE_REALM 全表 max roundid 的 memo；null=表未读到未缓存）。
+   *   该回合按 TABLE_TIMER.start 过点 = 「高级区已开」（建议1 的 bbox 闸生效条件）。
+   */
+  #advRound = null;
   /**
    * @type {Map<string,{time:number,sausage:number,piece:number,visited:number,sausageShelf:number}>}
    * 每店账本（点位键 → 该店记录）：
@@ -1853,6 +1860,74 @@ export class PilotEngine {
   }
 
   /**
+   * 高级区矩形（建议1）：四商店锚点围成的 bbox（商店在**边上**不在顶角）。缺证回 null（不设闸）。
+   * @returns {{x1:number,y1:number,x2:number,y2:number}|null}
+   */
+  #advBox() {
+    return advBoxFromShops(this.#shops);
+  }
+
+  /**
+   * 高级区是否已开：TABLE_REALM 全表最大 roundid（越晚开放＝越靠中心的强异能区，字典 FAQ25）按
+   *   TABLE_TIMER.start 相对本场开战时刻已过期——即「最后一个回合刷了，图该一直在商店矩形里跑」。
+   *   闭开：表读不到/计时未建立一律 false（缺证不设闸）；max roundid 是静态配置，读出后 memo。
+   * @returns {boolean}
+   */
+  #advOpen() {
+    if (this.#advRound === null) {
+      let mx = 0;
+      try {
+        const rows = this.#env.l10n.tableRows(TABLE_REALM) || [];
+        for (let i = 0; i < rows.length; i++) {
+          const rid = Number(rows[i] && rows[i].roundid) || 0;
+          if (rid > mx) mx = rid;
+        }
+      } catch (e) {
+        mx = 0;
+      }
+      if (!(mx > 0)) return false; // 表未就绪：不缓存，下一拍再读
+      this.#advRound = mx;
+    }
+    const begin = this.#matchStartAt;
+    if (!(begin > 1e11)) return false;
+    let timer;
+    try {
+      timer = this.#env.l10n.tableRow(TABLE_TIMER, this.#advRound);
+    } catch (e) {
+      return false;
+    }
+    if (!timer) return false;
+    const start = Number(timer.start) || 0;
+    return Math.floor(Date.now() / 1000) > Math.floor(begin / 1000) + start;
+  }
+
+  /**
+   * 高级区 bbox 过滤（建议1，资源/打野/探索/逃袭/跳板共用的候选闸）：
+   *   未开/无商店锚点 → 原样放行；开了只留矩形内的点；**滤空回原集**并去重日志一条（fail-open 不停摆——
+   *   井都在圈外被榨干前宁可出圈采一把，也不原地空转）。
+   * @param {Array} pts 候选点（元素带数值 x/y）
+   * @returns {Array} 过滤后的候选（可能等于入参）
+   */
+  #advFilter(pts) {
+    if (!Array.isArray(pts) || !pts.length) return pts;
+    const box = this.#advOpen() ? this.#advBox() : null;
+    if (!box) return pts;
+    const kept = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (p && inAdvBox(box, p.x, p.y)) kept.push(p);
+    }
+    if (!kept.length) {
+      this.#note(
+        'adv-bbox-empty',
+        'pilot: advanced-zone bbox emptied all candidates, filter skipped this tick. reason=bbox_empty',
+      );
+      return pts;
+    }
+    return kept;
+  }
+
+  /**
    * 行军指向过滤：
    *   `march_policy==1`（跟队派）时不查在途（本来就要往有人的地方扎）；901 不可用/无在途 → 集合为空自然放行。
    * @param {number} x 候选点 x
@@ -2784,6 +2859,18 @@ export class PilotEngine {
   #explorePoint(cur) {
     const step = Number(tuning.driveExploreStep) || 0;
     if (!(step > 0)) return null;
+    const box = this.#advOpen() ? this.#advBox() : null;
+    // 高级区已开且车还在矩形外（闭圈前出发/被追击带出圈）：径直向矩形中心挪一步回圈，
+    //   不再扇区漫游——圈外的井已榨干，探索只为把视野拉回圈内。落点仍过拉黑/在途闸。
+    if (box && !inAdvBox(box, cur.x, cur.y)) {
+      const dx = (box.x1 + box.x2) / 2 - cur.x;
+      const dy = (box.y1 + box.y2) / 2 - cur.y;
+      const n = Math.max(Math.abs(dx), Math.abs(dy)) || 1;
+      const x = Math.round(cur.x + (dx / n) * step);
+      const y = Math.round(cur.y + (dy / n) * step);
+      const k = tileKey(x, y);
+      if (k && !this.#dayBlack.has(k) && !this.#marchBlocked(x, y)) return { x: x, y: y };
+    }
     // 热区回避（P1-1）：pass0 先跳过热区空格；全热/冷扇区无空格时 pass1 回落（fail-open 不停摆）
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < 8; i++) {
@@ -2791,6 +2878,7 @@ export class PilotEngine {
         const x = Math.round(cur.x + Math.cos((sec * Math.PI) / 4) * step);
         const y = Math.round(cur.y + Math.sin((sec * Math.PI) / 4) * step);
         if (x < 1 || x > 1023 || y < 1 || y > 1023) continue;
+        if (box && !inAdvBox(box, x, y)) continue; // 圈内探索不出圈（建议1）
         const k = tileKey(x, y);
         if (!k || this.#tiles.has(k) || this.#dayBlack.has(k)) continue;
         if (this.#marchBlocked(x, y)) continue; // 问题 6.3：已有在途指向该点 → 不当探索落点
@@ -3797,7 +3885,7 @@ export class PilotEngine {
           const env = this.#env;
           const base = env.secret.getRoomBaseInfo();
           // 归属闸（§5.3）：teamId 是 Int64，经 toNum(→bits.int64ToNum) 取 double 后与 901 里被抹零的 callTId 同转 double 比。
-          const sel = pickBeast(pts, {
+          const sel = pickBeast(this.#advFilter(pts), {
             startPoint: snap.cur,
             minQuality: minQ,
             maxDist: hopMaxDist,
@@ -3852,6 +3940,8 @@ export class PilotEngine {
         const now = Date.now();
         const pts = this.#viewPointsFresh(now);
         if (pts) {
+          // 高级区 bbox 闸（建议1）：开了只在商店矩形内选井/跳板（一次过滤两路 pickResource 共用）
+          const advPts = this.#advFilter(pts);
           const mkCtx = (hop) => ({
             startPoint: snap.cur,
             serverTimeSec: Math.floor(now / 1000),
@@ -3879,7 +3969,7 @@ export class PilotEngine {
             },
             staleScorePerSec: Number(tuning.driveStaleScorePerSec) || 0,
           });
-          const sel = pickResource(pts, mkCtx(hopMaxDist));
+          const sel = pickResource(advPts, mkCtx(hopMaxDist));
           this.#pickDbg = {
             src: 'view901',
             seen: pts.length,
@@ -3893,7 +3983,7 @@ export class PilotEngine {
           };
           if (sel) return { x: sel.x, y: sel.y };
           // 需求 3/4：窗内无「最合理井」落脚跳板 → 取不封顶时的打分最优井作 goal，向它跳最近资源/平台/宠物。
-          const far = pickResource(pts, mkCtx(Infinity));
+          const far = pickResource(advPts, mkCtx(Infinity));
           if (far) {
             const hop = this.#hopTowardGoal(
               snap.curKey,
@@ -4922,7 +5012,7 @@ export class PilotEngine {
    */
   #pickFleeTarget(curKey, cur) {
     const self = this;
-    return pickHopTile(Array.from(this.#tiles.values()), {
+    return pickHopTile(this.#advFilter(Array.from(this.#tiles.values())), {
       cur: cur,
       curKey: curKey,
       noMonster: true,
@@ -4952,7 +5042,7 @@ export class PilotEngine {
   #hopTowardGoal(curKey, cur, goal, hopMaxD) {
     if (!goal) return null;
     const self = this;
-    return pickHopTile(Array.from(this.#tiles.values()), {
+    return pickHopTile(this.#advFilter(Array.from(this.#tiles.values())), {
       cur: cur,
       curKey: curKey,
       goal: goal,

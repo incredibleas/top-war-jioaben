@@ -491,3 +491,47 @@ export function pickNearBossNeedQuery(tiles, ctx) {
   }
   return null;
 }
+
+/**
+ * 高级区矩形（建议1）：四个商店落在矩形的**边上**（不在顶角），锚点坐标的 min/max 即边界。
+ *   常规图实证：shop (95,163)/(250,96)/(315,255)/(154,314) → [95,315]×[96,314] 恰好围住大小BOSS
+ *   （报文实证 dashcam-rec-20261226T205801）；印石之乱变体图商店坐标不同，同样由表数据推导、不写死。
+ *   商店 <2 家或坐标不可用 → null（缺证不设闸）。
+ * @param {Array<{x:number,y:number}>} shops 商店锚点（pilot #syncAnchors 读表产物）
+ * @returns {{x1:number,y1:number,x2:number,y2:number}|null}
+ */
+export function advBoxFromShops(shops) {
+  if (!Array.isArray(shops) || shops.length < 2) return null;
+  let x1 = Infinity;
+  let y1 = Infinity;
+  let x2 = -Infinity;
+  let y2 = -Infinity;
+  for (let i = 0; i < shops.length; i++) {
+    const s = shops[i];
+    if (!s) continue; // 空位不参与围合（Number(null)===0 会把矩形拽到原点）
+    const x = Number(s.x);
+    const y = Number(s.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (x < x1) x1 = x;
+    if (x > x2) x2 = x;
+    if (y < y1) y1 = y;
+    if (y > y2) y2 = y;
+  }
+  if (!(x2 > x1) || !(y2 > y1)) return null;
+  return { x1: x1, y1: y1, x2: x2, y2: y2 };
+}
+
+/**
+ * 点是否落在高级区矩形内（含边界）。任一坐标转不出有限数 → false。
+ * @param {{x1:number,y1:number,x2:number,y2:number}} box advBoxFromShops 产物
+ * @param {number|string} x 点 x
+ * @param {number|string} y 点 y
+ * @returns {boolean}
+ */
+export function inAdvBox(box, x, y) {
+  if (!box) return false;
+  const nx = Number(x);
+  const ny = Number(y);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
+  return nx >= box.x1 && nx <= box.x2 && ny >= box.y1 && ny <= box.y2;
+}
