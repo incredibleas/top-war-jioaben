@@ -572,7 +572,7 @@ test('引擎：争夺中派 902 marchType=41，驻守期间不重复派', async 
   const s = setup();
   await s.engine.tickOnce();
   assert.equal(s.march.calls.list.length, 1);
-  assert.deepEqual(s.march.calls.list[0], { probe: true });
+  assert.deepEqual(s.march.calls.list[0], { cache: true, probe: true });
   assert.equal(s.march.calls.attack.length, 1);
   const args = s.march.calls.attack[0];
   assert.equal(args.marchType, 41);

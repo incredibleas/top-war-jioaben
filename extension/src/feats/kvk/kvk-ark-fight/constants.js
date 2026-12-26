@@ -18,8 +18,11 @@ export const MARCH_TYPE_TO_KVK_WORLD_BUILD = 41;
 /** @type {number} 争夺窗口提前量（秒）：以 902 后 MARCH_INFO 实际到达时间校准，缺省不硬编码 15s */
 export const ARK_ADVANCE_SEC = 30;
 
-/** @type {number} 节拍（1s：倒计时/回城边沿/驻守校验） */
+/** @type {number} 节拍基线（1s：倒计时/回城边沿/驻守校验的下限与 cycle fallback）；实际快节拍走 ARK_TICK_JITTER 随机化 */
 export const ARK_TICK_MS = 1000;
+/** @type {[number, number]} 快节拍随机区间（ms）：拍本身零发包（856 走快照，TTL 兑底 ≤1/8s），
+ *  抖动消的是唤醒/事件包（902/904）与日志的定频机振指纹（实证 2026-12-26 封号录制：1.0s 零抖动轮询） */
+export const ARK_TICK_JITTER = [2500, 5000];
 /** @type {number} 同拍多条 902 之间的串行间隔 */
 export const ARK_FOLLOWUP_MS = 1500;
 /** @type {number} 只读表/行军读不到时的退避 */
