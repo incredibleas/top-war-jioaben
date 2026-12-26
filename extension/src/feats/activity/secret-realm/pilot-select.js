@@ -206,7 +206,8 @@ export function resolveHop(cands, goal, hopMaxDist) {
 
 /**
  * 选异能兽（竞品 `marchBeast` 主路，本地 entities 部分按 §3.1 全换视口 901）。
- * 归属闸用 `beastOwnedByMeOrFree`（double 比）。品质经 ctx.qualityFor 注入（未侦察回 null → 按 2 计）。
+ * 归属闸用 `beastOwnedByMeOrFree`（double 比）。品质经 ctx.qualityFor 注入：
+ *   **未侦察（回 null）= 星级不明，一律不选**——必须先由异能侦查者（scout.js 8536/8537）确认星级达标才发车。
  * @param {Array} points
  * @param {{
  *   startPoint:{x:number,y:number}, minQuality?:number, maxDist?:number,
@@ -239,7 +240,8 @@ export function pickBeast(points, ctx) {
     if (Array.isArray(m.teams) && m.teams.length > 0) continue;
     if (hasMarchTargeting(ctx.marches, p.x, p.y, policy)) continue;
     const q = qualityFor(p.x, p.y);
-    const quality = q == null ? 2 : Number(q);
+    if (q == null) continue; // 星级不明（未侦察）不打：未知不得按 2 计蒙判（21:18 实录误攻未侦察兽 (237,207)）
+    const quality = Number(q);
     if (!(quality >= minQuality)) continue;
     const dd = dist(p.x, p.y, (ctx.startPoint || {}).x, (ctx.startPoint || {}).y);
     if (!(dd > 0 && dd <= maxDist)) continue;

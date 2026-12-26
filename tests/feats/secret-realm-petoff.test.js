@@ -1,7 +1,8 @@
 // 异能秘境抓宠等级（drivePetLevel）与「不抓宠即离」专项单测（二轮收口 §4.3；抓宠等级只管自动驾驶档）。
 // pilot：moored@172 → 当拍 evade 撤往非 172 落点（beast 档零派发、更近的空闲 172 也不踩）；
 //   在途（toKind 非空）不改道（158 语义）；行军中（marchState≠ARRIVED）不派发、到站 moored 后下一拍即离。
-// capture：普通野宠窗拒拍只在自动驾驶档生效（drive.enabled 且 petLevel=0；轮询/推送两路同闸）；
+// capture：普通野宠窗拒拍只在自动驾驶档生效（轮询/推送两路同闸）：petLevel=0 拒拍；
+//   petLevel>0 时星级须经侦察确认达标（未侦察/低于档 → 拒拍，建议3「星级不明不打」）；
 //   drive 关（手动接管/手动驾驶）时抓宠等级不生效，任何星级都照常自动拍（高光时刻/拍拍拍/能量/投喂全开）；
 //   BOSS 窗（boss:1）不受影响——投喂/手拍是 BOSS 链默认能力，与抓宠意图无关。
 // 手法：mock env + node:test mock timers（同 secret-realm-heal-default.test.js 范式），经 start() 真跑 createCycle。
@@ -181,7 +182,8 @@ test('P2 petLevel=0 行军中不派发，到站 moored@172 后下一拍即离', 
 /**
  * capture mock 底座：pab 现场（capturingPetPos/capturingInfo）可控，ops 记 petCaptureOperation 全部动作。
  *   投喂动作（specId 5/6）按游戏回环扣背包，模拟「投完一件少一件」。
- * @param {object} [over] {drive, pos, cap, bag, behave}
+ *   quality=侦察账读出的星级（缺省 2=已侦察达标；null=未侦察，星级不明）。
+ * @param {object} [over] {drive, pos, cap, bag, behave, quality}
  */
 function mkCapRig(over = {}) {
   const ops = [];
@@ -207,6 +209,7 @@ function mkCapRig(over = {}) {
     alive: () => true,
     realmActive: () => true,
     cfg: () => ({ drive, boss: { feed: true } }),
+    scoutQuality: () => (over.quality === undefined ? 2 : over.quality),
     secret: { getPabController: () => pab, getItemNumById: (id) => bag[id] || 0 },
     gameData: { serverTime: () => Math.floor(Date.now() / 1000) },
     gameConf: { dataConfig: (k) => (k === C.CFG_TAP_LIMIT_PER_SEC ? 5 : null) },
@@ -299,7 +302,7 @@ test('K2 BOSS 窗（boss:1）不受 petLevel=0 影响：投喂 specId5 + 免费�
   }
 });
 
-test('K3 petLevel=2 普通窗照拍：免费手拍 + 推送拖拽事件都发', async (t) => {
+test('K3 petLevel=2 已侦察达标普通窗照拍：免费手拍 + 推送拖拽事件都发', async (t) => {
   const rig = await bootCap(t, {
     drive: { petLevel: 2 },
     pos: { x: 50, y: 50 },
@@ -313,6 +316,44 @@ test('K3 petLevel=2 普通窗照拍：免费手拍 + 推送拖拽事件都发', 
     await flush();
     assert.ok(rig.ops.includes(3), '推送拖拽事件照发（specId 即答案）');
     assert.equal(refuseLogs(rig.logs).length, 0);
+  } finally {
+    rig.eng.stop();
+  }
+});
+
+test('K4 petLevel>0 未侦察（星级不明）拒拍：star_unscouted_refuse，轮询/推送两路同闸', async (t) => {
+  const rig = await bootCap(t, {
+    drive: { petLevel: 2 },
+    quality: null, // 未侦察
+    pos: { x: 50, y: 50 },
+    cap: { selfenergy: 0, eventSpecId: [], nowFavor: 0, allFavor: 7000 },
+  });
+  try {
+    assert.equal(rig.ops.length, 0, '星级不明的窗零动作（手拍/事件都不发）');
+    assert.ok(
+      rig.logs.some((s) => s.includes('reason=star_unscouted_refuse')),
+      '边沿 info 带未侦察拒拍原因',
+    );
+    rig.subs.get(C.PUSH_BEAST_EVENT)({
+      data: { type: C.EVT_TYPE_DRAG, specId: [3], endTime: Date.now() + 2000 },
+    });
+    await flush();
+    assert.equal(rig.ops.length, 0, '推送路与 #tick 同闸');
+  } finally {
+    rig.eng.stop();
+  }
+});
+
+test('K4b petLevel=4 侦察确认低星拒拍：star_below_gate_refuse', async (t) => {
+  const rig = await bootCap(t, {
+    drive: { petLevel: 4 },
+    quality: 2, // 已侦察但低于抓宠档
+    pos: { x: 60, y: 60 },
+    cap: { selfenergy: 0, eventSpecId: [], nowFavor: 0, allFavor: 7000 },
+  });
+  try {
+    assert.equal(rig.ops.length, 0, '确认低星的窗同样拒拍（不为不达标的兽耗动作）');
+    assert.ok(rig.logs.some((s) => s.includes('reason=star_below_gate_refuse')));
   } finally {
     rig.eng.stop();
   }

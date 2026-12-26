@@ -573,7 +573,7 @@ function buildEnv() {
     endgameActive: function () {
       return !!matchOver;
     },
-    // 打野档的品质闸：读 scout.js 的侦察账；未侦察回 null（pilot 按未知品质当 2 处理）。
+    // 打野档的品质闸：读 scout.js 的侦察账；未侦察回 null（pilot 直接跳过=星级不明不打，capture 拒拍档同口径）。
     scoutQuality: function (x, y) {
       const e = engines.scout;
       return e && typeof e.qualityAt === 'function' ? e.qualityAt(x, y) : null;

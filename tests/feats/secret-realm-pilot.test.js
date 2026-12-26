@@ -241,6 +241,25 @@ test('pickBeast：己方召唤兽(callTId double 命中)且空位可选；他队
   assert.equal(best.quality, 5);
 });
 
+test('pickBeast：未侦察（qualityFor 回 null）= 星级不明不打，不再按 2 计（21:18 实录误攻未侦察兽）', () => {
+  const pts = [
+    { x: 10, y: 10, pointType: PAB_MONSTER, m: { state: 0, teams: [], esrId: 2 } }, // 未侦察且更近
+    { x: 40, y: 40, pointType: PAB_MONSTER, m: { state: 0, teams: [], esrId: 2 } }, // 侦察确认达标
+  ];
+  const base = {
+    startPoint: { x: 0, y: 0 },
+    minQuality: 2,
+    maxDist: Infinity,
+    isRoundOpen: () => true,
+    marches: [],
+    marchPolicy: 0,
+  };
+  const best = pickBeast(pts, { ...base, qualityFor: (x) => (x === 40 ? 2 : null) });
+  assert.ok(best);
+  assert.equal(best.x, 40, '星级不明跳过，只选侦察确认达标的一只');
+  assert.equal(pickBeast([pts[0]], { ...base, qualityFor: () => null }), null, '全未知=无候选');
+});
+
 test('pickBeast：占用中的兽(teams 非空)即使归属通过也不选（两条闸独立）', () => {
   const pts = [fx.reps.beast_mine].filter(Boolean); // 真实点：callTId=己方，但 teams 非空（正被打）
   assert.ok(pts.length === 1, '夹具缺 beast_mine');

@@ -164,14 +164,13 @@ export class CaptureEngine {
     }
     this.#notFeedLogged = false;
     this.#lastFeedAt = Date.now();
-    // 不抓宠拒拍：**仅自动驾驶档**（drive 开启且 petLevel=0）普通野宠窗不拍（pilot 会即离切断本窗）；
-    //   手动档（drive 关/手动接管）不看 petLevel，照常自动拍。边沿 info 一条（同窗不重复），BOSS 窗不受影响。
-    if (this.#wildBlocked(st)) {
+    // 拒拍闸（#wildBlocked：不抓宠 / 星级未确认达标，仅自动驾驶档）：普通野宠窗不拍（pilot 会即离切断本窗）；
+    //   手动档照常自动拍。边沿 info 一条（同窗不重复），BOSS 窗不受影响。
+    const refuse = this.#wildBlocked(st);
+    if (refuse) {
       if (!this.#petOffLogged) {
         this.#petOffLogged = true;
-        env.log.info(
-          'capture: wild-beast window refused (auto-drive petLevel=0), pilot leaves. reason=pet_off_refuse',
-        );
+        env.log.info('capture: wild-beast window refused, pilot leaves. reason=%s.', refuse);
       }
       return tuning.feedIdleMs;
     }
@@ -218,8 +217,8 @@ export class CaptureEngine {
    *   而 capturingInfo 可能还是上一只的残留（nowFavor>=allFavor）→ 拿它当在位/未喂满判据会把新宠锁死。
    *   收尾另有权威：21530 的 {x:-1,y:-1}（6 个已收窗全有）。
    * @param {object} pab PabController 实例
-   * @returns {{cap:object,boss:boolean}|null} 在拍回 {cap,boss}（cap 恒为对象，缺 feedInfo 时是 EMPTY_CAP；
-   *   boss=这一只在拍的是**大BOSS**（allFavor=1000000、21530 载荷 `boss:1`）而非普通宠，不在拍回 null
+   * @returns {{cap:object,boss:boolean,x:number,y:number}|null} 在拍回 {cap,boss,x,y}（cap 恒为对象，缺 feedInfo 时是 EMPTY_CAP；
+   *   boss=这一只在拍的是**大BOSS**（allFavor=1000000、21530 载荷 `boss:1`）而非普通宠，x/y=在拍点坐标（供侦察星级复核），不在拍回 null
    */
   #feedState(pab) {
     const pos = pab.capturingPetPos;
@@ -230,22 +229,30 @@ export class CaptureEngine {
     return {
       cap: cap && typeof cap === 'object' ? cap : EMPTY_CAP,
       boss: Number(pos.boss) === 1,
+      x: Math.floor(x),
+      y: Math.floor(y),
     };
   }
 
   /**
-   * 不抓宠拒拍闸：**只在自动驾驶档**生效——普通野宠窗（非 BOSS）且 drive.enabled && petLevel=0 → 拒拍。
-   *   抓宠等级是自动驾驶的抓宠意图（0=不抓宠、1~4=至少 N 星），不接管手动档：
-   *   drive 关（手动接管/手动驾驶）时无论几星都照常自动拍（高光时刻/拍拍拍/能量/投喂全开）。
-   *   轮询（#tick）与推送（onBeastEvent）两路共用，保证「能不能拍」一字不差。
-   * @param {{cap:object,boss:boolean}} st #feedState 取样
-   * @returns {boolean} true=本窗拒拍
+   * 普通野宠窗拒拍闸（**只在自动驾驶档**生效，轮询与推送两路共用，保证「能不能拍」一字不差）：
+   *   ① petLevel=0=不抓宠 → 拒拍（pilot 会即离切断本窗）；
+   *   ② petLevel>0 时星级必须经异能侦查者确认达标（建议3「星级不明不打」）：侦察账无品质（未侦察）
+   *     或品质 < petLevel → 拒拍——强制位移/误踏上开的窗也不为星级不明的兽耗动作；
+   *   手动档（drive 关/手动接管）不看 petLevel 与侦察态，无论几星都照常自动拍（高光时刻/拍拍拍/能量/投喂全开）。
+   * @param {{cap:object,boss:boolean,x:number,y:number}} st #feedState 取样
+   * @returns {string} 空串=可拍；非空=拒拍原因（供边沿日志）
    */
   #wildBlocked(st) {
-    if (st.boss) return false;
+    if (st.boss) return '';
     const dv = this.#env.cfg().drive || {};
-    if (dv.enabled !== true) return false; // 手动档：抓宠等级不生效，无条件自动拍
-    return !(Number(dv.petLevel) > 0);
+    if (dv.enabled !== true) return ''; // 手动档：抓宠等级不生效，无条件自动拍
+    const pet = Number(dv.petLevel) || 0;
+    if (pet <= 0) return 'pet_off_refuse';
+    const q =
+      typeof this.#env.scoutQuality === 'function' ? this.#env.scoutQuality(st.x, st.y) : null;
+    if (q == null) return 'star_unscouted_refuse';
+    return Number(q) < pet ? 'star_below_gate_refuse' : '';
   }
 
   /**
@@ -367,12 +374,10 @@ export class CaptureEngine {
       );
       return;
     }
-    // 与 #tick 同闸：自动驾驶档不抓宠时普通野宠窗的事件动作也不发（两路一字不差；手动档照发）
-    if (this.#wildBlocked(st)) {
-      env.log.debug(
-        'capture push type=%d dropped: auto-drive petLevel=0 (wild window refused).',
-        et,
-      );
+    // 与 #tick 同闸（不抓宠/星级未确认达标）：自动驾驶档普通野宠窗的事件动作也不发（两路一字不差；手动档照发）
+    const refuse = this.#wildBlocked(st);
+    if (refuse) {
+      env.log.debug('capture push type=%d dropped: wild window refused (%s).', et, refuse);
       return;
     }
     this.#tryEvent(et, es, toNum(inner.endTime), 'beast push', pab);
