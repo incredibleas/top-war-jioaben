@@ -48,7 +48,8 @@ function num(v) {
 }
 
 /**
- * 队列行归一：最多 8 行；preset 0（单兵）或 1–8（战斗预设）整表互斥，冲突/越界先补最小空闲、0 优先；
+ * 队列行归一：最多 8 行；1–8 战斗预设整表互斥（一支编队不能同时派两座方舟），
+ * 0 单兵不占编队、允许多行重复；冲突/越界回退单兵；
  * arks 取正整数序号去重升序（全不选保留空数组 = 该队不派）。
  * @param {*} rows
  * @returns {Array<{preset:number,arks:number[]}>}
@@ -66,14 +67,11 @@ export function normalizeRows(rows) {
       !Number.isInteger(preset) ||
       preset < 0 ||
       preset > ARK_PRESET_MAX ||
-      used[preset]
+      (preset !== 0 && used[preset])
     ) {
-      preset = null;
-      if (!used[0]) preset = 0;
-      for (var p = 1; p <= ARK_PRESET_MAX && preset == null; p++) if (!used[p]) preset = p;
-      if (preset == null) break;
+      preset = 0;
     }
-    used[preset] = true;
+    if (preset !== 0) used[preset] = true;
     var arks = [];
     if (Array.isArray(r.arks)) {
       var seen = {};

@@ -33,11 +33,11 @@ export class ArkFightEngine {
     /** @type {object[]} 最近一次派生的方舟目录（状态卡/地图共用） */
     this.arks = [];
     this.reason = '';
-    /** @type {Object<number,{marchId:string,arkNo:number,at:number,miss?:number}>} 预设 → 在外行军 */
+    /** @type {Object<number,{preset:number,marchId:string,arkNo:number,at:number,miss?:number}>} 行序号 → 在外行军（单兵可多行，不能用 preset 做行身份） */
     this.out = {};
     /** @type {Object<string,number>} marchId → 上次 904 时刻（限频，防重复刷） */
     this.recalled = {};
-    /** @type {Object<number,number>} 预设 → 上次派驻序号（轮换基线） */
+    /** @type {Object<number,number>} 行序号 → 上次派驻序号（轮换基线） */
     this.lastArk = {};
     this._wakeAt = 0;
     this._cycle = null;
@@ -150,12 +150,6 @@ export class ArkFightEngine {
       } catch (e) {}
     }
     return 0;
-  }
-
-  _rowByPreset(preset) {
-    var rows = this.cfg.rows || [];
-    for (var i = 0; i < rows.length; i++) if (rows[i].preset === preset) return rows[i];
-    return null;
   }
 
   _ensureCycle() {
@@ -305,10 +299,11 @@ export class ArkFightEngine {
    * @param {Map<string,object>} occ 坐标 → 行军
    */
   _reconcileOut(arks, occ) {
-    var presets = Object.keys(this.out);
-    for (var i = 0; i < presets.length; i++) {
-      var preset = presets[i];
-      var e = this.out[preset];
+    var rows = this.cfg.rows || [];
+    var keys = Object.keys(this.out);
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      var e = this.out[key];
       if (!e) continue;
       if (!e.marchId) {
         // 902 应答没给 marchId：等投影出现该坐标上的行军再绑 id；连续两拍没有视为没派出去
@@ -319,43 +314,60 @@ export class ArkFightEngine {
           e.miss = 0;
         } else {
           e.miss = (e.miss || 0) + 1;
-          if (e.miss >= 2) delete this.out[preset];
+      if (!rows[+key]) {
+        delete this.out[key];
+        continue;
+      }
+          if (e.miss >= 2) delete this.out[key];
         }
         continue;
       }
       var arkE = logic.arkByNo(arks, e.arkNo);
       if (!arkE || !occ.has(logic.arkKey(arkE))) {
         // 投影已无该队（回城/被打出/被撤）：行恢复空闲，交由下一拍按时间窗重派
-        delete this.out[preset];
+        delete this.out[key];
       }
     }
     // 认领：投影里未被内存映射认领的方舟行军（刷新后 out 为空时按行序恢复归属，防重复派兵）
     var claimed = {};
-    var keys = Object.keys(this.out);
+    keys = Object.keys(this.out);
     for (var c = 0; c < keys.length; c++) {
       var id = this.out[keys[c]] && this.out[keys[c]].marchId;
       if (id) claimed[id] = true;
     }
-    var free = (this.cfg.rows || []).filter(function (r) {
-      return !(r.preset in this.out);
-    }, this);
+    var free = [];
+    for (var f = 0; f < rows.length; f++) {
+      if (!(f in this.out)) free.push({ idx: f, row: rows[f] });
+    }
     for (var a = 0; a < arks.length; a++) {
       var ark = arks[a];
       var m = occ.get(logic.arkKey(ark));
       if (!m || claimed[m.id] || !free.length) continue;
       var idx = -1;
       for (var r = 0; r < free.length; r++) {
-        if (free[r].arks.indexOf(ark.no) !== -1) {
+        if (free[r].row.arks.indexOf(ark.no) !== -1) {
           idx = r;
           break;
         }
       }
       if (idx < 0) idx = 0;
       var chosen = free.splice(idx, 1)[0];
-      this.out[chosen.preset] = { marchId: m.id, arkNo: ark.no, at: this.now(), miss: 0 };
-      this.lastArk[chosen.preset] = ark.no;
+      this.out[chosen.idx] = {
+        preset: chosen.row.preset,
+        marchId: m.id,
+        arkNo: ark.no,
+        at: this.now(),
+        miss: 0,
+      };
+      this.lastArk[chosen.idx] = ark.no;
       claimed[m.id] = true;
-      this.log.debug('adopted march %s on ark #%d → preset %d', m.id, ark.no, chosen.preset);
+      this.log.debug(
+        'adopted march %s on ark #%d → row %d (preset %d)',
+        m.id,
+        ark.no,
+        chosen.idx,
+        chosen.row.preset,
+      );
     }
   }
 
@@ -538,9 +550,9 @@ export class ArkFightEngine {
     // 每场轮换：争夺间隙（peace）/活动结束态主动 904；等投影确认回城后才重新派兵
     if (this.cfg.rotation === 'perRound') {
       var pendingRecall = false;
-      var presets = Object.keys(this.out);
-      for (var pi = 0; pi < presets.length; pi++) {
-        var e = this.out[presets[pi]];
+      var outKeys = Object.keys(this.out);
+      for (var pi = 0; pi < outKeys.length; pi++) {
+        var e = this.out[outKeys[pi]];
         if (!e || !e.marchId) continue;
         var arkR = logic.arkByNo(arks, e.arkNo);
         var winR = arkR ? windowOf(arkR) : null;
@@ -591,9 +603,9 @@ export class ArkFightEngine {
       return !!(net && typeof net.isSending === 'function' && net.isSending(CMD_MARCH_WORLD_POINT));
     };
     var occupiedKeys = new Set(occ.keys());
-    var presetsOut = Object.keys(this.out);
-    for (var oi = 0; oi < presetsOut.length; oi++) {
-      var oe = this.out[presetsOut[oi]];
+    var outKeys2 = Object.keys(this.out);
+    for (var oi = 0; oi < outKeys2.length; oi++) {
+      var oe = this.out[outKeys2[oi]];
       var oa = oe ? logic.arkByNo(arks, oe.arkNo) : null;
       if (oa) occupiedKeys.add(logic.arkKey(oa));
     }
@@ -606,14 +618,14 @@ export class ArkFightEngine {
 
     for (var ri = 0; ri < this.cfg.rows.length; ri++) {
       var rowCfg = this.cfg.rows[ri];
-      if (rowCfg.preset in this.out) continue;
+      if (ri in this.out) continue;
       if (!rowCfg.arks.length) continue;
       var picked = logic.pickArk(
         rowCfg,
         arks,
         occupiedKeys,
         reserved,
-        this.lastArk[rowCfg.preset] || 0,
+        this.lastArk[ri] || 0,
         windowOf,
       );
       if (!picked) {
@@ -701,8 +713,14 @@ export class ArkFightEngine {
       if (!this.isAlive()) return ARK_TICK_MS;
       if (ret && ret.ok) {
         var marchId = logic.marchIdOf(parseData(ret.data));
-        this.out[rowCfg.preset] = { marchId: marchId, arkNo: target.no, at: this.now(), miss: 0 };
-        this.lastArk[rowCfg.preset] = target.no;
+        this.out[ri] = {
+          preset: rowCfg.preset,
+          marchId: marchId,
+          arkNo: target.no,
+          at: this.now(),
+          miss: 0,
+        };
+        this.lastArk[ri] = target.no;
         occupiedKeys.add(logic.arkKey(target));
         reserved.add(target.no);
         dispatched++;

@@ -1,7 +1,7 @@
 /**
  * KVK 方舟争夺 · 队列行字段（type:'kvkark'）。
  *
- * 一行 = 一支出征队：预设 0（单兵）/ 1–8（战斗预设，整表互斥）+ 目标方舟 1号–N号多选 + 删除。
+ * 一行 = 一支出征队：预设 0（单兵，可多行重复）/ 1–8（战斗预设，整表互斥）+ 目标方舟 1号–N号多选 + 删除。
  * 方舟数量随形态/赛季由 `core/kvk-ark-meta.deriveArks` 派生（表未就绪时 N=0，只回显已选序号，不丢设置）。
  * 多选浮层复用 farmrules 的 `.pc-frkinds/.pc-frkbtn/.pc-frkpop` 结构与 kindpop 面板级生命周期；
  * 目标全不选 = 该队不派兵（引擎同样按 arks.length 过滤）。
@@ -93,7 +93,7 @@ function rowsHTML(list) {
   const used = {};
   rows.forEach((r) => {
     const p = Number(r && r.preset);
-    if (Number.isInteger(p)) used[p] = true;
+    if (Number.isInteger(p) && p !== 0) used[p] = true;
   });
   const opts = (sel) => {
     const out = [];
@@ -114,7 +114,7 @@ function rowsHTML(list) {
       return (
         `<div class="kvk-arow pc-frrow" data-idx="${i}">` +
         `<div class="pc-frbox"><div class="pc-frline">` +
-        `<select class="kvk-apreset pc-frsel" data-part="preset" title="出征预设：0 单兵 / 1–8 战斗预设（整表内不可重复）">${opts(sel)}</select>` +
+        `<select class="kvk-apreset pc-frsel" data-part="preset" title="出征预设：0 单兵（可多行）/ 1–8 战斗预设（整表内不可重复）">${opts(sel)}</select>` +
         arksCell(r, i, total) +
         `<button class="kvk-adel pc-frdel" type="button" title="删除这支队伍" aria-label="删除这支队伍">×</button>` +
         `</div></div></div>`
@@ -181,9 +181,11 @@ export const kvkarkType = {
         if (!Number.isInteger(preset) || preset < PRESET_MIN || preset > PRESET_MAX) return;
         const prev = r.row.preset;
         r.row.preset = preset;
-        // 整表互斥：与其它行撞车时等价交换（不产生重复预设）
-        for (let i = 0; i < r.list.length; i++) {
-          if (i !== r.idx && Number(r.list[i].preset) === preset) r.list[i].preset = prev;
+        // 战斗预设整表互斥：与其它行撞车时等价交换（不产生重复编队）；单兵(0)不占编队，允许多行
+        if (preset !== 0) {
+          for (let i = 0; i < r.list.length; i++) {
+            if (i !== r.idx && Number(r.list[i].preset) === preset) r.list[i].preset = prev;
+          }
         }
         ctx.refresh();
         ctx.commit();
@@ -203,7 +205,9 @@ export const kvkarkType = {
           if (idx >= 0 && idx < list.length) list.splice(idx, 1);
         } else {
           if (list.length >= MAX_ROWS) return;
-          const used = new Set(list.map((r) => Number(r && r.preset)).filter(Number.isInteger));
+          const used = new Set(
+            list.map((r) => Number(r && r.preset)).filter((p) => Number.isInteger(p) && p !== 0),
+          );
           let free = -1;
           for (let p = PRESET_MIN; p <= PRESET_MAX && free < 0; p++) {
             if (!used.has(p)) free = p;

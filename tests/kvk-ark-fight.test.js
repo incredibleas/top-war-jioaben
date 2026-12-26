@@ -223,7 +223,7 @@ function setup(overrides) {
 
 const specOf = () => reactor.list().find((s) => s.id === 'kvkArkFight');
 
-test('配置：defaults 精确 4 键；normalizeCfg 行数/预设互斥/方舟去重排序', () => {
+test('配置：defaults 精确 4 键；normalizeCfg 行数/战斗预设互斥（单兵可重复）/方舟去重排序', () => {
   const a = logic.buildDefaults();
   assert.deepEqual(a, { enabled: false, rotation: 'onReturn', rows: [], recallFarm: false });
   assert.deepEqual(Object.keys(a), ['enabled', 'rotation', 'rows', 'recallFarm']);
@@ -251,13 +251,25 @@ test('配置：defaults 精确 4 键；normalizeCfg 行数/预设互斥/方舟�
     rows: [
       { preset: 2, arks: [1, 3, 9] },
       { preset: 0, arks: [] },
-      { preset: 1, arks: [2] },
+      { preset: 0, arks: [2] },
     ],
   });
   assert.deepEqual(Object.keys(c), ['enabled', 'rotation', 'rows', 'recallFarm']);
   assert.equal('maxTeams' in c, false);
   assert.equal(logic.normalizeCfg({ rotation: 'perRound' }).rotation, 'perRound');
   assert.equal(logic.normalizeCfg(null).rotation, 'onReturn');
+
+  // 单兵(0)多行共存不清洗；1–8 撞车才回退单兵
+  const dup = logic.normalizeRows([
+    { preset: 0, arks: [1] },
+    { preset: 0, arks: [2] },
+    { preset: 3, arks: [1] },
+    { preset: 3, arks: [3] },
+  ]);
+  assert.deepEqual(
+    dup.map((r) => r.preset),
+    [0, 0, 3, 0],
+  );
 
   const many = [];
   for (let i = 0; i < 12; i++) many.push({ preset: i, arks: [] });
@@ -575,6 +587,38 @@ test('引擎：争夺中派 902 marchType=41，驻守期间不重复派', async 
   assert.equal(s.engine.getReason(), 'occupied');
 });
 
+test('引擎：多行单兵各自独立派兵（行身份为行序，不按预设互相顶替）', async () => {
+  const s = setup({
+    cfg: {
+      enabled: true,
+      rows: [
+        { preset: 0, arks: [1] },
+        { preset: 0, arks: [2] },
+      ],
+    },
+  });
+  await s.engine.tickOnce();
+  assert.equal(s.march.calls.attack.length, 2);
+  assert.deepEqual(
+    s.march.calls.attack.map((a) => a.target),
+    [
+      { x: 10, y: 20 },
+      { x: 30, y: 40 },
+    ],
+  );
+  assert.equal(s.engine.out[0].arkNo, 1);
+  assert.equal(s.engine.out[1].arkNo, 2);
+
+  // 驻守期间两行都不重复派
+  s.march.marches = [
+    { id: '777', type: 41, isOccupying: true, target: { x: 10, y: 20 } },
+    { id: '888', type: 41, isOccupying: true, target: { x: 30, y: 40 } },
+  ];
+  await s.engine.tickOnce();
+  assert.equal(s.march.calls.attack.length, 2);
+  assert.equal(s.engine.getReason(), 'occupied');
+});
+
 test('引擎：902 无 marchId 时按投影绑定；连续两拍看不到即释放', async () => {
   const s = setup({ marchOverrides: { attack: { ok: true, code: 0, data: {} } } });
   await s.engine.tickOnce();
@@ -582,22 +626,22 @@ test('引擎：902 无 marchId 时按投影绑定；连续两拍看不到即释�
 
   s.march.marches = [{ id: '888', type: 41, isOccupying: true, target: { x: 10, y: 20 } }];
   await s.engine.tickOnce();
-  assert.equal(s.engine.out[1].marchId, '888');
+  assert.equal(s.engine.out[0].marchId, '888');
   assert.equal(s.march.calls.attack.length, 1);
 
   // 投影消失 → 行释放并按时间窗重派（应答仍无 marchId，回到未绑定态）
   s.march.marches = [];
   await s.engine.tickOnce();
-  assert.equal(s.engine.out[1].marchId, '');
+  assert.equal(s.engine.out[0].marchId, '');
   assert.equal(s.march.calls.attack.length, 2);
 
   // 未绑定时投影连续两拍看不到才释放（防应答/投影时差误判）
   s.march.marches = [];
   await s.engine.tickOnce();
-  assert.equal(s.engine.out[1].miss, 1);
+  assert.equal(s.engine.out[0].miss, 1);
   assert.equal(s.march.calls.attack.length, 2);
   await s.engine.tickOnce();
-  assert.equal(s.engine.out[1].marchId, '');
+  assert.equal(s.engine.out[0].marchId, '');
   assert.equal(s.march.calls.attack.length, 3);
 });
 
@@ -609,7 +653,7 @@ test('引擎：刷新后按投影认领方舟行军（不重复派兵）', async
   });
   await s.engine.tickOnce();
   assert.equal(s.march.calls.attack.length, 0);
-  assert.equal(s.engine.out[1].marchId, '999');
+  assert.equal(s.engine.out[0].marchId, '999');
   assert.equal(s.engine.getReason(), 'occupied');
 });
 
@@ -623,7 +667,7 @@ test('引擎：perRound 每场结束 904 撤回并等投影确认，限频重试
   });
   await s.engine.tickOnce();
   assert.equal(s.march.calls.attack.length, 1);
-  assert.equal(s.engine.out[1].marchId, '777');
+  assert.equal(s.engine.out[0].marchId, '777');
 
   matchRef.current = PEACE_MATCH;
   s.march.marches = [{ id: '777', type: 41, isOccupying: true, target: { x: 10, y: 20 } }];
@@ -646,7 +690,7 @@ test('引擎：perRound 每场结束 904 撤回并等投影确认，限频重试
   // 投影确认回城 → 行释放；休战期不可派
   s.march.marches = [];
   await s.engine.tickOnce();
-  assert.equal(s.engine.out[1], undefined);
+  assert.equal(s.engine.out[0], undefined);
   assert.equal(s.march.calls.attack.length, 1);
   assert.equal(s.engine.getReason(), 'wait-window');
 });
