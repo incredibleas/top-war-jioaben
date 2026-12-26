@@ -96,17 +96,21 @@ function buildHarness(opts = {}) {
   };
   const env = {
     alive: () => true,
-    cfg: () => ({
-      mode: 'main',
-      targetMemberNum: 5,
-      waitMin: 3,
-      rolePool: [{ uid: APPLICANT_UID, name: '申请人' }],
-      rejectOutsidePool: false,
-      autoSwitchToHelper: false,
-      useBeaconWhenShort: false,
-      modeBySession: false,
-      presetPool: [], // 无可用预设 → #marchFull 直接 false，tick 在审批之后早退，不涉出兵
-    }),
+    cfg: () =>
+      Object.assign(
+        {
+          mode: 'main',
+          targetMemberNum: 5,
+          waitMin: 3,
+          rolePool: [{ uid: APPLICANT_UID, name: '申请人' }],
+          rejectOutsidePool: false,
+          autoSwitchToHelper: false,
+          useBeaconWhenShort: false,
+          modeBySession: false,
+          presetPool: [], // 无可用预设 → #marchFull 直接 false，tick 在审批之后早退，不涉出兵
+        },
+        opts.cfg || {},
+      ),
     net: () => net,
     onWake: () => {}, // 手动 await engine.tick()，不让推送唤醒重入
   };
@@ -221,4 +225,45 @@ test('7523 业务拒（非满员的瞬时拒）不记已处理：7528 重列可�
   });
   await h.engine.tick();
   assert.equal(h.applyOps().length, 2, '受理成功后同一申请不再重复审批');
+});
+
+// 真机 15977335099698（2026-12-27）：刷新页面 gc 点名计划丢失 → planCfg 待命态给出「helper+空池」，
+//   旧口径「空池=不限角色一律同意」把不在名单的松松放进在飞的队。群聊模式空池必须一律拒绝；
+//   「空池=一律同意」只保留给纯手动名单模式。
+test('群聊模式空池（失忆待命）申请一律 op=2 拒绝，绝不放外人进在飞的队', async (t) => {
+  mock.timers.enable({ apis: ['Date'], now: SERVER_SEC * 1000 });
+  t.after(() => mock.timers.reset());
+  const h = buildHarness({
+    cfg: { teamSource: 'group', mode: 'helper', rolePool: [], rejectOutsidePool: false },
+  });
+  t.after(() => h.engine.stop());
+
+  h.firePush(21371, {
+    [FIELD_TEAM_CHANGE]: { team: leaderTeam([MY_UID, '1003', '1004']) },
+  });
+  h.firePush(21374, {
+    [FIELD_APPLY_CHANGE]: { teamId: TEAM_ID, uid: APPLICANT_UID, op: 1 },
+  });
+  await h.engine.tick();
+  const ops = h.applyOps();
+  assert.equal(ops.length, 1, '群聊失忆态的申请必须当场给出决策（不静默留池）');
+  assert.equal(String(ops[0].op), '2', '群聊空池 = 无点名依据：一律拒绝');
+});
+
+test('手动模式空池维持旧语义（不限角色一律同意），不被群聊闸误伤', async (t) => {
+  mock.timers.enable({ apis: ['Date'], now: SERVER_SEC * 1000 });
+  t.after(() => mock.timers.reset());
+  const h = buildHarness({ cfg: { teamSource: 'manual', rolePool: [] } });
+  t.after(() => h.engine.stop());
+
+  h.firePush(21371, {
+    [FIELD_TEAM_CHANGE]: { team: leaderTeam([MY_UID, '1003', '1004']) },
+  });
+  h.firePush(21374, {
+    [FIELD_APPLY_CHANGE]: { teamId: TEAM_ID, uid: APPLICANT_UID, op: 1 },
+  });
+  await h.engine.tick();
+  const ops = h.applyOps();
+  assert.equal(ops.length, 1);
+  assert.equal(String(ops[0].op), '1', '手动空池=不限角色：照旧同意');
 });

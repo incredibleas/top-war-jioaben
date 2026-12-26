@@ -78,6 +78,7 @@ import {
   REQ_TEAM_APPLY_OP,
   REQ_TEAM_APPLY_OR_CANCEL,
   REQ_TEAM_CREATE,
+  REQ_TEAM_DISMISS,
   REQ_SEARCH_TEAM_LIST,
   REQ_FIELD,
   REQ_TEAM_MARCH,
@@ -155,6 +156,7 @@ const TEAM_STALE_REASONS = new Set(['update_0013', 'ava_team_tips_011']);
  * @property {() => object} cfg 当前模块配置（presetPool/targetMemberNum/rolePool/needRewardAsMember…）
  * @property {() => object|null} net 网络底座（懒取：install 可能早于 pocketcc.net 就绪）
  * @property {(s:string) => void} onWake 状态变更唤醒（接 createCycle.kick）
+ * @property {(uid:string, why:string) => void} [joinFail] 确定性进队失败上报（群模式接 gc.reportJoinFail，规则 5 台账）
  */
 
 /**
@@ -269,6 +271,11 @@ export class TeamEngine {
   #marchedTeamId = '';
   /** @type {string} 已发过 7527（召集/表态）的队伍 id——本端主动召集与应答召集共用此闸 */
   #marchStartTeamId = '';
+  /**
+   * @type {string} 已尝试过 7525 主动解散的队伍 id（一队一次，防逐拍重发；换队/散队/stop 复位）。
+   *   仅群聊协商模式触发：凑人超时仍未成行 → 队长解散，全员回空闲重新参与报名（用户口径 2026-12-26 规则 3）。
+   */
+  #dismissedTeamId = '';
   /** @type {boolean} 收到过本队 21372 召集（召集已发出，队员只需表态同意） */
   #called = false;
   /**
@@ -356,7 +363,7 @@ export class TeamEngine {
   /**
    * 有效模块配置：mode 经「各场解析 + 按局锁存 + 自动转陪跑强制」三层叠加注入——
    *   base = session-mode.resolveMode（当前场次格钉 main/helper 则覆盖，否则跟随面板主设置）；
-   *   有队时按 team.id 锁存（跨场次边界/跑中改面板不漂移），队伍清空解锁；
+   *   有队时按 team.id 锁存（跨场次边界/跑中改面板不漂移），队伍清空解锁；时段表未落地前不锁存（瞬态取值）；
    *   #helperForced 置位时再叠 'helper'（自动转陪跑）。
    *   返回浅拷贝，绝不改指 env.cfg() 的面板 modCfg 引用。
    *   引擎内所有「依赖 mode 的行为分叉」（tick 表态 wantReward / 计次 / FlowEngine.isMain 门 7534-7535）一律读本方法，
@@ -367,8 +374,10 @@ export class TeamEngine {
     var c = this.#env.cfg();
     var mode;
     if (this.#team) {
-      if (this.#modeTeamId !== this.#team.id) {
-        // 首次见队：解析并锁存（同局后续拍复用，不再重解析）
+      if (this.#modeTeamId === this.#team.id) {
+        mode = this.#modeVal;
+      } else if (this.#slots != null) {
+        // 首次见队且时段表已落地：解析并锁存（同局后续拍复用，不再重解析）
         this.#modeTeamId = this.#team.id;
         this.#modeVal = resolveMode(c, this.#slots, csHunt.serverMs());
         var sess = sessionAt(this.#slots, csHunt.serverMs());
@@ -378,8 +387,13 @@ export class TeamEngine {
           this.#modeVal,
           sess ? sess.label : 'none',
         );
+        mode = this.#modeVal;
+      } else {
+        // 时段表从未落地（如跑中刷新：控制器先回填队伍，7501 应答晚一拍才到）：「未知」≠「场外」，
+        //   不锁存只取瞬态值，场次表落地后首拍（#wake 重入）再正式锁存——否则重载会把场内局
+        //   误锁到面板默认档（实证 20261227 03:37 重载后锁 helper，「这次我最大」整段不掷骰）。
+        mode = resolveMode(c, this.#slots, csHunt.serverMs());
       }
-      mode = this.#modeVal;
     } else {
       this.#modeTeamId = '';
       mode = resolveMode(c, this.#slots, csHunt.serverMs());
@@ -503,6 +517,7 @@ export class TeamEngine {
     this.#applyPending.clear();
     this.#lastApplyListAt = 0;
     this.#noArmyLoggedTeamId = '';
+    this.#dismissedTeamId = '';
     this.#blockedLoggedReason = '';
     this.#lastInfoAt = 0;
     this.#infoSentAt = 0;
@@ -567,7 +582,31 @@ export class TeamEngine {
       session: sessionAt(this.#slots, csHunt.serverMs()),
       mode: this.#cfg().mode,
       helperFallback: this.#helperForced,
+      waitHome: !!this.#waitHome,
     };
+  }
+
+  /**
+   * 是否「空闲可跑」：无队且不在终局等散队闸门内。群聊协商引擎的上报/接令闸门专用——
+   *   刻意不调 #cfg()/snapshot（那会经 env.cfg 桥回 planCfg，与协商引擎形成再入递归）。
+   * @returns {boolean}
+   */
+  isIdle() {
+    return !this.#team && !this.#waitHome;
+  }
+
+  /**
+   * 群聊协商「已在跑」双闸（同 #gateActivity 口径，只读不拉包）：
+   *   open===1 赛季旗标 且 当前落在每日 3 个夺宝时段之一。旗标/时段表任一未落地（7501 未回）回 false——
+   *   宁可漏协商不误报；补拉仍由引擎 tick 的 refreshInfo 负责。
+   * @returns {boolean}
+   */
+  inPlayWindow() {
+    var st = csHunt.readState();
+    var openKnown = st ? !!st.active : this.#openFlag === 1;
+    if (!openKnown) return false;
+    var win = csHunt.playWindowState(this.#slots, csHunt.serverMs());
+    return !!(win.known && win.in);
   }
 
   // ── 推送落地（一律以应答/推送为准，不镜像游戏数据） ──────────────────
@@ -613,6 +652,7 @@ export class TeamEngine {
       this.#useItemTeamId = '';
       this.#marchedTeamId = '';
       this.#marchStartTeamId = '';
+      this.#dismissedTeamId = '';
       this.#selfReadySeen = false;
       this.#called = false;
       this.#approved.clear();
@@ -642,6 +682,7 @@ export class TeamEngine {
     this.#approved.clear();
     this.#applyPending.clear();
     this.#noArmyLoggedTeamId = '';
+    this.#dismissedTeamId = '';
     this.#appliedTeamId = ''; // 队已清空，允许重新找队申请
     this.#joinIdleRounds = 0; // 新一轮找队从首档 5s 重新起步（不沿用上局的 10s 封顶档）
     this.#joinRoundMark = -1;
@@ -840,7 +881,9 @@ export class TeamEngine {
 
   /**
    * 依 rolePool 对某申请 uid 做决策并入待发送队列（推送主路与 7528 兜底共用；幂等：已处理/已排队即跳过）。
-   *   池为空=不限角色一律同意；命中池=同意；池外且勾了拒绝=拒绝；池外未勾拒绝=忽略（留在列表，不代答）。
+   *   池为空=不限角色一律同意（仅手动名单）；命中池=同意；池外且勾了拒绝=拒绝；池外未勾拒绝=忽略（留在列表，不代答）。
+   *   群聊协商例外（真机 15977335099698）：gc 计划只存内存，刷新页面即失忆转待命（空池），此时
+   *   「空池=一律同意」会把外人放进在飞的队——群模式空池一律按局外人拒绝（op=2）。
    *   队伍满员时不排「同意」：此时打 7523 必被服务器拒，且会把申请人误记为已处理——留给 7528 兜底
    *   在有人离队（memberCount 回落到 <上限）后重列再审。
    * @param {string} uid 申请者 uid（字符串形态）
@@ -850,7 +893,9 @@ export class TeamEngine {
     var cfg = this.#env.cfg();
     var pool = poolSet(cfg.rolePool);
     var op = 0;
-    if (!pool.size || pool.has(uid)) op = 1;
+    if (cfg.teamSource === 'group' && !pool.size)
+      op = 2; // 群聊空池=无点名失忆态：申请全拒，不放外人进在飞的队
+    else if (!pool.size || pool.has(uid)) op = 1;
     else if (cfg.rejectOutsidePool) op = 2;
     if (op === 1 && this.#team && Number(this.#team.memberCount) >= TEAM_MAX_MEMBERS) {
       log.debug(
@@ -919,6 +964,7 @@ export class TeamEngine {
         // 控制器回填路径同样要在换队时复位召集闸门与凑人超时基准（与 21371 落地处同律，否则旧队闸门残留卡死）
         if (!this.#team || this.#team.id !== st.team.id) {
           this.#marchStartTeamId = '';
+          this.#dismissedTeamId = '';
           this.#selfReadySeen = false;
           this.#teamSince = Date.now();
           this.#marchRetryAt = 0; // 控制器回填换队：上一队 7519 的拒后退避不再适用
@@ -980,6 +1026,30 @@ export class TeamEngine {
 
     // 1) 入队申请：先串行发送已决策项（推送/兜底入队），再按节流兜底拉 7528 补漏（主路是 21374 推送，此处仅防漏推）
     if (this.#isLeader()) {
+      // 规则 6（用户口径 2026-12-27，真机 15977335099698 实证）：刷新页面后 gc 点名计划（仅存内存）整体丢失，
+      //   游戏里的队却还在——失忆队长被待命态收养为 helper，既不掷骰发车、又靠空池放外人进来。
+      //   群模式 + 队长本人 + 接管形态非 main（gc 无队长点名）即孤儿队：就地 7525 解散，
+      //   对齐「组解散/被踢/跑完都要回聊天重新报名、重新选举」——重启同属此列，不做计划持久化。
+      //   8s 稳定窗：避让建队/收养当拍的态未齐；#dismissedTeamId 一队一次闸复用规则 3。
+      if (
+        cfg.teamSource === 'group' &&
+        cfg.mode !== 'main' &&
+        this.#dismissedTeamId !== t.id &&
+        Date.now() - this.#teamSince >= 8000
+      ) {
+        this.#dismissedTeamId = t.id;
+        var oret = await this.#sendPB(
+          REQ_TEAM_DISMISS,
+          { uid: bits.int64(gameData.myUidStr()) },
+          'orphan-captain-dismiss',
+        );
+        log.info(
+          'group captain has no chat plan (page reload amnesia), dismissed orphan team %s (code=%s), back to re-report',
+          t.id,
+          oret ? oret.code : '-',
+        );
+        return ACTIVE_TICK_MS;
+      }
       await this.#drainApplyPending();
       if (
         t.memberCount < TEAM_MAX_MEMBERS &&
@@ -1002,11 +1072,18 @@ export class TeamEngine {
         wantReward = false;
       }
       this.#useItemTeamId = t.id;
-      await this.#sendPB(
-        REQ_TEAM_USE_ITEM,
-        { op: wantReward ? 1 : 2 },
-        wantReward ? 'join-for-reward' : 'join-as-helper',
-      );
+      // 次数=0 入队时服务器已把本人自动登记为陪跑（实证 20261227 04:07/04:22 入队推送 help=true，
+      //   7520 再发表态是重复无效变更，必被回 common_159995）→ 仅在「陪跑 + count===0 + 快照 help=true」
+      //   三条件齐备时视为已表态；count>0 的主动陪跑仍必须发 op:2（26 号实证入队 help=false，不发服务器不知道）。
+      if (wantReward || this.#count !== 0 || t.selfHelp !== true) {
+        await this.#sendPB(
+          REQ_TEAM_USE_ITEM,
+          { op: wantReward ? 1 : 2 },
+          wantReward ? 'join-for-reward' : 'join-as-helper',
+        );
+      } else {
+        log.info('already server-marked helper (count=0), skip 7520 declare for team %s', t.id);
+      }
     }
 
     // 3) 满编出征入队（7519 走 NET.send；无兵不发空包，等回城推送唤醒补派）
@@ -1016,13 +1093,18 @@ export class TeamEngine {
     }
 
     // 4) 召集出发（用户口径硬条件）：队长在「人数达到设置目标」且「全员都已完成出兵」时才主动发起 7527；
-    //    任一角色收到 21372 召集（readyMember 含本人）后表态同意。
+    //    任一角色收到 21372 召集（readyMember 含本人）后表态同意——同样先过「全员 marchId 已落地」前置闸，
+    //    未落地不发（发了必被回 common_159995），交下拍快照追平后重试。
     //    闸门语义是「当前召集窗口内本人未表态」而非「本队终身一次」：窗口重开时 #onReadyChange 会重武装
     //    #marchStartTeamId；快照 readyUids/#selfReadySeen 已含本人则不重发（7527 若是切换语义会误取消准备）。
     // 人数闸（用户口径）：memberCount 未达 targetMemberNum 时不发起——凑人超时（waitMin）到点后
-    //    按现有人数发车（用户口径 2026-12-25），但仍须 ≥2 人且全员出兵：1 人发 7527 会被回
+    //    手动模式按现有人数发车（用户口径 2026-12-25），但仍须 ≥2 人且全员出兵：1 人发 7527 会被回
     //    system_131840 误显「次数不足」（min_ppl_num=2），未派齐会被回 common_159995，都是逐拍重试死循环。
     //    旧「凑人超时只留痕」已升级为超时发车；1 人/未派齐时继续留痕等待。
+    //    群聊协商不享受超时发车（用户口径 2026-12-26 二轮，真机 15975022924082 实证）：`#N` 即恰好 N 人
+    //    满编承诺，缺员只走规则 3 的 7525 解散重投——「等一会就少人发车」违反房间约定。
+    // 步骤 1~3 与本拍 7501 兜底拉期间，推送/应答可能已刷新队伍快照——召集判定取最新电平
+    if (this.#team && this.#team.id === t.id) t = this.#team;
     var selfReady =
       this.#selfReadySeen ||
       (Array.isArray(t.readyUids) && t.readyUids.indexOf(gameData.myUidStr()) >= 0);
@@ -1031,16 +1113,29 @@ export class TeamEngine {
       // 人数到齐：memberCount 达目标（targetMemberNum）且非空
       var full = this.#isLeader() && t.memberCount > 0 && t.memberCount >= targetMembers(cfg);
       // 全员完成出兵：每个成员 marchId 非零（都派兵到集结点了）
-      var allMarched = this.#isLeader() && t.memberCount > 0 && t.marchedCount === t.memberCount;
+      //   落地校验队长/队员通用（非队长视角 7501/21371 快照同样携带全员 marchId，实证 15975022924082 录制）：
+      //   队内任一成员 7519 未落地时 7527 必被服务器硬拒 common_159995（param error）。called 路径原先
+      //   直撞拒因、靠回滚逐拍重试（实证 20261227 03:23 连拒两次），统一前置为发送闸降噪。
+      var allMarchedNow = t.memberCount > 0 && t.marchedCount === t.memberCount;
+      var allMarched = this.#isLeader() && allMarchedNow;
       var waitMin = cfg.waitMin == null ? DEFAULT_WAIT_MIN : Number(cfg.waitMin);
       var waitedOut =
         this.#isLeader() &&
         waitMin > 0 &&
         !!this.#teamSince &&
         Date.now() - this.#teamSince >= waitMin * 60000;
-      // 超时发车闸：等满 waitMin 且现有人数过服务器下限、全员出兵 → 不再等满员
-      var waitLaunch = waitedOut && allMarched && t.memberCount >= 2;
-      if (called || (full && allMarched) || waitLaunch) {
+      // 超时发车闸（仅手动模式）：等满 waitMin 且现有人数过服务器下限、全员出兵 → 不再等满员
+      var waitLaunch = cfg.teamSource !== 'group' && waitedOut && allMarched && t.memberCount >= 2;
+      // 落地闸暂扣召集表态时强拉一次 7501 刷新快照（页外推送不可达，TEAM_POLL_MS=20s 兜底周期
+      //   可能盖过 waiting_time=14s 召集窗）：真未落地则继续等，快照陈旧误拦则当拍追平放行——
+      //   保住 12-26 口径「收召集仍表态（人为发车意图不拦）」不被前置闸误伤。
+      if (called && !allMarchedNow && Date.now() - this.#infoSentAt >= 3000) {
+        await this.refreshInfo(true);
+        if (this.#team && this.#team.id === t.id) t = this.#team;
+        allMarchedNow = t.memberCount > 0 && t.marchedCount === t.memberCount;
+        allMarched = this.#isLeader() && allMarchedNow;
+      }
+      if (allMarchedNow && (called || (full && allMarched) || waitLaunch)) {
         var wasCalled = this.#called;
         this.#marchStartTeamId = t.id;
         this.#called = false;
@@ -1071,6 +1166,33 @@ export class TeamEngine {
           this.#teamSince ? Math.round((Date.now() - this.#teamSince) / 1000) : -1,
           TEAM_POLL_MS / 1000,
         );
+        // 规则 3（用户口径 2026-12-26）：群聊协商凑人超时仍未成行 → 队长主动 7525 解散，全员回空闲重新报名。
+        //   仅 group 模式自动解散（手动模式可能是在等人，保持原「留痕等待」）；已收召集（#called）、
+        //   本队已发起召集、满员全员派兵（7527 只是暂时被拒，交下拍重试）都不触发。
+        //   uid 取本人：7525 体内只有 uid 无 teamId，服务器按「该 uid 担任队长的队」定位——发起者即队长时
+        //   「自身」与「目标队长」两种语义归一（报文逐键见 feat-夺宝奇兵.md §7525）。
+        if (
+          cfg.teamSource === 'group' &&
+          waitedOut &&
+          !this.#called &&
+          this.#marchStartTeamId !== t.id &&
+          !(full && allMarched) &&
+          !waitLaunch &&
+          this.#dismissedTeamId !== t.id
+        ) {
+          this.#dismissedTeamId = t.id; // 一队一次的尝试闸：业务拒也不逐拍重撞，散队仍走游戏内手动兜底
+          var dret = await this.#sendPB(
+            REQ_TEAM_DISMISS,
+            { uid: bits.int64(gameData.myUidStr()) },
+            'captain-dismiss-unlaunched',
+          );
+          log.info(
+            'group team %s not formed within %dmin, captain dismissed it (code=%s)',
+            t.id,
+            waitMin,
+            dret ? dret.code : '-',
+          );
+        }
       }
     }
 
@@ -1312,6 +1434,20 @@ export class TeamEngine {
           teamId,
           applyRet ? applyRet.code : CODE_NOT_SENT,
         );
+        // 规则 5：群模式下的确定性业务拒因报给 gc 台账（tips_011 属旧队未散的瞬时态、未真正发出也不算）
+        var rejD =
+          applyRet && applyRet.payload && applyRet.payload.header
+            ? String(applyRet.payload.header.d || '')
+            : '';
+        if (
+          cfg.teamSource === 'group' &&
+          applyRet &&
+          applyRet.code !== CODE_NOT_SENT &&
+          rejD !== 'ava_team_tips_011' &&
+          this.#env.joinFail
+        ) {
+          this.#env.joinFail(uidStr, 'apply-rejected');
+        }
       }
       return ACTIVE_TICK_MS;
     }
@@ -1321,6 +1457,10 @@ export class TeamEngine {
     } else if (idx <= this.#joinRoundMark) {
       this.#joinRoundMark = idx;
       this.#joinIdleRounds++;
+      // 规则 5：群模式下整池两圈搜不到该队长的可加队（建队始终没落地）→ 报台账，别无限跟单队死磕
+      if (cfg.teamSource === 'group' && this.#joinIdleRounds >= 2 && this.#env.joinFail) {
+        this.#env.joinFail(uidStr, 'lap-empty');
+      }
       log.info(
         'join-team: pool swept %d round(s) with no joinable team, back off next search to %ds (cap %ds)',
         this.#joinIdleRounds,

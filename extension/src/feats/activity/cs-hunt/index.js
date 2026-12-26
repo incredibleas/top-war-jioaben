@@ -21,6 +21,13 @@
  *     「玩法状态」的飞船材料显示今日已送个数（日账持久化、服务器日界清零）。
  *     旧存档两个开关（shipBuild/shipReward）经 v2 迁移合并为 shipAuto：任一开即视为开。
  *
+ * P6 群聊协商组队（协议 V6《feat-夺宝奇兵-群聊组队协议》，纯函数在 round-protocol.js、状态机在 engine-round-chat.js）：
+ *     面板「组队方式」选「群聊协商」并选定协商群聊后，本 feat 每 1 分钟一轮：轮内前 30s 上报段空闲号
+ *     上报 `round,r,票数,信标数`（R），本轮最小 UID 发言者当组长、后 30s 命令段发 `round,c,队长,陪跑…`（C）；
+ *     协商引擎把点名结果翻译成 TeamEngine 的 cfg 覆盖（队长→main+池=C 陪跑+拒池外；陪跑→helper+池=[队长]；
+ *     未点名→helper 空池待命），建队/审批/入队/出征全部复用既有执行链，协商层不发游戏协议。
+ *     「本号陪跑身份」开则 R 恒报 0,0、永不接队长点名。
+ *
  * 分层：index.js 只做装配（spec + createCycle + env 注入），协议常量在 constants.js，编排在 engine-team.js；
  *   游戏符号（CSHuntController / DataCenter.UID）一律经本目录 api.js（ACL 下沉试点），此处不摸 game.get。
  *
@@ -40,6 +47,9 @@ import { bits } from '../../../core/game-api.js';
 import { battlePresetOptions } from '../../../core/preset-label.js';
 import { csHunt } from './api.js';
 import { TeamEngine, DEFAULT_WAIT_MIN } from './engine-team.js';
+import { RoundChatEngine } from './engine-round-chat.js';
+import { chatApi } from '../../../core/chat.js';
+import { getUid } from '../../../core/player.js';
 import { ShipFlow, shipTodaySentMaterials } from './ship.js';
 import { SKILL_DEFAULT_POOL, SKILL_GROUP_IDS, groupName, skillGroupRep } from './skills.js';
 import {
@@ -71,11 +81,19 @@ var engine = null;
  */
 var shipFlow = null;
 /**
+ * 群聊协商引擎（run 建、pause 收）：轮次状态机（R 上报/C 收令），把本轮命令翻译成
+ *   TeamEngine 的 cfg 覆盖（buildEnv().cfg 桥接），自身不发任何夺宝游戏协议。
+ * @type {RoundChatEngine|null}
+ */
+var gc = null;
+/** @type {{kick: function(), dispose: function()}|null} 协商引擎调和循环（轮窗推进/兜底收敛） */
+var gcCycle = null;
+/**
  * 面板模块配置（configure 灌入，引擎经 env.cfg() 惰性读）。
  *   modeBySession=「按场次设置模式」开关（默认关）：关=有效模式恒等 mode 主设置（矩阵隐藏且引擎忽略）；
  *   开=附 9 个场次键 modeFri1..modeSun3（'main'|'helper'，见 session-mode.js SESSION_KEYS）按场覆盖，
  *   follow 仅作未定制标记（开启瞬间播种为当时主设置）；引擎 #cfg() 按当前场次解析有效模式并按局锁存。
- * @type {{mode:'main'|'helper', modeBySession:boolean, targetMemberNum:number, waitMin:number, rolePool:Array<{uid:string,name:string}>, rejectOutsidePool:boolean, useBeaconWhenShort:boolean, autoSwitchToHelper:boolean, shipAuto:boolean, presetPool:number[], skillPool:number[], luckyRewards:Object<string,number[]>}}
+ * @type {{mode:'main'|'helper', modeBySession:boolean, teamSource:'manual'|'group', groupRoomId:string, groupPacer:boolean, groupHoldMin:number, targetMemberNum:number, waitMin:number, rolePool:Array<{uid:string,name:string}>, rejectOutsidePool:boolean, useBeaconWhenShort:boolean, autoSwitchToHelper:boolean, shipAuto:boolean, presetPool:number[], skillPool:number[], luckyRewards:Object<string,number[]>}}
  *   presetPool = 单元素数组（面板单选一个预设 1~8）；skillPool = 族代表 id 的优先级序（见 skills.js SKILL_GROUPS）。
  */
 var modCfg = normalize({});
@@ -238,12 +256,60 @@ var SESSION_OPTIONS = [
 var bySessionOn = function (cfg) {
   return !!(cfg && cfg.modeBySession);
 };
+/** 矩阵仅在「手动名单 + 勾选按场次」时可见（群聊协商方式接管模式） */
+var sessionVisible = function (cfg) {
+  return bySessionOn(cfg) && manualOnly(cfg);
+};
+/** @returns {boolean} 面板是否处于「群聊协商」组队方式（group 下名单类字段由本轮 C 命令接管，面板隐藏） */
+function groupOn(cfg) {
+  return !!(cfg && cfg.teamSource === 'group');
+}
+/** @returns {boolean} 手动名单方式（协商方式下 showIf 闸门：仅手动模式可见的字段） */
+function manualOnly(cfg) {
+  return !groupOn(cfg);
+}
+/** 组合 showIf：群聊协商方式下直接隐藏，否则走原判据 */
+function manualIf(fn) {
+  return function (cfg) {
+    if (groupOn(cfg)) return false;
+    return fn ? fn(cfg) : true;
+  };
+}
+/**
+ * 协商群聊候选（面板 options 函数）：chatHeads 里 channel=5（群聊）的会话房；
+ *   列表未含已存值时补一条「(已存)」防下拉回显丢失（群聊界面没打开过时 chatHeads 可能为空）。
+ * @returns {Array<{value:string, label:string}>}
+ */
+function groupRoomOptions() {
+  var heads;
+  try {
+    heads = (chatApi && chatApi.chatHeads ? chatApi.chatHeads() : []).filter(function (h) {
+      return Number(h.channel) === 5;
+    });
+  } catch (e) {
+    heads = [];
+  }
+  var opts = heads.map(function (h) {
+    return { value: h.id, label: h.name || '群聊' };
+  });
+  var cur = modCfg && modCfg.groupRoomId;
+  if (
+    cur &&
+    !opts.some(function (o) {
+      return o.value === cur;
+    })
+  ) {
+    opts.unshift({ value: cur, label: '已存群聊（当前不在列表）' });
+  }
+  if (!opts.length) opts.push({ value: '', label: '暂无可选群聊（先在游戏里进一次目标群）' });
+  return opts;
+}
 var sessionFields = [
   {
     key: 'sessionNote',
     type: 'note',
     section: '组队',
-    showIf: bySessionOn,
+    showIf: sessionVisible,
     text: '第一/二/三场：03:00–05:00、11:00–13:00、19:00–21:00；非场次时段沿用主设置。',
   },
 ].concat(
@@ -254,7 +320,7 @@ var sessionFields = [
       type: 'ctrlrow',
       label: label,
       section: '组队',
-      showIf: bySessionOn,
+      showIf: sessionVisible,
       cells: [1, 2, 3].map(function (i) {
         return {
           key: 'mode' + d + i,
@@ -293,9 +359,17 @@ function normalize(raw) {
   if (n > 5) n = 5; // 主表 max_ppl_num=5（§9.1 实测）；<2 由服务器拒（2 人可开整局，§9.3 实样），引擎按达标才发起
   var wm = Number(raw.waitMin); // 凑人超时发车默认 3（借鉴竞对 waitmin）；显式 0=关超时发车、静默等人齐，非法/负值亦回默认
   if (!(wm >= 0)) wm = DEFAULT_WAIT_MIN;
+  var gh = Number(raw.groupHoldMin); // 组队超时（规则 2 兜底）：3~15 分钟，非法回默认 5（下限=队长 waitMin 2 + 解散传播）
+  if (!(gh >= 3)) gh = 5;
+  if (gh > 15) gh = 15;
   var out = {
     mode: mode,
     modeBySession: !!raw.modeBySession,
+    // 组队方式（协议 V6 群聊协商）：manual=面板名单驱动；group=空闲上报 R、组长发 C，本轮命令接管模式/名单
+    teamSource: raw.teamSource === 'group' ? 'group' : 'manual',
+    groupRoomId: String(raw.groupRoomId || '').trim(),
+    groupPacer: !!raw.groupPacer,
+    groupHoldMin: gh,
     targetMemberNum: n,
     waitMin: wm,
     rolePool: sanitizePool(raw.rolePool),
@@ -370,13 +444,61 @@ function buildEnv() {
       return !!(ctxRef && ctxRef.alive());
     },
     cfg: function () {
-      return modCfg;
+      // 群聊协商方式：本轮 C 命令翻译成 cfg 覆盖（模式/名单/人数/超时全接管）；手动方式原样透传
+      var c = modCfg;
+      if (c.teamSource === 'group' && gc) c = gc.planCfg(c);
+      return c;
     },
     net: function () {
       return net || (ctxRef && ctxRef.net) || null;
     },
     onWake: function () {
       cycle.kick();
+    },
+    joinFail: function (uid) {
+      // 规则 5：组队引擎的确定性进队失败转报群聊引擎台账（手动模式无 gc 或 gc 已停时静默丢弃）
+      if (gc && typeof gc.reportJoinFail === 'function') gc.reportJoinFail(uid);
+    },
+  };
+}
+
+/**
+ * 装配群聊协商引擎底座。cfg 读面板原值（不经 planCfg 合并，防协商引擎读自己的输出成环）；
+ *   idle/count 桥组队引擎实时态——只走 isIdle()/snapshot() 读法，与 env.cfg 无再入。
+ * @returns {object} RoundChatEnv
+ */
+function buildGcEnv() {
+  return {
+    alive: function () {
+      return !!(ctxRef && ctxRef.alive());
+    },
+    cfg: function () {
+      return modCfg;
+    },
+    uid: function () {
+      return String(getUid() || '');
+    },
+    idle: function () {
+      return !!(engine && engine.isIdle());
+    },
+    teamId: function () {
+      if (!engine) return '';
+      var s = engine.snapshot();
+      return s && s.team && s.team.id != null ? String(s.team.id) : '';
+    },
+    hunt: function () {
+      return !!(engine && engine.inPlayWindow());
+    },
+    count: function () {
+      if (engine) {
+        var s = engine.snapshot();
+        if (s && s.count != null) return s.count;
+      }
+      var st = csHunt.readState();
+      return st ? st.huntCount : 0;
+    },
+    onWake: function () {
+      if (gcCycle) gcCycle.kick();
     },
   };
 }
@@ -436,10 +558,15 @@ function run(ctx) {
   ctxRef = ctx;
   stopEngine();
   stopShip();
+  stopGc();
   if (cycle) cycle.dispose();
   if (shipCycle) shipCycle.dispose();
+  if (gcCycle) gcCycle.dispose();
   engine = new TeamEngine(buildEnv());
   engine.start(ctx);
+  // 群聊协商引擎与组队引擎并列：它只收发/翻译 R/C，游戏协议全部经 cfg 覆盖由组队引擎执行
+  gc = new RoundChatEngine(buildGcEnv());
+  gc.start();
   // P0 只读闭环：状态机主推送与技能/来袭推送在本期只转储留痕（动作在 P3/P4，强依赖 §7-6/§7-8 未捕项）
   ctx.on.push(21377, (ev) =>
     log.debug('push 21377 info change: %s', JSON.stringify(ev && ev.data).slice(0, 300)),
@@ -479,8 +606,21 @@ function run(ctx) {
     fallback: 60000,
   });
   shipCycle.kick();
+  gcCycle = createCycle({
+    log: log,
+    alive: function () {
+      return !!(ctxRef && ctxRef.alive());
+    },
+    run: function () {
+      return gc ? gc.tick() : 30000;
+    },
+    fallback: 5000,
+  });
+  gcCycle.kick();
   log.info(
-    'started (mode=%s, bySession=%s, targetMembers=%d, gatherTimeout=%dmin, marchPresets=%s, beaconRefill=%s, skillPool=%s, luckyPool(rollDice)=%s, sessionModes=%s).',
+    'started (teamSource=%s, pacer=%s, mode=%s, bySession=%s, targetMembers=%d, gatherTimeout=%dmin, marchPresets=%s, beaconRefill=%s, skillPool=%s, luckyPool(rollDice)=%s, sessionModes=%s).',
+    modCfg.teamSource,
+    modCfg.teamSource === 'group' ? (modCfg.groupPacer ? 'pacer' : 'normal') : '-',
     modCfg.mode,
     modCfg.modeBySession ? 'on' : 'off',
     modCfg.targetMemberNum,
@@ -535,16 +675,33 @@ function stopShip() {
 }
 
 /**
+ * 收群聊协商引擎（幂等）：自持 chat 订阅与轮次表在 stop() 清；在飞发送 await 由订阅摘除后自然静默。
+ */
+function stopGc() {
+  if (!gc) return;
+  const g = gc;
+  gc = null;
+  try {
+    g.stop();
+  } catch (err) {
+    log.warn('round-chat engine stop threw.', err);
+  }
+}
+
+/**
  * 暂停钩子（core/reactor.js 的 pause() 末尾调）：收引擎自建状态 + 停循环。
  * 不显式收就会在 resume 后拿陈旧队伍快照对已解散/已开跑的队重发写请求。
  */
 function pause() {
   stopEngine();
   stopShip();
+  stopGc();
   if (cycle) cycle.dispose();
   cycle = null;
   if (shipCycle) shipCycle.dispose();
   shipCycle = null;
+  if (gcCycle) gcCycle.dispose();
+  gcCycle = null;
 }
 
 reactor.register({
@@ -586,6 +743,11 @@ reactor.register({
     mode: 'main',
     // 按场次设置模式开关（默认关=统一主设置一刀切，矩阵隐藏且引擎忽略）；旧存档无键由 registry 合并默认值补齐
     modeBySession: false,
+    // 组队方式（群聊协商 V6）：默认手动名单；协商房间号/陪跑身份按需配置
+    teamSource: 'manual',
+    groupRoomId: '',
+    groupPacer: false,
+    groupHoldMin: 5,
     // 矩阵 9 格默认 follow=未定制标记（开启开关瞬间播种为当时主设置）；已定制格跨开关往返保留
     modeFri1: 'follow',
     modeFri2: 'follow',
@@ -624,6 +786,15 @@ reactor.register({
       status: true,
       get: shipMaterialText,
     },
+    {
+      key: '_gcStatus',
+      type: 'text',
+      label: '群聊协商',
+      status: true,
+      get: function () {
+        return gc ? gc.statusText() : '—';
+      },
+    },
     // 夺宝飞船（用户口径 2026-12-15：「活动设置」分组下只放一枚开关）
     {
       key: 'shipAuto',
@@ -633,10 +804,52 @@ reactor.register({
       hint: '自动运输、领奖',
     },
     {
+      key: 'teamSource',
+      type: 'select',
+      label: '组队方式',
+      section: '组队',
+      cls: 'pc-fselw',
+      options: [
+        { value: 'manual', label: '手动名单' },
+        { value: 'group', label: '群聊协商' },
+      ],
+      hint: '群聊协商：所有号进同一游戏群，每 1 分钟一轮：轮内前 30 秒空闲号上报状态(R)，本轮最小 UID 者当组长在后 30 秒发组队命令(C)；玩法模式与队员由每轮命令接管，无需名单。',
+    },
+    {
+      key: 'groupRoomId',
+      type: 'select',
+      label: '协商群聊',
+      section: '组队',
+      cls: 'pc-fselw',
+      showIf: groupOn,
+      options: groupRoomOptions,
+      hint: '下拉来自已加入的群聊会话；列表为空时先在游戏里进一次目标群聊再刷新面板。房间名尾缀 #2~#5 定本房成队人数（如「夺宝小分队#3」=必须恰好 3 人满队，缺员不发车、到点自动解散重投），无标记按 5 人满队。',
+    },
+    {
+      key: 'groupPacer',
+      type: 'checkbox',
+      label: '是否陪跑',
+      section: '组队',
+      showIf: groupOn,
+      hint: '上报恒为 0,0：不会被选为队长，只跟队陪跑（不耗次数）；被异常点名为队长时自动拒绝。',
+    },
+    {
+      key: 'groupHoldMin',
+      type: 'number',
+      label: '组队超时（分钟）',
+      section: '组队',
+      min: 3,
+      max: 15,
+      step: 1,
+      showIf: groupOn,
+      hint: '被点名后组队始终没成（队长没建起队/自己没进得去）时，占用报名资格多久就放弃这次点名、回池重新匹配；3~15 分钟，默认 5。真正进过队不受此项影响——散队/被踢当拍即回池。',
+    },
+    {
       key: 'modeBySession',
       type: 'checkbox',
       label: '按场次设置模式',
       section: '组队',
+      showIf: manualOnly,
       hint: '关=统一用「玩法模式」；开=按周五/六/日×三场分别指定主跑/陪跑。',
       // 开启瞬间播种：follow 未定制格回写为当时主设置（commit 前 mutate，落盘+显示同源）；已钉格保留
       onChange: function (c, on) {
@@ -648,9 +861,9 @@ reactor.register({
       type: 'select',
       label: '玩法模式',
       section: '组队',
-      showIf: function (cfg) {
+      showIf: manualIf(function (cfg) {
         return !bySessionOn(cfg);
-      },
+      }),
       options: [
         { value: 'main', label: '主跑（要奖励·耗次数）' },
         { value: 'helper', label: '陪跑（不耗次数·无奖励）' },
@@ -665,7 +878,7 @@ reactor.register({
       section: '组队',
       min: 2,
       step: 1,
-      showIf: isMain,
+      showIf: manualIf(isMain),
       hint: '人数达到此值且全员派兵后才召集出发；未凑齐时等「凑人超时发车」到点按现有人数（≥2）发起。2 人即可开完整局。',
     },
     {
@@ -675,7 +888,7 @@ reactor.register({
       section: '组队',
       min: 0,
       step: 1,
-      showIf: isMain,
+      showIf: manualIf(isMain),
       hint: '人数未凑齐时，等满本分钟数按当前成员发起出发（至少 2 人且全员已派兵）；0=不超时发车，一直等人齐。',
     },
     {
@@ -683,6 +896,7 @@ reactor.register({
       type: 'uidlist',
       label: '指定队员/队长名单',
       section: '组队',
+      showIf: manualOnly,
       max: 100,
       itemLabel: '玩家',
       itemCheck: true,
@@ -694,7 +908,7 @@ reactor.register({
       type: 'checkbox',
       label: '拒绝池外申请',
       section: '组队',
-      showIf: isMain,
+      showIf: manualIf(isMain),
       hint: '勾选=拒绝池外入队申请；不勾=忽略（留着等其他队友好）。',
     },
     {
@@ -702,6 +916,7 @@ reactor.register({
       type: 'checkbox',
       label: '次数不足用信标补',
       section: '组队',
+      showIf: manualOnly,
       hint: '勾选且背包有定位信标时，建队前/要奖励前自动消耗 1 个补次数；库存不足或未勾选则照旧。',
     },
     {
@@ -709,7 +924,7 @@ reactor.register({
       type: 'checkbox',
       label: '自动转陪跑',
       section: '组队',
-      showIf: isMain,
+      showIf: manualIf(isMain),
       hint: '主跑次数耗尽、且无法用信标补（未勾选上方「次数不足用信标补」或信标已耗尽）时，自动转陪跑继续跟队（不耗次数）；次数恢复或信标可补后自动回主跑。',
     },
     {
