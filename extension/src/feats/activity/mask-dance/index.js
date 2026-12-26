@@ -1006,7 +1006,7 @@ async function claimOne(cand) {
   rollDayIfNeeded(); // 2503 在飞跨 0 点：成功/拒绝都按今日镜像记账与拉黑
   if (!ret || !ret.ok) {
     // 可预期的业务拒（射程/名额/次数）走 info，不刷 warn；随即当日拉黑，一个实例只撞一次墙
-    var raw = String((ret && ret.data) == null ? '' : ret.data).trim();
+    var raw = rejectText(ret).trim();
     log.info(
       'claim rejected. pid=%s;inst=%s;code=%s;reason=%s',
       pid,
