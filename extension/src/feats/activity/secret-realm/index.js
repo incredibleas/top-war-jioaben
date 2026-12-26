@@ -142,8 +142,8 @@ var offWorld = null;
  *   buffEffects=要拿的增益类（effect_buff 数组，默认三类；空=不限即六类全要）；
  *   boss=BOSS 攻打档 {enabled,order,maxRounds,stone,relocate,feed,smallBossMode,progress}：攻打/投喂/石头恒开、轮次无限、就近选档、
  *     relocate 恒关（不自动挪台）——大小BOSS 时间错开不同现，次序项不影响选目标；smallBossMode=面板「小BOSS 攻打」
- *     （0=不打 / 1=只打一只（就近，一局锁一次）/ 2=两只都打（左上先 1 刀→右下打到底））；
- *     progress=运行时进度账（leftHits 左上已成行刀数、soloPick 就近锁定的位置、soloHits 锁定只已成行刀数，
+ *     （0=不打 / 1=拿BUFF（就近锁一只打到底，一局锁一次）/ 2=摸下就跑（每只各 1 刀后不再碰））；
+ *     progress=运行时进度账（leftHits/rightHits 两只各自已成行刀数、soloPick 就近锁定的位置、soloHits 锁定只已成行刀数，
  *     场次键变化即清零，pilot 只读同账选平台）；大BOSS 表 region===21 恒打不受限；仅队长可发（引擎内 isTeamLeader 已闸）；
  *   shop=商店补货派生总闸 {enabled}（enabled 非用户勾选，而是 pickItems 是否存在 shop=1 项的派生态；且**只在队伍已停靠 161 商店点时**补货，见 shop.js；
  *     低保 type3 前置闸不受本总闸与 drive 约束——系统默认行为，队长/队员同权）；
@@ -156,7 +156,7 @@ var offWorld = null;
  *   仅队长可发——8521 驱动的是全队那一条行军（boss.js 内 isTeamLeader 已闸）；大小BOSS 时间错开、不同现，
  *   故次序项不影响选目标，order 保留 'guard' 仅因 boss.js #orderCmp 需要一个合法值。
  *   smallBossMode 由 buildModuleCfg 从面板归一注入（本常量里的 0=不打小BOSS）；progress 运行时新建
- *   （leftHits 记左上已成行刀数——两只都打时打满 1 刀即转右下；soloPick/soloHits 供只打一只锁定就近一只）。
+ *   （leftHits/rightHits 记两只各自已成行刀数——摸下就跑每只满 1 刀即不再碰；soloPick/soloHits 供拿BUFF锁定就近一只）。
  * @type {{enabled:boolean,order:string,maxRounds:number,stone:boolean,relocate:boolean,feed:boolean,smallBossMode:number}}
  */
 const BOSS_AUTO = Object.freeze({
@@ -175,7 +175,7 @@ var modCfg = {
   pickRank: {},
   buffEffects: DEFAULT_BUFF_EFFECTS.slice(),
   boss: Object.assign({}, BOSS_AUTO, {
-    progress: { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 },
+    progress: { key: 0, leftHits: 0, rightHits: 0, soloPick: 0, soloHits: 0 },
   }),
   shop: { enabled: false },
   drive: {
@@ -797,7 +797,7 @@ function sanitizeDrive(raw) {
 }
 
 /**
- * 面板「小BOSS 攻打」→ boss.smallBossMode：只认 0=不打 / 1=只打一只（就近）/ 2=两只都打，其余回 0。
+ * 面板「小BOSS 攻打」→ boss.smallBossMode：只认 0=不打 / 1=拿BUFF（打死就近一只）/ 2=摸下就跑（各打一下后不再碰），其余回 0。
  *   位置由本场 BOSS 列表相对排序归属（constants.pabSmallBossPickMap），与每场轮换的 bossId 无关。
  * @param {*} v 面板原值
  * @returns {number}
@@ -826,11 +826,11 @@ function buildModuleCfg(c) {
     pickOrder: order,
     pickRank: rank,
     buffEffects: sanitizeBuffEffects(c && c.buffEffects, BUFF_SLOT_MAX),
-    // boss.smallBossMode：面板「小BOSS 攻打」三档（0=不打 / 1=只打一只（就近）/ 2=两只都打）；
-    // progress 每次新对象（leftHits/soloPick/soloHits 由 boss.js 运行时记账、pilot 只读）。
+    // boss.smallBossMode：面板「小BOSS 攻打」三档（0=不打 / 1=拿BUFF / 2=摸下就跑）；
+    // progress 每次新对象（leftHits/rightHits/soloPick/soloHits 由 boss.js 运行时记账、pilot 只读）。
     boss: Object.assign({}, BOSS_AUTO, {
       smallBossMode: sanitizeSmallBossMode(raw.smallBossMode),
-      progress: { key: 0, leftHits: 0, soloPick: 0, soloHits: 0 },
+      progress: { key: 0, leftHits: 0, rightHits: 0, soloPick: 0, soloHits: 0 },
     }),
     // 商店无独立开关：只要持有清单里有任一行勾了「店」渠道就自动补货（enabled 为派生态，供 shop.js #tick 读）
     shop: { enabled: shopRestockWanted(pickItems) },
@@ -1467,7 +1467,7 @@ reactor.register({
         { value: 4, label: '至少4星' },
       ],
       showIf: driveLeaderOn,
-      hint: '不抓=完全不打野（172 不当落脚/跳板；已停在野宠点立即撤出、拒拍）；≥N 星只抓不低于 N 星野宠，未侦察按 2 星计。选抓宠后侦察默认生效（先免费预检确认星级）。手动接管时本开关随自动驾驶自动取消，再勾即恢复。',
+      hint: '不抓=完全不打野（172 不当落脚/跳板；已停在野宠点立即撤出、拒拍）；≥N 星只抓不低于 N 星野宠，星级不明不打（须先侦察确认达标）。选抓宠后侦察默认生效（先免费预检确认星级）。手动接管时本开关随自动驾驶自动取消，再勾即恢复。',
     },
     {
       key: 'smallBossMode',
@@ -1476,12 +1476,12 @@ reactor.register({
       section: '自动驾驶',
       options: [
         { value: 0, label: '不打' },
-        { value: 1, label: '只打一只' },
-        { value: 2, label: '两只都打' },
+        { value: 1, label: '拿BUFF（打死就近一只）' },
+        { value: 2, label: '摸下就跑（各打一下）' },
       ],
       // 与抓宠等级/开车方案等自动驾驶子项同口径：队员模式或 driveEnabled 关时整行隐藏（值保留，切回/重开后恢复）。
       showIf: driveLeaderOn,
-      hint: '不打=放弃小BOSS（大BOSS 恒打）；只打一只=按就近原则选中一只打到底；两只都打=先打左上 1 次、随即转右下打到底。仅队长生效。',
+      hint: '不打=放弃小BOSS（大BOSS 恒打）；拿BUFF=按就近原则选中一只一直打死（1 只即可）；摸下就跑=两只各打 1 次后满图逛、不再碰小BOSS。仅队长生效。',
     },
     {
       key: 'drivePlaneLeadSec',

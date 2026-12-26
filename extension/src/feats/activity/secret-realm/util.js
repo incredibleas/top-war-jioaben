@@ -1,5 +1,5 @@
 /**
- * secret-realm 簇内共享纯函数叶子（零 import）：网格键 tileKey、欧氏距离 dist、小BOSS 攻打闸 bossPosAllowed/soloPickOk/leftFirstOk。
+ * secret-realm 簇内共享纯函数叶子（零 import）：网格键 tileKey、欧氏距离 dist、小BOSS 攻打闸 bossPosAllowed/soloPickOk/smallTouchOk。
  *
  * 本簇共用一把尺子：dist 为欧氏格距，任一坐标转不出有限数回 Infinity（「不可达」哨兵）；
  * tileKey 默认不校验正负，需要「≤0 视为无效」的调用方（pilot 的出口/集结点判据）传 requirePositive。
@@ -37,9 +37,9 @@ export function dist(ax, ay, bx, by) {
 
 /**
  * 小BOSS 攻打闸（面板 smallBossMode 的单一判据，boss.js #pickTarget 与 pilot #bossWindow 共用）：
- *   `mode`：0=不打小BOSS / 1=只打一只（就近）/ 2=两只都打——mode 0 拦下所有小BOSS（大BOSS 不受限）。
+ *   `mode`：0=不打小BOSS / 1=拿BUFF（就近锁一只打到底）/ 2=摸下就跑（每只各 1 刀后不再碰）——mode 0 拦下所有小BOSS（大BOSS 不受限）。
  *   位置由本体坐标相对排序归属（constants.pabSmallBossPickMap），与每场轮换的 bossId 无关；
- *   「哪一只/先后」再分别由 soloPickOk（mode 1 锁定就近一只）与 leftFirstOk（mode 2 左上先 1 刀）筛选。
+ *   「哪一只/还碰不碰」再分别由 soloPickOk（mode 1 锁定就近一只）与 smallTouchOk（mode 2 每侧满 1 刀即断）筛选。
  *   两条豁免维持「大BOSS/缺证不误拦」：
  *     ① 表行 `region===conquerorRegion`（征服者=大BOSS）恒打——大BOSS 是必选环节，不受小BOSS 档位约束；
  *     ② 表行缺失（表未就绪/新 bossId 未上线）fail-open 照打，宁可多打一局也不因缺证漏打。
@@ -56,7 +56,7 @@ export function bossPosAllowed(mode, pick, row, conquerorRegion) {
 }
 
 /**
- * 「只打一只」的锁定闸（面板 smallBossMode=1 + boss.progress.soloPick）：锁定后只放行该位置的小BOSS；
+ * 「拿BUFF」的锁定闸（面板 smallBossMode=1 + boss.progress.soloPick）：锁定后只放行该位置的小BOSS；
  *   未锁定（0）时两只都放行，由引擎按就近原则写入锁定值（boss.js #pickTarget，一局只锁一次）。
  *   其余档位、大BOSS/未知位置（pick 非 1/2）不受本闸约束。
  * @param {number} mode 面板「小BOSS 攻打」档
@@ -74,20 +74,19 @@ export function soloPickOk(mode, soloPick, pick) {
 }
 
 /**
- * 两只都打时的先后闸（smallBossMode=2 + boss.progress.leftHits 的单一判据，boss.js/pilot.js 共用）：
- *   左上未满 1 刀 → 只放行左上（1）；左上满 1 刀或已不可打（死亡/账本满，`leftOpen===false`）→ 只放行右下（2）
- *   ——「先左上 1 下、随即转右下打到底」。其余档位、大BOSS/未知位置（pick 非 1/2）不受本闸约束。
+ * 「摸下就跑」的触碰闸（smallBossMode=2 + boss.progress.leftHits/rightHits 的单一判据，boss.js/pilot.js 共用）：
+ *   每只小BOSS 满 1 刀即不再碰（pick1 看 leftHits、pick2 看 rightHits），两只各自独立——
+ *   「两个各打一下，然后满地图逛，不再理会小BOSS」；某只一刀未成行就死亡/账本满不影响另一只。
+ *   其余档位、大BOSS/未知位置（pick 非 1/2）不受本闸约束。
  * @param {number} mode 面板「小BOSS 攻打」档
- * @param {number} pick 候选的位置代号
- * @param {number} leftHits 左上已成行刀数（boss.progress.leftHits）
- * @param {boolean} [leftOpen] 左上当前是否仍可打（缺省 true；false=已死/账本满→右下接力）
- * @returns {boolean} true=本候选在当前阶段可用
+ * @param {number} pick 候选的位置代号（constants.pabSmallBossPickMap 产物）
+ * @param {number} leftHits 位置1 已成行刀数（boss.progress.leftHits）
+ * @param {number} rightHits 位置2 已成行刀数（boss.progress.rightHits）
+ * @returns {boolean} true=本候选还可放行（未满 1 刀）
  */
-export function leftFirstOk(mode, pick, leftHits, leftOpen) {
+export function smallTouchOk(mode, pick, leftHits, rightHits) {
   const pos = Number(pick);
   if (pos !== 1 && pos !== 2) return true;
   if (Number(mode) !== 2) return true;
-  if (Number(leftHits) >= 1) return pos === 2;
-  if (leftOpen === false) return pos === 2; // 左上已死/账本满 → 右下接力（不整场卡死）
-  return pos === 1;
+  return Number(pos === 1 ? leftHits : rightHits) < 1;
 }

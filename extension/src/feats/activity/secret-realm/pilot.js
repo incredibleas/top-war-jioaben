@@ -62,7 +62,7 @@ import {
   dist as utilDist,
   bossPosAllowed,
   soloPickOk,
-  leftFirstOk,
+  smallTouchOk,
 } from './util.js';
 import { TtlLedger } from './ledger.js';
 import { matchReject, dropPhantomOnMoored } from './rejects.js';
@@ -2199,18 +2199,16 @@ export class PilotEngine {
   }
 
   /**
-   * 小BOSS 攻打闸（面板 boss.smallBossMode，与 boss.js #pickTarget 同判据，见 util.bossPosAllowed/soloPickOk/leftFirstOk）：
+   * 小BOSS 攻打闸（面板 boss.smallBossMode，与 boss.js #pickTarget 同判据，见 util.bossPosAllowed/soloPickOk/smallTouchOk）：
    *   0=不打小BOSS（一只都不去）；mode 1/2 按相对位置代号放行；大BOSS（表 region===21）恒放行、表行缺失 fail-open；
-   *   mode 1 只去锁定的那一只（soloPick 由 boss 引擎就近写入，未锁时两只都可能去、由就近档自然选）；
-   *   mode 2 按顺序闸分阶段：左上未满 1 刀前只去左上，满 1 刀后只去右下（leftHits 由 boss 引擎写入）；
-   *   左上已死/账本满（leftOpen===false，见 #leftStageOpen）→ 右下接力，不整场卡死。
+   *   mode 1「拿BUFF」只去锁定的那一只（soloPick 由 boss 引擎就近写入，未锁时两只都可能去、由就近档自然选）；
+   *   mode 2「摸下就跑」每只各满 1 刀即不再碰（leftHits/rightHits 由 boss 引擎写入，两侧独立、互不接力）。
    *   必须与攻打引擎同步过滤——否则方向盘会把车开上「不打的 BOSS」平台空等开台。
    * @param {object} s 21535 候选条目
-   * @param {boolean} [leftOpen] 左上是否仍可打（#leftStageOpen 预扫；缺省=按仍可打处理）
    * @param {Object<number, number>} [pickMap] 本场位置代号（#smallPickMap；缺省=全 0，小BOSS 在 mode>0 下不放行）
    * @returns {boolean} true=本候选可用
    */
-  #bossPicked(s, leftOpen, pickMap) {
+  #bossPicked(s, pickMap) {
     const bid = Number(s && s.bossId) || 0;
     if (!bid) return true;
     let row = null;
@@ -2226,59 +2224,27 @@ export class PilotEngine {
     if (!bossPosAllowed(mode, pick, row, BOSS_REGION_CONQUEROR)) return false;
     const pr = this.#progress(bcfg);
     if (!soloPickOk(mode, pr.soloPick, pick)) return false;
-    return leftFirstOk(mode, pick, pr.leftHits, leftOpen);
+    return smallTouchOk(mode, pick, pr.leftHits, pr.rightHits);
   }
 
   /**
    * 本场进度账只读视图（boss 引擎写入 modCfg.boss.progress；场次键不同则视作未开局）。
    * @param {object} bcfg cfg().boss
-   * @returns {{leftHits:number, soloPick:number}}
+   * @returns {{leftHits:number, rightHits:number, soloPick:number}}
    */
   #progress(bcfg) {
+    const blank = { leftHits: 0, rightHits: 0, soloPick: 0 };
     const pr = bcfg && bcfg.progress;
-    if (!pr || typeof pr !== 'object') return { leftHits: 0, soloPick: 0 };
+    if (!pr || typeof pr !== 'object') return blank;
     const ob = this.#env.secret.getRoomBaseInfo();
     const end = ob ? toNum(ob.fightEndTime) : 0;
     const key = end > 1e11 ? end : 0;
-    if (pr.key !== key) return { leftHits: 0, soloPick: 0 };
-    return { leftHits: Number(pr.leftHits) || 0, soloPick: Number(pr.soloPick) || 0 };
-  }
-
-  /**
-   * 左上小BOSS 本拍是否仍可打（两只都勾时喂给 leftFirstOk 的 leftOpen，口径与 boss.js #pickTarget 的
-   *   「候选里还有左上」对齐）：state21 未散场、或 state22 未开台（可读开启时刻，过宽限仍无 21 即当散场），
-   *   且未被瓦片墓碑否决、守石账本未榨干、guard_policy 未舍弃 → true；
-   *   28/30、点被移除、账本全满、列表无左上条目 → false（右下接力，不把车钉在左上平台整场死等）。
-   *   21535 对小BOSS 死亡不即时推 28（实录拖约 10 分钟），墓碑/账本/宽限是这里唯一可信的即时判据。
-   * @param {Array} list bossBaseInfo（21535 落地态）
-   * @param {Array|null} rewardList 守石奖励账（getBossGuardRewardInfo）
-   * @param {Object<number, number>} pickMap 本场位置代号（#smallPickMap）
-   * @returns {boolean}
-   */
-  #leftStageOpen(list, rewardList, pickMap) {
-    if (!Array.isArray(list)) return false;
-    const now = Date.now();
-    for (let i = 0; i < list.length; i++) {
-      const s = list[i];
-      if (!s || !s.pos) continue;
-      if (!pickMap || pickMap[Number(s.bossId)] !== 1) continue;
-      const st = Number(s.state) || 0;
-      if (st !== ST_BOSS_FIGHTING && st !== ST_PLANE_MARCH) continue;
-      const bx = Math.floor(toNum(s.pos.x));
-      const by = Math.floor(toNum(s.pos.y));
-      const end = toNum(s.stateEndTime);
-      if (st === ST_BOSS_FIGHTING) {
-        if (end > 1e11 && now > end) continue; // 已过战斗结束时刻 = 散场
-      } else {
-        if (!(end > 1e11)) continue; // 读不到开台时刻 → 不拿猜测当「还开着」
-        if (now - end > (Number(tuning.driveBossGraceMs) || 0)) continue; // 开台宽限已过仍无 21 → 当散场
-      }
-      if (this.#bossTileVeto(bx, by, st === ST_BOSS_FIGHTING ? ST_BOSS_FIGHTING : 0)) continue;
-      if (this.#stoneExhausted(Number(s.bossId))) continue;
-      if (!this.#bossGuardOk(s, rewardList)) continue;
-      return true;
-    }
-    return false;
+    if (pr.key !== key) return blank;
+    return {
+      leftHits: Number(pr.leftHits) || 0,
+      rightHits: Number(pr.rightHits) || 0,
+      soloPick: Number(pr.soloPick) || 0,
+    };
   }
 
   /**
@@ -2293,11 +2259,10 @@ export class PilotEngine {
     if (!Array.isArray(list) || !list.length) return null;
     const reward = env.secret.getBossGuardRewardInfo();
     const pickMap = this.#smallPickMap(list);
-    const leftOpen = this.#leftStageOpen(list, reward, pickMap);
     for (let i = 0; i < list.length; i++) {
       const s = list[i];
       if (!s || !s.pos) continue;
-      if (!this.#bossPicked(s, leftOpen, pickMap)) continue; // 引力锚同样只向勾中的小BOSS 靠（未勾的不当作待抢石头的方向）
+      if (!this.#bossPicked(s, pickMap)) continue; // 引力锚同样只向可打的小BOSS 靠（摸完/未勾的不当方向）
       const bid = Number(s.bossId) || 0;
       let claimed = false;
       if (Array.isArray(reward)) {
@@ -2383,9 +2348,8 @@ export class PilotEngine {
     const list = env.secret.getBossBaseInfo();
     if (!Array.isArray(list) || !list.length) return null;
     const rewardList = env.secret.getBossGuardRewardInfo();
-    // 两只都勾＝「左上先 1 刀、随即转右下打到底」：本拍左上是否仍可打（左上死/账本满→右下接力），只算一次。
+    // 小BOSS 位置代号每拍算一次（本场列表相对排序）；「摸下就跑」摸完的由 #bossPicked 触碰闸拦下。
     const pickMap = this.#smallPickMap(list);
-    const leftOpen = this.#leftStageOpen(list, rewardList, pickMap);
     // 大BOSS 开台前预置挪台窗口毫秒：优先面板 cfg().drive.planeLeadSec（可填 30=半分钟），回落 tuning.driveBossLeadMs。
     const planeLeadMs = this.#planeLeadMs();
     let open = null;
@@ -2396,7 +2360,7 @@ export class PilotEngine {
       const s = list[i];
       if (!s || !s.pos) continue;
       if (!this.#bossGuardOk(s, rewardList)) continue; // 策略过滤
-      if (!this.#bossPicked(s, leftOpen, pickMap)) continue; // 小BOSS 选择闸（未勾选不入窗，防开车空等）
+      if (!this.#bossPicked(s, pickMap)) continue; // 小BOSS 选择闸（未勾选/已摸过不入窗，防开车空等）
       const bx = Math.floor(toNum(s.pos.x));
       const by = Math.floor(toNum(s.pos.y));
       if (!(bx > 0) || !(by > 0)) continue;
