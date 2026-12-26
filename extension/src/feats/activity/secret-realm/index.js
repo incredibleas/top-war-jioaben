@@ -798,7 +798,7 @@ function sanitizeDrive(raw) {
 
 /**
  * 面板「小BOSS 攻打」→ boss.smallBossMode：只认 0=不打 / 1=只打一只（就近）/ 2=两只都打，其余回 0。
- *   位置由本体坐标归属固定锚点（constants.pabSmallBossPick），与每场轮换的 bossId 无关。
+ *   位置由本场 BOSS 列表相对排序归属（constants.pabSmallBossPickMap），与每场轮换的 bossId 无关。
  * @param {*} v 面板原值
  * @returns {number}
  */

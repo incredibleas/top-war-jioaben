@@ -38,13 +38,13 @@ export function dist(ax, ay, bx, by) {
 /**
  * 小BOSS 攻打闸（面板 smallBossMode 的单一判据，boss.js #pickTarget 与 pilot #bossWindow 共用）：
  *   `mode`：0=不打小BOSS / 1=只打一只（就近）/ 2=两只都打——mode 0 拦下所有小BOSS（大BOSS 不受限）。
- *   位置由本体坐标归属（constants.pabSmallBossPick），与每场轮换的 bossId 无关；
+ *   位置由本体坐标相对排序归属（constants.pabSmallBossPickMap），与每场轮换的 bossId 无关；
  *   「哪一只/先后」再分别由 soloPickOk（mode 1 锁定就近一只）与 leftFirstOk（mode 2 左上先 1 刀）筛选。
  *   两条豁免维持「大BOSS/缺证不误拦」：
  *     ① 表行 `region===conquerorRegion`（征服者=大BOSS）恒打——大BOSS 是必选环节，不受小BOSS 档位约束；
  *     ② 表行缺失（表未就绪/新 bossId 未上线）fail-open 照打，宁可多打一局也不因缺证漏打。
  * @param {number} mode 面板「小BOSS 攻打」档（0/1/2）
- * @param {number} pick 候选的位置代号（constants.pabSmallBossPick 产物，0=非小BOSS 锚点）
+ * @param {number} pick 候选的位置代号（constants.pabSmallBossPickMap 产物，0=大BOSS/无效）
  * @param {object|null|undefined} row enigma_realm_boss 行（取 .region）
  * @param {number} conquerorRegion region 的征服者代号（constants.BOSS_REGION_CONQUEROR）
  * @returns {boolean} true=本目标可用

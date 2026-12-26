@@ -4,7 +4,7 @@
 //     恒放行、表行缺失 fail-open；位置代号 0（非小BOSS 锚点）不放行；
 //   ② util.soloPickOk——「只打一只」锁定闸（soloPick=1/2 后只放行该位置；0=未锁定两只都放行）；
 //   ③ util.leftFirstOk——「两只都打」顺序闸（左上先 1 刀→右下打到底；leftOpen=false=左上已死→右下接力）；
-//   ④ constants.pabSmallBossPick——本体坐标按固定锚点（A 左上 175,177 / B 右下 230,234，容差 4）归属位置；
+//   ④ constants.pabSmallBossPickMap——本场 BOSS 列表内相对排序归属位置代号（x+y 升序 1/2，无写死坐标）；
 //   ⑤ index.js toModuleCfg——smallBossMode 收敛为 {0,1,2}，progress 每次新对象；面板契约（defaults=0、select 三项、自动驾驶区）。
 // feat 模块 import 链会触浏览器全局（constants.js 末尾 re-export core/util.js），故先最小桩化再动态 import。
 import { test } from 'node:test';
@@ -44,29 +44,55 @@ const C = await import('../../extension/src/feats/activity/secret-realm/constant
 
 const CONQ = C.BOSS_REGION_CONQUEROR;
 
-test('常量契约：TABLE_BOSS=enigma_realm_boss，征服者 region=21；两只小BOSS 锚点固定', () => {
+test('常量契约：TABLE_BOSS=enigma_realm_boss，征服者 region=21', () => {
   assert.equal(C.TABLE_BOSS, 'enigma_realm_boss');
   assert.equal(CONQ, 21);
-  const small = C.PAB_BOSS_ZONES.filter((z) => !z.big);
-  assert.deepEqual(
-    small.map((z) => [z.pick, z.x, z.y]),
-    [
-      [1, 175, 177],
-      [2, 230, 234],
-    ],
-  );
 });
 
-test('pabSmallBossPick：本体坐标按锚点归属位置（容差内命中、大BOSS/远点=0）', () => {
-  assert.equal(C.pabSmallBossPick(175, 177), 1, '左上锚点');
-  assert.equal(C.pabSmallBossPick(230, 234), 2, '右下锚点');
-  assert.equal(C.pabSmallBossPick(179, 181), 1, '容差 4 内仍归左上');
-  assert.equal(C.pabSmallBossPick(186, 177), 0, '超出容差=未知');
-  assert.equal(C.pabSmallBossPick(203, 203), 0, '大BOSS 不属于小BOSS 位置');
-  assert.equal(C.pabSmallBossPick(NaN, 1), 0);
+test('pabSmallBossPickMap：相对排序归属（x+y 升序 1/2；大BOSS/缺坐标/无效=0）', () => {
+  // 常规图实测：A(175,177) sum352 → 1，B(230,234) sum464 → 2，大BOSS(203,203) → 0
+  const std = C.pabSmallBossPickMap([
+    { id: 9, x: 203, y: 203, big: true },
+    { id: 11, x: 175, y: 177 },
+    { id: 12, x: 230, y: 234 },
+  ]);
+  assert.deepEqual(std, { 9: 0, 11: 1, 12: 2 });
+  // 印石之乱变体图（坐标不同也成立）：更靠左上的是 (180,220) sum400 < (300,120) sum420
+  const alt = C.pabSmallBossPickMap([
+    { id: 21, x: 300, y: 120 },
+    { id: 22, x: 180, y: 220 },
+  ]);
+  assert.deepEqual(alt, { 21: 2, 22: 1 });
+  // 单只小BOSS → 1；无小BOSS/非数组 → 空表
+  assert.deepEqual(C.pabSmallBossPickMap([{ id: 5, x: 300, y: 300 }]), { 5: 1 });
+  assert.deepEqual(C.pabSmallBossPickMap([]), {});
+  assert.deepEqual(C.pabSmallBossPickMap(null), {});
+  // 无效条目不参与编号但仍记 0：缺坐标/NaN/无 id/空位；大BOSS 恒 0
+  const bad = C.pabSmallBossPickMap([
+    null,
+    { id: 0, x: 1, y: 1 },
+    { id: 7, x: NaN, y: 2 },
+    { id: 8 },
+    { id: 9, x: 100, y: 100, big: true },
+    { id: 10, x: 120, y: 120 },
+  ]);
+  assert.deepEqual(bad, { 7: 0, 8: 0, 9: 0, 10: 1 });
 });
 
-test('bossPosAllowed：0=不打小BOSS 全拦；1/2 按锚点放行；非锚点 0 不放行', () => {
+test('pabSmallBossPickMap：散场不换位（同一列表乱序重排仍按坐标定序，不按出现顺序）', () => {
+  const a = C.pabSmallBossPickMap([
+    { id: 11, x: 175, y: 177 },
+    { id: 12, x: 230, y: 234 },
+  ]);
+  const b = C.pabSmallBossPickMap([
+    { id: 12, x: 230, y: 234 },
+    { id: 11, x: 175, y: 177 },
+  ]);
+  assert.deepEqual(a, { 11: 1, 12: 2 });
+  assert.deepEqual(b, { 11: 1, 12: 2 });
+});
+
+test('bossPosAllowed：0=不打小BOSS 全拦；1/2 按位置代号放行；非小BOSS 代号 0 不放行', () => {
   assert.equal(bossPosAllowed(0, 1, { region: 2 }, CONQ), false, '不打：左上拦');
   assert.equal(bossPosAllowed(0, 2, { region: 2 }, CONQ), false, '不打：右下拦');
   assert.equal(
