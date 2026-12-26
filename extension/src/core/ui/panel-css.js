@@ -357,10 +357,11 @@ export const PANEL_CSS = `
     /* 字段行 / 子项行 */
     .pc-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:7px 0;}
     .pc-row > span{flex:1;min-width:0;}
-    /* checkbox 带完整说明（fd.hint）：开关行 + 下方整行 .pc-rnghint，说明可换行不省略 */
-    .pc-cbhint{margin:7px 0;}
-    .pc-cbhint > .pc-row{margin:0;}
-    .pc-cbhint > .pc-rnghint{margin-top:2px;}
+    /* 带完整说明（fd.hint）的字段行：控件行 + 下方整行 .pc-rnghint，说明可换行不省略。
+       .pc-cbhint=checkbox 先例；.pc-hintwrap=number/select 同构复用（夺宝奇兵「组队超时/协商群聊」） */
+    .pc-cbhint,.pc-hintwrap{margin:7px 0;}
+    .pc-cbhint > .pc-row,.pc-hintwrap > .pc-row{margin:0;}
+    .pc-cbhint > .pc-rnghint,.pc-hintwrap > .pc-rnghint{margin-top:2px;}
     /* 紧凑字段行（fd.hintInline，城市技能）：技能名 + 弱化说明同排，行高 31px、行间 1px 细分隔线；
        UID 胶囊在行内弹性收缩（92–150px），320 视口也不换行、不横向溢出 */
     .pc-row.pc-frow{margin:0;min-height:31px;padding:0 2px;gap:8px;box-shadow:inset 0 1px 0 rgba(var(--pc-w),.06);}
@@ -797,6 +798,10 @@ export const PANEL_CSS = `
        伸缩会出现「select 比 input 窄、左缘参差」→ min-width 抬到同档 96px + border-box 同口径；
        长选项面板仍允许长到 150px（不截断），tripick/ctrlrow 的等分收缩规则在下方覆盖本 min-width */
     .pc-row select.pc-fsel{min-width:96px;max-width:150px;flex:0 0 auto;}
+    /* 同卡多下拉版式对齐修饰类（fd.cls:'pc-fselw'，如夺宝奇兵「组队方式/协商群聊」）：
+       intrinsic 宽随选项文本伸缩会让同节两行下拉一窄一宽参差，收口到值列定宽 110px
+       （用户口径 2026-12-26：150px 太长；110 容得下常规群名+箭头，超长兜底项由 hint 解释） */
+    .pc-row select.pc-fsel.pc-fselw{width:110px;}
     /* 行内多下拉（type:'tripick'，如异能兽培育属相/品种/品质同一行）与一行多控件（type:'ctrlrow'，
        如惧星集结「等级/方式/战斗预设/今日已打」）共用：标签只占文字宽，控件在剩余空间里等分收缩。
        用 .pc-row > 提升特异度，压过通用的 .pc-row > span{flex:1}（否则两个 span 各占一半、控件会撑破右边界） */

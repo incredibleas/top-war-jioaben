@@ -39,7 +39,11 @@ function renderNumber(val, fd, c, fid) {
   const body = affix
     ? `<span class="pc-affixwrap">${fd.prefix ? `<span class="pc-affix">${escAttr(fd.prefix)}</span>` : ''}${input}${fd.suffix ? `<span class="pc-affix">${escAttr(fd.suffix)}</span>` : ''}</span>`
     : input;
-  return `<label class="pc-row${affix ? ' pc-affixrow' : ''}"><span>${fd.label}</span>${body}</label>`;
+  const row = `<label class="pc-row${affix ? ' pc-affixrow' : ''}"><span>${fd.label}</span>${body}</label>`;
+  // fd.hint（可选）：与 checkbox 同款整行说明（.pc-hintwrap > .pc-rnghint），长文案换行不省略
+  return fd.hint
+    ? `<div class="pc-hintwrap">${row}<div class="pc-rnghint">${escAttr(fd.hint)}</div></div>`
+    : row;
 }
 
 /** 数字字段类型（inline 兜底，change 钳制 + 存档热更；interface 形状见 index.js 头注释） */

@@ -173,6 +173,43 @@ test('checkbox hint：默认整行渲染在开关下方，hintInline 保留城�
   assert.ok(!compact.includes('pc-cbhint'));
 });
 
+test('number/select hint：fd.hint 时套 .pc-hintwrap 整行说明（与 checkbox 同构），无 hint 输出不变', () => {
+  const hinted = numberType.render(
+    null,
+    { key: 'm', label: '组队超时（分钟）', min: 3, max: 15, step: 1, hint: '到点放弃点名回池' },
+    { m: 5 },
+    'fid1',
+  );
+  assert.match(hinted, /^<div class="pc-hintwrap"><label class="pc-row">/);
+  assert.match(hinted, /<div class="pc-rnghint">到点放弃点名回池<\/div><\/div>$/);
+  const plain = numberType.render(null, { key: 'm', label: '数量', min: 0 }, { m: 1 }, 'fid1');
+  assert.match(plain, /^<label class="pc-row">/);
+  assert.ok(!plain.includes('pc-hintwrap'));
+  const sel = selectType.render(
+    null,
+    {
+      key: 's',
+      label: '组队方式',
+      cls: 'pc-fselw',
+      options: [{ value: 'group', label: '群聊协商' }],
+      hint: '房间名尾缀 #N',
+    },
+    { s: 'group' },
+    'fid1',
+  );
+  assert.match(sel, /^<div class="pc-hintwrap"><label class="pc-row">/);
+  assert.match(sel, /class="pc-fsel pc-fselw"/);
+  assert.match(sel, /<div class="pc-rnghint">房间名尾缀 #N<\/div><\/div>$/);
+  const selPlain = selectType.render(
+    null,
+    { key: 's', label: '方式', options: [{ value: 'a', label: 'A' }] },
+    { s: 'a' },
+    'fid1',
+  );
+  assert.match(selPlain, /^<label class="pc-row">/);
+  assert.ok(!selPlain.includes('pc-hintwrap'));
+});
+
 test('无 type 顶层字段落 number module 兜底', () => {
   configs['ft-num'] = { n: 5 };
   const f = { fields: [{ key: 'n', label: '数量', min: 0, step: 1 }] };
