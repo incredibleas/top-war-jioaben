@@ -714,6 +714,21 @@ export default [
     ],
   },
   {
+    cmd: 9605,
+    dir: 'C2S',
+    note: '芯片祝福城市宝箱领取（MECHA_CHIP_OVER_CLOCK_GET_HAPPY_REWARD，sendPBV2，{activityId, uid}；与 9657 同组件，已领列表 extra.happy_reward_received_list）',
+    src: 'dashcam-rec-20261228T000000（真人点击气泡，同秒 10912 回写 happy 列表）',
+    fields:
+      'req {activityId:Int64, uid:String} → resp {reward:{resource{…},items:[{itemId,itemCount}],…}}',
+    usages: [
+      {
+        name: 'CMD_CHIP_HAPPY_REWARD',
+        feat: 'city-award',
+        file: 'feats/activity/city-award/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 9628,
     dir: 'C2S',
     note: '情报摇摇机抽一台（本 feat 唯一出网动作；实测 resultId=8 → 稀有技能宝箱 2540002 ×1）',

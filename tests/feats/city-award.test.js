@@ -1,13 +1,15 @@
-// city-award 纯函数单测：活动识别（extra 形态签名）+ 可领城市判定（can − recv + 上限 + 胜利庆典结算态）。
+// city-award 纯函数单测：活动识别（extra 形态签名 → 9657/9605 家族）+ 可领城市判定
+// （can − 家族已领列表 + 上限 + 胜利庆典结算态）。
 // rules.js 只依赖 constants.js，无浏览器全局；不解 index.js（reactor 链），断言的是决策本身。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  awardFamily,
   awardUpperLimit,
   collectTargets,
   countPending,
-  isCityAwardActivity,
+  isAwardFamilyActivity,
   isReceived,
   kingDuelSettled,
 } from '../../extension/src/feats/activity/city-award/rules.js';
@@ -23,25 +25,51 @@ function act(showUiType, extra, more) {
   return Object.assign({ id: 81200412, showUiType: showUiType, extra: extra }, more || {});
 }
 
-test('形态签名识别：带 can_receive_uid_list 的同构活动自动命中', function () {
+test('形态签名识别：can 名单定归属，happy 名单定家族', function () {
   const can = { can_receive_uid_list: [] };
-  assert.equal(isCityAwardActivity(act('DragonKingDuel', can)), true);
-  assert.equal(isCityAwardActivity(act('JMFirstPart', can)), true);
-  assert.equal(isCityAwardActivity(act('ActReviewTroops', can)), true);
+  assert.equal(awardFamily(act('DragonKingDuel', can)), 'city');
+  assert.equal(awardFamily(act('JMFirstPart', can)), 'city');
+  assert.equal(awardFamily(act('ActReviewTroops', can)), 'city');
   // 未知 showUiType 只要带契约签名即自动接管（未来同构活动零代码接入）
-  assert.equal(isCityAwardActivity(act('SomeFutureActivity', can)), true);
-  // 无形签：普通活动 / 字段为 null / 无 extra
-  assert.equal(isCityAwardActivity(act('SomethingElse', {})), false);
-  assert.equal(isCityAwardActivity(act('SomethingElse', { can_receive_uid_list: null })), false);
-  assert.equal(isCityAwardActivity(act('SomethingElse', undefined)), false);
-  // 芯片祝福：同名 can + happy_reward_received_list，走另一协议，排除
+  assert.equal(awardFamily(act('SomeFutureActivity', can)), 'city');
+  // 芯片祝福：同名 can + happy_reward_received_list → 9605 家族（纳入，不再排除）
   assert.equal(
-    isCityAwardActivity(
+    awardFamily(
       act('CHIP_BLESSING', { can_receive_uid_list: ['1'], happy_reward_received_list: [] }),
     ),
-    false,
+    'chip',
   );
-  assert.equal(isCityAwardActivity(null), false);
+  // 无形签：普通活动 / 字段为 null / 无 extra / null
+  assert.equal(awardFamily(act('SomethingElse', {})), null);
+  assert.equal(awardFamily(act('SomethingElse', { can_receive_uid_list: null })), null);
+  assert.equal(awardFamily(act('SomethingElse', undefined)), null);
+  assert.equal(awardFamily(null), null);
+  assert.equal(
+    isAwardFamilyActivity(
+      act('CHIP_BLESSING', { can_receive_uid_list: ['1'], happy_reward_received_list: [] }),
+    ),
+    true,
+  );
+  assert.equal(isAwardFamilyActivity(act('SomethingElse', {})), false);
+});
+
+test('芯片祝福：按 happy_reward_received_list 差集，不受 reward_received_list 影响', function () {
+  const a = act('CHIP_BLESSING', {
+    can_receive_uid_list: ['1', '2', '3'],
+    reward_received_list: ['1', '2', '3'], // 9657 家族的列表对 chip 无效
+    happy_reward_received_list: ['2'],
+  });
+  assert.deepEqual(collectTargets(a), ['1', '3']);
+  assert.equal(isReceived(a, '2'), true);
+  assert.equal(isReceived(a, '1'), false);
+});
+
+test('芯片祝福：happy 全含即无可领', function () {
+  const a = act('CHIP_BLESSING', {
+    can_receive_uid_list: ['674871690956'],
+    happy_reward_received_list: ['674871690956'],
+  });
+  assert.deepEqual(collectTargets(a), []);
 });
 
 test('can − recv 差集：uid 统一字符串、去重、保序', function () {
