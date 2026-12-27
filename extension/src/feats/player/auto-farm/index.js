@@ -1169,54 +1169,83 @@ async function dispatchRows(rows, allow, taken) {
     // 6 级田靠抢：被拒（多为目标已被别人先一步下）不等于本行本轮无田——同行内换点续抢，
     // 上一发被拒的点已由 relic.block 记入解禁表，pick 不会重复选中；上限 cfg.relicRetryMax。
     // 两个例外不续抢：全局限流（中止本轮剩余行）、英雄未归队（换点注定同码，等归队唤醒）。
+    // 采集技能装载（v2，用户 20261227 裁决「先装配后找田」）：族优先级首族的补书与 906 搜图并行
+    // 发起（897 的 4s/本节流窗藏进搜图耗时，田一定即可派兵）；换点重试复用同一份装配；
+    // 选中田族 ≠ 已装族时只换族专属那本（switchFamily）；整行跑完统一归还——release 必须进
+    // finally（march 抛错/中止也不能跳过，否则书被钉死在首批英雄身上后续队借不到）。
+    var skillOn = !!row.skill && Array.isArray(plan.presetHeroIds) && plan.presetHeroIds.length > 0;
+    var attachFam = 0; // 当前已装配的资源族（0 = 尚未开装）
+    var attachP = null; // 首族装配在飞 promise（与 pickBest 并行，派兵前 await 落定）
     var stopRows = false;
-    for (var att = 0; ; att++) {
-      var cand = await pickBest(row.families, kinds, taken, {
-        familyBudget: cfg.normalFamilyMax,
-        needTroops: needTroops,
-      });
-      if (!aliveFn()) return dispatched;
-      if (!cand) {
-        if (!att)
-          log.debug(
-            'no candidate. row=%d preset #%d families=%s kinds=%s',
-            idx,
-            row.preset,
-            (row.families || []).join('+') || '-',
-            kinds.join('+'),
-          );
-        break;
-      }
-      var ck = cand.x + ',' + cand.y;
-      var claimedHere = false;
-      // KVK：902 前只读 1463 连通判；不连通点短退避换下一块，不猜着发 902（与 kvkGather 同口径）
-      if (onKvkMap()) {
-        var blockAt = kvkBlockedUntil[ck] | 0;
-        if (blockAt > Date.now()) {
-          blacklist.add(cand.x, cand.y);
-          continue;
+    try {
+      for (var att = 0; ; att++) {
+        var ret = null; // try 内每轮先置空：sendFarm 前不读，抛错走 finally 归还后异常照抛
+        if (skillOn && !attachFam && aliveFn()) {
+          attachFam = (row.families || [0])[0] | 0; // normalizeRules 已按 FAMILY_RANK 降序
+          attachP = skillAttach
+            .attachHeroes(plan.presetHeroIds, attachFam, aliveFn)
+            .catch(function (err) {
+              log.warn(
+                'skill attach errored, march continues best-effort. row=%d: %s',
+                idx,
+                err && err.message,
+              );
+              return 0;
+            });
         }
-        if (!(await judgeKvkConnect(cand.x, cand.y))) {
-          blockKvkPoint(cand.x, cand.y);
-          log.info('kvk point not connected, try next. row=%d x=%d y=%d', idx, cand.x, cand.y);
-          continue;
+        var cand = await pickBest(row.families, kinds, taken, {
+          familyBudget: cfg.normalFamilyMax,
+          needTroops: needTroops,
+          priorityOrder: skillOn, // 技能行：普通田按族优先级序搜（探测序与预装配首族同源）
+        });
+        if (!aliveFn()) break;
+        if (!cand) {
+          if (!att)
+            log.debug(
+              'no candidate. row=%d preset #%d families=%s kinds=%s',
+              idx,
+              row.preset,
+              (row.families || []).join('+') || '-',
+              kinds.join('+'),
+            );
+          break;
         }
-        if (neutralClaims.claimedByOther(cand.x, cand.y, 'autoFarm')) {
-          log.debug('point claimed by other feat in flight, skip. x=%d y=%d', cand.x, cand.y);
-          continue;
+        var ck = cand.x + ',' + cand.y;
+        var claimedHere = false;
+        // KVK：902 前只读 1463 连通判；不连通点短退避换下一块，不猜着发 902（与 kvkGather 同口径）
+        if (onKvkMap()) {
+          var blockAt = kvkBlockedUntil[ck] | 0;
+          if (blockAt > Date.now()) {
+            blacklist.add(cand.x, cand.y);
+            continue;
+          }
+          if (!(await judgeKvkConnect(cand.x, cand.y))) {
+            blockKvkPoint(cand.x, cand.y);
+            log.info('kvk point not connected, try next. row=%d x=%d y=%d', idx, cand.x, cand.y);
+            continue;
+          }
+          if (neutralClaims.claimedByOther(cand.x, cand.y, 'autoFarm')) {
+            log.debug('point claimed by other feat in flight, skip. x=%d y=%d', cand.x, cand.y);
+            continue;
+          }
+          // 共享在途登记只在 KVK 需要（与 kvkGather 同图去重 + 让 recallFarm 能识别 autoFarm 普通田）
+          neutralClaims.claim({ x: cand.x, y: cand.y, owner: 'autoFarm' });
+          claimedHere = true;
         }
-        // 共享在途登记只在 KVK 需要（与 kvkGather 同图去重 + 让 recallFarm 能识别 autoFarm 普通田）
-        neutralClaims.claim({ x: cand.x, y: cand.y, owner: 'autoFarm' });
-        claimedHere = true;
-      }
-      // 采集技能装载（行级勾选 skill 时）：先装配（1345 切组2 + 复制组1 + 补采集书）再派兵——
-      // 增益在 902 受理瞬间写进行军快照，派完即卸归还书池（借还轮转）；release 必须进 finally，
-      // march 报错/中止也不能跳过，否则书被钉死在首批英雄身上后续队借不到（skill-attach 头注释）。
-      var skillOn =
-        !!row.skill && Array.isArray(plan.presetHeroIds) && plan.presetHeroIds.length > 0;
-      var ret; // try 内必赋值后才读；attach 抛错时 finally 归还后异常照抛，ret 永不被读
-      try {
-        if (skillOn) await skillAttach.attachHeroes(plan.presetHeroIds, cand.family, aliveFn);
+        if (skillOn) {
+          // 派兵前装配必须落定：等在飞的首族装配；田族 ≠ 已装族时换族（只动族专属那本）
+          if (attachP) {
+            await attachP;
+            attachP = null;
+          }
+          if ((cand.family | 0) !== attachFam) {
+            attachFam = cand.family | 0;
+            await skillAttach.switchFamily(plan.presetHeroIds, attachFam, aliveFn);
+          }
+          // 装配快照已写入：面板开着就重绘本卡（面板关着由 pendingRebuild 记账、开面板补），
+          // 让「队列技能」区块跟上最新一轮的实装清单
+          bus.emit(EVT.UI_REFRESH, { rebuild: 'autoFarm' });
+        }
         // 装配期间开关被关：技能照还（finally），兵不再派——20261121 真机：在途轮跑完还把 902 发了
         if (aliveFn()) {
           ret = await sendFarm(cand, plan);
@@ -1228,114 +1257,112 @@ async function dispatchRows(rows, allow, taken) {
             cand.y,
           );
         }
-      } finally {
-        if (skillOn) await skillAttach.releaseHeroes(plan.presetHeroIds);
         if (claimedHere && !(ret && ret.ok)) {
           neutralClaims.releaseOwned({ x: cand.x, y: cand.y }, 'autoFarm');
         }
-      }
-      // 装配快照已写入：面板开着就重绘本卡（面板关着由 pendingRebuild 记账、开面板补），
-      // 让「队列技能」区块跟上最新一轮的实装清单
-      if (skillOn) bus.emit(EVT.UI_REFRESH, { rebuild: 'autoFarm' });
-      if (!aliveFn()) return dispatched;
-      if (ret.ok) {
-        taken.add(ck);
-        rateLimitStreak = 0;
-        var d = parseData(ret.data) || {};
-        // 标定我方采集行军速度：抢道判定要拿「我方预计到达」跟对手比，不硬编码秒表
-        relic.learnSpeed(cand.x, cand.y, d.marchInfo || null);
-        var mid =
-          d.marchInfo && d.marchInfo.marchId != null
-            ? String(d.marchInfo.marchId)
-            : d.marchId != null
-              ? String(d.marchId)
-              : '';
-        if (mid) neutralClaims.bindMarch(cand.x, cand.y, mid);
-        ledger[idx] = [
-          {
-            marchId: mid,
-            x: cand.x,
-            y: cand.y,
-            marchType: cand.marchType,
-            heroIds: (plan.presetHeroIds || []).slice(),
-            kind: cand.kind,
-            level: cand.level, // 矿脉（资源）级；机械田未探到时已兜底为设施级
-            facility: cand.facility | 0, // 机械设施级，非机械田 0
-            family: cand.family,
-            itemId: cand.itemId | 0,
-            preset: row.preset,
-            dispatchedAt: Date.now(),
-            upgradedAt: 0,
-            probedAt: 0,
-            gatheredAt: 0, // 是否真进过采集态（state=5）：0 = 未观测到，空返闭环靠它
-          },
-        ];
-        persistLedger();
-        free--;
-        dispatched++;
+        if (!aliveFn()) break;
+        if (ret.ok) {
+          taken.add(ck);
+          rateLimitStreak = 0;
+          var d = parseData(ret.data) || {};
+          // 标定我方采集行军速度：抢道判定要拿「我方预计到达」跟对手比，不硬编码秒表
+          relic.learnSpeed(cand.x, cand.y, d.marchInfo || null);
+          var mid =
+            d.marchInfo && d.marchInfo.marchId != null
+              ? String(d.marchInfo.marchId)
+              : d.marchId != null
+                ? String(d.marchId)
+                : '';
+          if (mid) neutralClaims.bindMarch(cand.x, cand.y, mid);
+          ledger[idx] = [
+            {
+              marchId: mid,
+              x: cand.x,
+              y: cand.y,
+              marchType: cand.marchType,
+              heroIds: (plan.presetHeroIds || []).slice(),
+              kind: cand.kind,
+              level: cand.level, // 矿脉（资源）级；机械田未探到时已兜底为设施级
+              facility: cand.facility | 0, // 机械设施级，非机械田 0
+              family: cand.family,
+              itemId: cand.itemId | 0,
+              preset: row.preset,
+              dispatchedAt: Date.now(),
+              upgradedAt: 0,
+              probedAt: 0,
+              gatheredAt: 0, // 是否真进过采集态（state=5）：0 = 未观测到，空返闭环靠它
+            },
+          ];
+          persistLedger();
+          free--;
+          dispatched++;
+          log.info(
+            'farm march ok. row=%d kind=%s ore=%d fac=%d family=%d rank=%d x=%d y=%d marchId=%s',
+            idx,
+            cand.kind,
+            cand.level,
+            cand.facility | 0,
+            cand.family,
+            cand.rank,
+            cand.x,
+            cand.y,
+            mid || '?',
+          );
+          break;
+        }
+        var errKey = rejectErrKey(ret.data);
+        if (errKey === ERR_RATE_LIMIT) {
+          // 服务器 902 全局限流（操作过快）：田点本身有效，绝不拉黑；中止本轮剩余行并按 streak 指数退避
+          rateLimitStreak++;
+          stopRows = true;
+          log.info(
+            'farm march rate-limited, stop burst and back off. row=%d kind=%s x=%d y=%d streak=%d',
+            idx,
+            cand.kind,
+            cand.x,
+            cand.y,
+            rateLimitStreak,
+          );
+          break;
+        }
+        if (errKey === ERR_HERO_BUSY) {
+          // 英雄未归队（多半是本行刚撤回的那支还在路上），与田点无关：
+          // 拉黑会误杀好点、换点重试注定同码（还把节奏推向全局限流）——就地放弃本行，等撤田唤醒。
+          // reconcileLedger 的「待归队」钉位是主闸（本行不该走到这里），这条兜手动撤田/撤田推送未入账本的场景。
+          backlogActive = true;
+          log.info(
+            'farm march rejected (hero not home yet), wait for return wake. row=%d kind=%s x=%d y=%d',
+            idx,
+            cand.kind,
+            cand.x,
+            cand.y,
+          );
+          break;
+        }
+        if (cand.kind === KIND.RELIC)
+          relic.block(cand.x, cand.y); // 遗迹会刷新复活：记解禁时刻，非同族硬拉黑
+        else blacklist.add(cand.x, cand.y);
         log.info(
-          'farm march ok. row=%d kind=%s ore=%d fac=%d family=%d rank=%d x=%d y=%d marchId=%s',
+          'farm march rejected. row=%d kind=%s x=%d y=%d code=%s why=%s',
           idx,
           cand.kind,
-          cand.level,
-          cand.facility | 0,
-          cand.family,
-          cand.rank,
           cand.x,
           cand.y,
-          mid || '?',
+          ret.code,
+          errKey || '-',
         );
-        break;
+        if (cand.kind !== KIND.RELIC || att >= cfg.relicRetryMax) break;
+        if (net.isSending(CMD_MARCH_WORLD_POINT)) {
+          backlogActive = true;
+          break;
+        }
+        // 续抢下一点：拉开间隔同逐条派兵口径（免把重试打成 902 全局限流）
+        log.debug('row=%d relic point lost, grab next. attempt=%d', idx, att + 1);
+        await sleep(cfg.marchInterval, ctxRef && ctxRef.signal);
       }
-      var errKey = rejectErrKey(ret.data);
-      if (errKey === ERR_RATE_LIMIT) {
-        // 服务器 902 全局限流（操作过快）：田点本身有效，绝不拉黑；中止本轮剩余行并按 streak 指数退避
-        rateLimitStreak++;
-        stopRows = true;
-        log.info(
-          'farm march rate-limited, stop burst and back off. row=%d kind=%s x=%d y=%d streak=%d',
-          idx,
-          cand.kind,
-          cand.x,
-          cand.y,
-          rateLimitStreak,
-        );
-        break;
-      }
-      if (errKey === ERR_HERO_BUSY) {
-        // 英雄未归队（多半是本行刚撤回的那支还在路上），与田点无关：
-        // 拉黑会误杀好点、换点重试注定同码（还把节奏推向全局限流）——就地放弃本行，等撤田唤醒。
-        // reconcileLedger 的「待归队」钉位是主闸（本行不该走到这里），这条兜手动撤田/撤田推送未入账本的场景。
-        backlogActive = true;
-        log.info(
-          'farm march rejected (hero not home yet), wait for return wake. row=%d kind=%s x=%d y=%d',
-          idx,
-          cand.kind,
-          cand.x,
-          cand.y,
-        );
-        break;
-      }
-      if (cand.kind === KIND.RELIC)
-        relic.block(cand.x, cand.y); // 遗迹会刷新复活：记解禁时刻，非同族硬拉黑
-      else blacklist.add(cand.x, cand.y);
-      log.info(
-        'farm march rejected. row=%d kind=%s x=%d y=%d code=%s why=%s',
-        idx,
-        cand.kind,
-        cand.x,
-        cand.y,
-        ret.code,
-        errKey || '-',
-      );
-      if (cand.kind !== KIND.RELIC || att >= cfg.relicRetryMax) break;
-      if (net.isSending(CMD_MARCH_WORLD_POINT)) {
-        backlogActive = true;
-        break;
-      }
-      // 续抢下一点：拉开间隔同逐条派兵口径（免把重试打成 902 全局限流）
-      log.debug('row=%d relic point lost, grab next. attempt=%d', idx, att + 1);
-      await sleep(cfg.marchInterval, ctxRef && ctxRef.signal);
+    } finally {
+      if (attachP) await attachP; // 装配在飞（无候选/中止出口）：等落定再还，防半截装配漏卸
+      if (skillOn) await skillAttach.releaseHeroes(plan.presetHeroIds);
     }
     if (stopRows) break;
     if (t < rows.length - 1 && free > 0) await sleep(cfg.marchInterval, ctxRef && ctxRef.signal);

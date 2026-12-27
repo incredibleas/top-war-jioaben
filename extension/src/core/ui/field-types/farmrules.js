@@ -91,7 +91,8 @@ function farmFamilySummary(families, options) {
  * 全局唯一口径对齐。雷神没有 6 级田，故**本行勾选的家族全都开不出遗迹**（只剩雷神）时遗迹选项置 disabled。
  * 行存在即生效；preset 改动与行增删整块重绘（disabled 要随之联动），family/kind 勾选只就地刷摘要
  *（两者都不影响其它行，重绘反而会把展开中的浮层关掉）。「技能」位（r.skill）= 派兵前给该编队英雄
- * 自动装配采集技能（组1 模板复制进组2 + 补采集书，派完即卸归还），勾选只落数据、由 feat 侧执行。
+ * 自动装配采集技能（组2 空槽直接补书：泰温/甘索采集专属 ≥Lv3 先占第一个可装配槽，其余按资源族优先级
+ * 补采集书，找田与装配并行、派完即卸归还），勾选只落数据、由 feat 侧执行。
  * 标题行「归还技能组2」按钮：把被征用的技能组2 恢复到征用前原样并清除快照，走 bus 固定事件
  * （core/ui 不反查 feat，执行方在 auto-farm 模块级常驻监听——按钮的价值恰在 feat 未运行时清理残留）。
  * @param {Array<{preset:number,families?:number[],kinds?:string[],skill?:boolean}>} list 当前队伍规则表
@@ -188,7 +189,7 @@ function farmRulesInnerHTML(list, fd) {
           farmKindSummary(kinds),
           i,
         ) +
-        `<label class="pc-frskill" title="派兵前自动装配采集技能：以组1 为模板复制进组2 并按资源族补采集书，派完即卸归还（书在预设间轮转）">` +
+        `<label class="pc-frskill" title="派兵前自动装配采集技能：组2 空槽按资源族优先级补采集书（泰温/甘索专属 ≥Lv3 先占第一个可装配槽），找田与装配并行，派完即卸归还（书在预设间轮转）">` +
         `<input type="checkbox" class="pc-frskillin" data-part="skill"${skill ? ' checked' : ''}>` +
         `<span class="pc-frskfull">技能</span><span class="pc-frskabbr">技</span></label>` +
         `<button class="pc-frdel" type="button" title="删除这支队伍" aria-label="删除这支队伍">×</button>` +

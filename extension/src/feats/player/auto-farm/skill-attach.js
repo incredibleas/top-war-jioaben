@@ -1,8 +1,9 @@
 /**
  * player/auto-farm · 采集技能装载子引擎（skill-attach）
  *
- * 「组1 模板 + 组2 复制补齐 + 借还轮转」：派兵前把预设英雄切到技能组2，复制其组1 内容并按
- * 资源族补装采集书；派兵受理（增益此刻写进行军快照，事后卸下不丢收益）后卸掉补装项并切回组1，
+ * 「组2 空槽补齐 + 采集专属首格 + 借还轮转」：派兵前把预设英雄切到技能组2，组2 空槽直接按
+ * 资源族补装采集书（v2 用户 20261227 裁决：删除「组1 模板复制」，组2 不再参考组1）；
+ * 派兵受理（增益此刻写进行军快照，事后卸下不丢收益）后卸掉补装项并切回组1，
  * 书即回池供下一队轮转。机制与账目全部由 20261120/20261121 三段真人录制实证：
  *
  *   账目 = (heroId, itemId) 一份账 —— 897 新登记扣账；同英雄跨组平装同款同档放行不扣账（复制免费）；
@@ -16,8 +17,8 @@
  *   装低档必拒；不同前缀（25235 稀有段 vs 25035 普通段）互不干扰、可并存（温泰实验 L77/L108 双向实证）。
  *
  * 与竞品B（helper.pro.gatherResource attachSkill/detachSkill）的差异化：
- *   - 台账精确归还 vs 内容白名单反推：本模块只卸自己补装的项（kind:'fill' 入账），组2 里的玩家手装
- *     技能与复制项（组1 原件占账、卸不还账）一概不动；白名单只作台账丢失后的 reconcile 兜底。
+ *   - 台账精确归还 vs 内容白名单反推：本模块只卸自己补装的项（kind:'fill'/'excl' 入账），组2 里的玩家手装
+ *     技能一概不动；白名单（含采集向专属段）只作台账丢失后的 reconcile 兜底——无账残留书必须卸回账。
  *   - 底层 _firstSkillList/_secondSkillList 直读 vs 遮蔽 getter：穿皮肤时 index0 的 skill_type==3
  *     技能会被 replaceHeroExclusiveSkill 就地换 id，读 getter 会误判。
  *   - 10906 事件驱动确认 vs asleep(1000) 盲等：每次写包等 10906 槽位生效（实测 <100ms），3s 超时兜底；
@@ -25,7 +26,8 @@
  *     await send 之后才注册推送早已分发完，确认 100% 错过（20261121 真机 20/20 全超时教训）。
  *   - 897 专属频控（march_time_control_info001=「操作过快」toast）：窗口从上次受理起算，300ms 内第二发
  *     必拒、3s 间隔 9 连发全受理（真机 20261121 双轮实证；与 902 行军限流同键但窗口独立——同窗 march 902
- *     间隔 8s 三连发全成功互不影响）。studySlot 发包前主动等满 STUDY_GAP_MS。
+ *     间隔 8s 三连发全成功互不影响）。studySlot 发包前主动等满 STUDY_GAP_MS（20261227 玩家反馈慢，
+ *     4s→3.2s 收窗；限流拒时把窗口零点重挂自退一档，见 studySlot 拒绝分支）。
  *   - release 必须进 finally（调用方纪律）：march 抛错也不锁死书池。
  *
  * v1 边界：只装配普通技能槽 3 格（isBuffSlot 恒 false）；专精槽（Star≥5 且 Level≥120 才有）留二期。
@@ -57,6 +59,7 @@ const log = createLog('AUTO-FARM-SKILL');
  * 粮食→粮食采集速度、金矿→金币采集速度（产量族 25031/25231 不采，与竞品同判据）；
  * 雷神无专属采集技能，负重（25236/25036）是雷神矿专属补位——其他族不用负重（竞品原序不动）。
  * 键与面板 familyOptions 一致（1=石油 5=粮食 7=金矿 16=雷神，priority.js FAMILY_RANK 同源）。
+ * v2：英雄带采集向专属时，专属先占第一个可装配槽（planAttach 的 excl 项），本表按序只剩后两格。
  * @type {Object<string, number[]>}
  */
 export const SKILL_BOOK_FAMILIES = {
@@ -66,10 +69,22 @@ export const SKILL_BOOK_FAMILIES = {
   16: [25235, 25035, 25236, 25036],
 };
 
-/** @type {number[]} 全部采集相关书前缀（白名单 = 各族表值的并集；reconcile 兜底与恢复按钮共用） */
+/** @type {number[]} 全部采集相关书前缀（白名单 = 各族表值并集 + 采集向专属段；reconcile 兜底与恢复按钮共用——
+ *  专属书现在由 feat 补装，台账丢失后的残留也必须能按白名单卸回账） */
 export const COLLECT_BOOK_PREFIXES = [
-  25235, 25035, 25234, 25034, 25233, 25033, 25232, 25032, 25236, 25036,
+  25235, 25035, 25234, 25034, 25233, 25033, 25232, 25032, 25236, 25036, 25038, 25042,
 ];
+
+/**
+ * 采集向英雄专属书段（用户 20261227 裁决）：泰温专属 25038 段、甘索专属 25042 段带野外采集速度加成，
+ * 参与采集技能装配并固定占第一个可装配槽；英雄时刻变体专属换段（26038/26042）后不再有采集属性，
+ * 不在本表 → 变体英雄按普通英雄处理。
+ * @type {number[]}
+ */
+export const EXCLUSIVE_COLLECT_PREFIXES = [25038, 25042];
+
+/** @type {number} 专属书起步档位：Lv3 及以上才参与采集装配计算（用户裁决 20261227），低档直接不装 */
+export const EXCLUSIVE_MIN_LEVEL = 3;
 
 /** @type {number} ITEM 表里技能书行的 type 值（官方 getItemIdByHeroSkill 同判据） */
 export const BOOK_TYPE = 42;
@@ -138,46 +153,42 @@ export function collectSkillWhitelist(items) {
 }
 
 /**
- * 装配计划：组1 内容复制进组2 空槽 + 剩余空槽按族补采集书。
+ * 装配计划：组2 空槽按「采集专属首格 → 族表优先级」补书（v2 起不再复制组1）。
  *
- * 复制判定（逐条对应温泰实验）：
- *   - 组2 已挂同款（同 skillId）→ 跳过（幂等：组2 有 20205Lv5 时组1 的 20205Lv5 不再发 897）；
- *   - 组2 已挂同族（书前缀相同）→ 跳过（组2 已挂 25235 族更高档时复制低档必撞 hero_skill_equip001；
- *     组2 的玩家手装非采集技能不在任何书族内，不拦复制）；
- *   - 表里查不到对应档位的书 → 跳过（不该发生，防脏表发盲包）。
+ * 专属判定（用户 20261227 裁决）：
+ *   - exclSkillId = 该英雄自身的采集向专属技能 id（调用方按组1 第 0 槽 + EXCLUSIVE_COLLECT_PREFIXES 得出，0 = 无）；
+ *   - 背包书段 para1 == exclSkillId 且档位 ≥ EXCLUSIVE_MIN_LEVEL（Lv3 起才激活野外采集速度属性）
+ *     → 取最高档入 fill 首位，占第一个空闲槽（玩家手装占住的槽跳过，「可装配」= 空闲）；
+ *   - 只有 Lv1/Lv2 货 → 整个专属不参与装配计算（trace 记 skip），空槽留给采集书。
  * 补书判定（以下 taken/fams 均为「本英雄范围内」的占用表，逐英雄重建——同队不同英雄互不影响，
  *   同款多本可各装一本；单英雄同族仍只 1 本，与游戏排他一致）：
  *   - 背包 Amount>0 且书前缀 ∈ 该族优先级表；
- *   - 同款（para1 已被组2 挂载/复制计划占用）跳过；同族（前缀已被占用）跳过——一个英雄同族就一本，
+ *   - 同款（para1 已被组2 挂载/专属计划占用）跳过；同族（前缀已被占用）跳过——一个英雄同族就一本，
  *     同族第二本要么撞 equip001 要么挤占空槽；
- *   - 同 para1 多档书（如泰温专属 2503801~2503805）取背包有货的最高档；
+ *   - 同 para1 多档书取背包有货的最高档；
  *   - 前缀表顺序即优先级（野外稀 → 专精稀 → 野外普 → 专精普，稀有段效率优先），逐槽从高到低填。
  * 组2 的非空槽永不覆盖（玩家手装内容按征用快照语义原样保留）。
  *
  * @param {Object<string, object>|null} items ITEM 行表
- * @param {Array<{skillId:number,level:number}>} g1 组1 槽位（底层 _firstSkillList 摊平）
  * @param {Array<{skillId:number,level:number}>} g2 组2 槽位（底层 _secondSkillList 摊平）
  * @param {Array<{itemId:number,amount:number}>} bag 背包技能书摊平（Amount>0）
  * @param {number[]} prefixes 该资源族的书前缀优先级（SKILL_BOOK_FAMILIES 值）
- * @returns {{copy:Array<{index:number,skillId:number,level:number,itemId:number}>, fill:Array<{index:number,skillId:number,level:number,itemId:number}>, trace:Array<string>}}
+ * @param {number} [exclSkillId] 该英雄自身的采集向专属技能 id（0/缺省 = 不参与专属装配）
+ * @returns {{fill:Array<{index:number,skillId:number,level:number,itemId:number,excl?:boolean}>, trace:Array<string>}}
  *   决策理由逐条落 trace（人类可读流水，调用方 debug 输出；纯函数自身不直接打日志）
  */
-export function planAttach(items, g1, g2, bag, prefixes) {
-  const copy = [];
+export function planAttach(items, g2, bag, prefixes, exclSkillId) {
   const fill = [];
-  if (!items) return { copy: copy, fill: fill, trace: trace };
+  if (!items) return { fill: fill, trace: [] };
   const g2Arr = Array.isArray(g2) ? g2 : [];
-  const g1Arr = Array.isArray(g1) ? g1 : [];
-  const trace = []; // 决策流水：每条 copy/fill/skip 一行（供调用方 debug 输出，验证选书对拍用）
-  const g2Ids = {}; // 组2 已挂 skillId
-  const fams = {}; // 族键 → {skillId,level,from:'g2'|'copy'|'fill'}（trace 要打「组2 已挂谁」故存明细）
+  const trace = []; // 决策流水：每条 fill/skip 一行（供调用方 debug 输出，验证选书对拍用）
+  const fams = {}; // 族键 → {skillId,level,from:'g2'|'excl'|'fill'}（trace 要打「组2 已挂谁」故存明细）
   const taken = {}; // 已占 para1（同款只装一本）
-  const free = []; // 组2 空槽下标
+  const free = []; // 组2 空槽下标（升序 = 「第一个可装配槽」取表头）
   for (let i = 0; i < g2Arr.length; i++) {
     const s = g2Arr[i] || {};
     const sid = s.skillId | 0;
     if (sid) {
-      g2Ids[sid] = true;
       taken[String(sid)] = true;
       const f = skillFamilyPrefix(items, sid);
       if (f) fams[f] = { skillId: sid, level: s.level | 0, from: 'g2' };
@@ -185,47 +196,59 @@ export function planAttach(items, g1, g2, bag, prefixes) {
       free.push(i);
     }
   }
-  // 复制：组1 非空 → 组2 空槽
-  let fi = 0;
-  for (let i = 0; i < g1Arr.length && fi < free.length; i++) {
-    const s1 = g1Arr[i] || {};
-    const sid = s1.skillId | 0;
-    if (!sid || g2Ids[sid]) {
-      if (sid) trace.push('dup skill=' + sid + ' lv=' + (s1.level | 0)); // 组2 已挂同款（幂等跳过）
-      continue;
+  // 专属：≥Lv3 的最高档背包书，占第一个空闲槽（排在族表采集书之前）；
+  // 组2 已挂同款（玩家手装专属）→ 幂等跳过，不重复占槽
+  if (exclSkillId | 0 && free.length && taken[String(exclSkillId | 0)]) {
+    trace.push('excl-dup skill=' + (exclSkillId | 0) + ' (already in 组2)');
+  } else if (exclSkillId | 0 && free.length) {
+    let best = null;
+    for (let i = 0; i < (bag || []).length; i++) {
+      const b = bag[i] || {};
+      const iid = b.itemId | 0;
+      if (!iid || !(b.amount | 0)) continue;
+      const row = items[String(iid)] || items[iid];
+      if (!row || (row.type | 0) !== BOOK_TYPE) continue;
+      if (String(row.para1) !== String(exclSkillId)) continue;
+      const pfx = bookPrefix(iid);
+      if (EXCLUSIVE_COLLECT_PREFIXES.indexOf(pfx) < 0) continue;
+      const lv = row.level | 0;
+      if (lv < EXCLUSIVE_MIN_LEVEL) continue;
+      if (!best || lv > best.level) {
+        best = { itemId: iid, level: lv, skillId: row.para1 | 0, prefix: pfx };
+      }
     }
-    const fam = skillFamilyPrefix(items, sid);
-    if (fam && fams[fam]) {
-      // 组2 同族已有挂载：复制低档必撞 hero_skill_equip001（温泰 L77 直证），trace 带已挂档位
+    if (best) {
+      const fidx = free.shift();
+      fill.push({
+        index: fidx,
+        skillId: best.skillId,
+        level: best.level,
+        itemId: best.itemId,
+        excl: true,
+      });
       trace.push(
-        'low skill=' +
-          sid +
+        'excl idx=' +
+          fidx +
+          ' book=' +
+          best.itemId +
+          ' skill=' +
+          best.skillId +
           ' lv=' +
-          (s1.level | 0) +
-          ' (g2 has ' +
-          fams[fam].skillId +
-          ' lv=' +
-          fams[fam].level +
-          ' fam=' +
-          fam +
-          ')',
+          best.level +
+          ' prefix=' +
+          best.prefix,
       );
-      continue;
+      taken[String(best.skillId)] = true;
+      fams[best.prefix] = { skillId: best.skillId, level: best.level, from: 'excl' };
+    } else {
+      // 背包无 ≥Lv3 专属书（或只有变体段）：专属不参与，槽位让给采集书
+      trace.push(
+        'excl-skip skill=' + (exclSkillId | 0) + ' (no bag book ≥lv' + EXCLUSIVE_MIN_LEVEL + ')',
+      );
     }
-    const itemId = itemIdForSkill(items, sid, s1.level | 0);
-    if (!itemId) {
-      trace.push('no-book skill=' + sid + ' lv=' + (s1.level | 0)); // 表里查无此档书（防脏表发盲包）
-      continue;
-    }
-    const idx = free[fi++];
-    copy.push({ index: idx, skillId: sid, level: s1.level | 0, itemId: itemId });
-    trace.push('copy idx=' + idx + ' skill=' + sid + ' lv=' + (s1.level | 0) + ' book=' + itemId);
-    taken[String(sid)] = true;
-    if (fam) fams[fam] = { skillId: sid, level: s1.level | 0, from: 'copy' };
   }
   // 补书：剩余空槽
-  const left = free.slice(fi);
-  if (!left.length || !Array.isArray(prefixes)) return { copy: copy, fill: fill, trace: trace };
+  if (!free.length || !Array.isArray(prefixes)) return { fill: fill, trace: trace };
   const bySkill = {}; // para1 → 背包有货的最高档书
   for (let i = 0; i < (bag || []).length; i++) {
     const b = bag[i] || {};
@@ -237,13 +260,13 @@ export function planAttach(items, g1, g2, bag, prefixes) {
     if (prefixes.indexOf(pfx) < 0) continue;
     const pid = String(row.para1);
     if (taken[pid]) continue; // 同款已占
-    if (fams[pfx]) continue; // 同族已占（组2 手装/复制计划/已选 fill）
+    if (fams[pfx]) continue; // 同族已占（组2 手装/专属计划/已选 fill）
     const cur = bySkill[pid];
     if (!cur || (row.level | 0) > (cur.level | 0)) {
       bySkill[pid] = { itemId: iid, level: row.level | 0, skillId: row.para1 | 0, prefix: pfx };
     }
   }
-  for (let i = 0; i < prefixes.length && left.length; i++) {
+  for (let i = 0; i < prefixes.length && free.length; i++) {
     let best = null;
     for (const pid in bySkill) {
       const c = bySkill[pid];
@@ -255,7 +278,7 @@ export function planAttach(items, g1, g2, bag, prefixes) {
       continue;
     }
     delete bySkill[String(best.skillId)];
-    const fidx = left.shift();
+    const fidx = free.shift();
     fill.push({
       index: fidx,
       skillId: best.skillId,
@@ -277,7 +300,7 @@ export function planAttach(items, g1, g2, bag, prefixes) {
     taken[String(best.skillId)] = true;
     fams[best.prefix] = { skillId: best.skillId, level: best.level, from: 'fill' };
   }
-  return { copy: copy, fill: fill, trace: trace };
+  return { fill: fill, trace: trace };
 }
 
 /**
@@ -603,8 +626,10 @@ function rejectKey(ret) {
 }
 
 /** 897 最小间隔：窗口从上次受理起算——300ms 内第二发必拒、3s 间隔 9 连发全受理（真机 20261121
- *  双轮实证），取 4s = 实测通过值 + 1s 余量；与 902 行军限流同键不同窗，无需跨模块协调 */
-var STUDY_GAP_MS = 4000;
+ *  双轮实证）。原取 4s=3s 实证值+1s 余量，玩家反馈装配太慢 → 收至 3.2s=实证值+200ms 漂移余量
+ *  （9 连发窗口按整点计，1s 余量无实证依据）；若仍撞「操作过快」拒，studySlot 把窗口零点重挂
+ *  自退一档（等满全间隔再发）。与 902 行军限流同键不同窗，无需跨模块协调 */
+var STUDY_GAP_MS = 3200;
 var lastStudyOkTs = 0; // 页面生命周期内共享；0=从未受理（首把立即发）；被拒不重置窗口
 
 /** @type {number} 单条台账 898 的最大重试轮数；超过即清账交 reconcile 的快照 diff 兜底（防永久残留逐轮撞拒刷屏） */
@@ -686,12 +711,14 @@ async function studySlot(heroId, plan, aliveFn) {
     return true;
   }
   ack.cancel();
+  const rk = rejectKey(ret);
+  if (rk.indexOf('march_time_control') >= 0) lastStudyOkTs = Date.now(); // 限流拒=撞窗：零点重挂自退一档
   log.info(
     'study rejected. heroId=%d index=%d itemId=%d reason=%s',
     heroId,
     plan.index,
     plan.itemId,
-    rejectKey(ret),
+    rk,
   );
   return false;
 }
@@ -734,11 +761,68 @@ async function forgetSlot(heroId, index) {
 // ── 对外流程 ──
 
 /**
- * 装配（acquire）：逐英雄 快照组2 → 切组2 → 复制组1 → 空槽补采集书。
- * fill 项逐条入台账（kind:'fill'）；copy 项不入账（组1 原件占账，卸不还账，永不必卸）。
- * 内存 bag 按实体本数逐本消账（consumeBagBook）：同款多本可同队发给多个英雄，账目镜像服务端 10401。
+ * 该英雄自身的采集向专属技能 id：组1 第 0 槽即专属槽（skill_type==3，底层 _firstSkillList 直读，
+ * 不经 replaceHeroExclusiveSkill 改写），反查其书段落 ∈ EXCLUSIVE_COLLECT_PREFIXES 才算采集向专属。
+ * 英雄时刻变体专属换段（26038/26042）不带采集属性 → 回 0，变体按普通英雄处理（用户裁决 20261227）。
+ * @param {Object<string, object>} items
+ * @param {Array<{skillId:number,level:number}>} g1 组1 槽位
+ * @returns {number} 专属技能 id；0 = 无采集向专属
+ */
+function collectExclusiveSkillId(items, g1) {
+  const s0 = (Array.isArray(g1) && g1[0]) || {};
+  const sid = s0.skillId | 0;
+  if (!sid) return 0;
+  return EXCLUSIVE_COLLECT_PREFIXES.indexOf(skillFamilyPrefix(items, sid)) >= 0 ? sid : 0;
+}
+
+/**
+ * 补装计划执行（attach 首装与 switchFamily 换族共用）：查货 → 897（含节流）→ 逐本消账 → 入台账。
+ * @param {number} hid
+ * @param {{fill:Array}} plan planAttach 结果
+ * @param {Array<{itemId:number,amount:number}>} bag 共享背包摊平（就地消账）
+ * @param {function():boolean} [aliveFn]
+ * @returns {Promise<number>} 成功挂载条数
+ */
+async function runFillPlan(hid, plan, bag, aliveFn) {
+  let done = 0;
+  for (let f = 0; f < plan.fill.length; f++) {
+    const pf = plan.fill[f];
+    const bk = bagFind(bag, pf.itemId);
+    if (!bk || !(bk.amount | 0)) {
+      log.info('skill book out of stock, skip. heroId=%d itemId=%d', hid, pf.itemId);
+      continue;
+    }
+    if (!(await studySlot(hid, pf, aliveFn))) continue;
+    done++;
+    consumeBagBook(bag, pf.itemId); // 逐本消账：同款还剩货就继续发给下一位英雄（跨队轮转靠 release 还账后重读背包）
+    state.ledger.push({
+      heroId: hid,
+      index: pf.index,
+      isBuffSlot: false,
+      itemId: pf.itemId,
+      skillId: pf.skillId,
+      kind: pf.excl ? 'excl' : 'fill',
+      ts: Date.now(),
+    });
+    log.debug(
+      'ledger push. heroId=%d index=%d itemId=%d skillId=%d kind=%s (ledger=%d)',
+      hid,
+      pf.index,
+      pf.itemId,
+      pf.skillId,
+      pf.excl ? 'excl' : 'fill',
+      state.ledger.length,
+    );
+  }
+  return done;
+}
+
+/**
+ * 装配（acquire）：逐英雄 快照组2 → 切组2 → 空槽按「采集专属首格 → 族表优先级」补书（不复制组1）。
+ * fill/excl 项逐条入台账，release 统一归还；内存 bag 按实体本数逐本消账（consumeBagBook）：
+ * 同款多本可同队发给多个英雄，账目镜像服务端 10401。
  * @param {number[]} heroIds 预设英雄集（plan.presetHeroIds）
- * @param {number} family 资源 family（cand.family，选书表键）
+ * @param {number} family 资源 family（决定田的家族，选书表键）
  * @param {function():boolean} [aliveFn] 宿主存活门（auto-farm 引擎 alive）：每英雄/每槽前检查，
  *        false 即中止装配（已完成英雄不回滚，调用方 finally 的 release 统一归还）
  * @returns {Promise<number>} 完成装配动作的英雄数（0 = 全部跳过/无表/无书/中止）
@@ -797,46 +881,17 @@ async function attachHeroes(heroIds, family, aliveFn) {
     }
     const g1 = heroSkillSlots(h, 1);
     const g2 = heroSkillSlots(h, 2);
-    const plan = planAttach(items, g1, g2, bag, prefixes);
+    const excl = collectExclusiveSkillId(items, g1);
+    const plan = planAttach(items, g2, bag, prefixes, excl);
     log.debug(
-      'attach plan. heroId=%d g1=%s g2=%s decisions=[%s]',
+      'attach plan. heroId=%d g1=%s g2=%s excl=%d decisions=[%s]',
       hid,
       slotsStr(g1),
       slotsStr(g2),
+      excl,
       plan.trace.join(' | '),
     );
-    let done = 0;
-    for (let c = 0; c < plan.copy.length; c++) {
-      if (await studySlot(hid, plan.copy[c], aliveFn)) done++;
-    }
-    for (let f = 0; f < plan.fill.length; f++) {
-      const pf = plan.fill[f];
-      const bk = bagFind(bag, pf.itemId);
-      if (!bk || !(bk.amount | 0)) {
-        log.info('skill book out of stock, skip. heroId=%d itemId=%d', hid, pf.itemId);
-        continue;
-      }
-      if (!(await studySlot(hid, pf, aliveFn))) continue;
-      done++;
-      consumeBagBook(bag, pf.itemId); // 逐本消账：同款还剩货就继续发给下一位英雄（跨队轮转靠 release 还账后重读背包）
-      state.ledger.push({
-        heroId: hid,
-        index: pf.index,
-        isBuffSlot: false,
-        itemId: pf.itemId,
-        skillId: pf.skillId,
-        kind: 'fill',
-        ts: Date.now(),
-      });
-      log.debug(
-        'ledger push. heroId=%d index=%d itemId=%d skillId=%d (ledger=%d)',
-        hid,
-        pf.index,
-        pf.itemId,
-        pf.skillId,
-        state.ledger.length,
-      );
-    }
+    const done = await runFillPlan(hid, plan, bag, aliveFn);
     if (done) {
       heroes++;
       // 记录最近装配清单（面板「队列技能」字段读）：借还轮转下英雄身上随即卸空，
@@ -850,18 +905,11 @@ async function attachHeroes(heroIds, family, aliveFn) {
       };
       persistState();
       log.info('skill loadout. heroId=%d skills=[%s]', hid, state.loadouts[String(hid)].str);
-      log.info(
-        'skill attach done. heroId=%d copy=%d fill=%d (ledger=%d)',
-        hid,
-        plan.copy.length,
-        plan.fill.length,
-        state.ledger.length,
-      );
+      log.info('skill attach done. heroId=%d fill=%d (ledger=%d)', hid, done, state.ledger.length);
     } else {
       log.debug(
-        'attach idle. heroId=%d copy=%d fill=%d (nothing accepted; plan empty or all rejected)',
+        'attach idle. heroId=%d plan=%d (nothing accepted; plan empty or all rejected)',
         hid,
-        plan.copy.length,
         plan.fill.length,
       );
     }
@@ -871,11 +919,77 @@ async function attachHeroes(heroIds, family, aliveFn) {
 }
 
 /**
+ * 换族（v2 多族规则行「降级搜下一族」的成本闸）：卸台账里只对旧族有意义的项，再按新族补空槽。
+ * 保留项 = kind 'excl'（无家族概念）+ 通用段（25235/25035 住每一族的优先级表，前缀判据自动留下）；
+ * 只动族专属那本（典型 1 卸 1 装 ≈ 一个 897 节流窗），相对全量重装省下每英雄 2~3 发 897。
+ * 前置 = 该英雄已在组2 且台账有账（attachHeroes 没跑/失败的英雄从这里跳过，由调用方下一轮全量装配兜底）。
+ * @param {number[]} heroIds
+ * @param {number} family 目标资源 family
+ * @param {function():boolean} [aliveFn]
+ * @returns {Promise<number>} 实际发生换书/卸书的英雄数
+ */
+async function switchFamily(heroIds, family, aliveFn) {
+  if (!Array.isArray(heroIds) || !heroIds.length) return 0;
+  await loadState();
+  const items = itemTable();
+  if (!items) return 0;
+  const prefixes = SKILL_BOOK_FAMILIES[family | 0];
+  if (!prefixes) {
+    log.warn('no skill book plan for family %s.', family);
+    return 0;
+  }
+  const bag = bagSkillItems();
+  let heroes = 0;
+  for (let i = 0; i < heroIds.length; i++) {
+    const hid = heroIds[i] | 0;
+    if (!hid) continue;
+    if (aliveFn && !aliveFn()) break;
+    const h = heroData(hid);
+    if (!h || heroSkillsIndex(h) !== 2) continue;
+    let dropped = 0;
+    for (let n = state.ledger.length - 1; n >= 0; n--) {
+      const e = state.ledger[n];
+      if (!e || (e.heroId | 0) !== hid || e.kind === 'excl') continue;
+      if (prefixes.indexOf(bookPrefix(e.itemId)) >= 0) continue; // 通用段（新族表内）保留
+      if (await forgetSlot(hid, e.index)) {
+        dropped++;
+        state.ledger.splice(n, 1);
+      }
+    }
+    const g1 = heroSkillSlots(h, 1);
+    const g2 = heroSkillSlots(h, 2);
+    const plan = planAttach(items, g2, bag, prefixes, collectExclusiveSkillId(items, g1));
+    if (!plan.fill.length && !dropped) continue;
+    log.debug(
+      'switch plan. heroId=%d family=%d dropped=%d decisions=[%s]',
+      hid,
+      family | 0,
+      dropped,
+      plan.trace.join(' | '),
+    );
+    const done = await runFillPlan(hid, plan, bag, aliveFn);
+    if (done || dropped) {
+      heroes++;
+      state.loadouts[String(hid)] = {
+        str: loadoutStr(h, 2),
+        items: loadoutItems(h, 2),
+        ts: Date.now(),
+      };
+    }
+  }
+  if (heroes) {
+    persistState();
+    log.info('skill family switch done. heroes=%d family=%d', heroes, family | 0);
+  }
+  return heroes;
+}
+
+/**
  * 归还（release）：逐英雄 卸台账 fill 项（组2 生效态）→ 切回组1 → 清台账。
  * ❗调用方必须放 finally——march 抛错/中止也不能跳过本函数，否则书池被钉死。
- * 收尾粒度 = 本轮派兵的英雄集（不是「有台账的英雄」）：纯 copy 装配不入账，按台账分组会把整位
- * 英雄跳过——生效组停在组2、组2 留着采集镜像，直到下轮 reconcile 才擦净（真机 20261122 石太郎
- * heroId=122：release 只报 heroes=2 slots=8，122 既没卸也没切回）。
+ * 收尾粒度 = 本轮派兵的英雄集（不是「有台账的英雄」：全被拒的英雄无账但生效组仍停在组2）——
+ * 按台账分组会把整位英雄跳过，生效组停在组2、组2 留着采集镜像，直到下轮 reconcile 才擦净
+ * （真机 20261122 石太郎 heroId=122：release 只报 heroes=2 slots=8，122 既没卸也没切回）。
  * 卸书失败（898 被拒 / 未发出）的台账条目不整批清：留在账上下轮 release 重试，满 FORGET_RETRY_MAX
  * 轮才清账并交给 reconcile 的快照 diff 兜底（槽已空则直接销账，不必每轮撞同一个拒）。
  * @param {number[]} heroIds
@@ -1169,6 +1283,7 @@ export const skillAttach = {
   pause: pause,
   reconcile: reconcile,
   attachHeroes: attachHeroes,
+  switchFamily: switchFamily,
   releaseHeroes: releaseHeroes,
   restoreSnapshots: restoreSnapshots,
   ledgerCount: ledgerCount,

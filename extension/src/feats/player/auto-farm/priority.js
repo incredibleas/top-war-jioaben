@@ -319,18 +319,22 @@ function bestFamilyFor(kind, fams, taken, minRank) {
  * 普通田跨族搜索（唯一必须逐族发 906 的来源）：按公平轮转序逐族试，首个命中即返回，最多试 budget 个族。
  * 为何要轮转：家族优先级只适用于「已知候选打平时的挑选」，而这里探测顺序直接决定谁能被探到；
  * 硬守 FAMILY_RANK 序 + 预算闸会把低优先级族永久盲掉（高优先族恰好没田时，每拍都只白打前几个族）。
+ * 例外（v2）：勾了采集技能的行传 priorityOrder=true 改按优先级序——预装配的书表绑定首族，
+ * 探测序必须与装配序同源，否则每拍都要换族重装（用户 20261227 裁决「先找最高优先族」）。
  * 为何要预算：一族最坏 NORMAL_MAX_LEVEL 发 906（等级缓存命中时 1~2 发），四族一行不设闸每拍能打出 20 发，
  * 撞进 cdTime「请求太频繁」会被游戏侧静默丢弃（无异常、无应答），反而全线误判无田。
  * @param {number[]} fams 已归一排序的家族列表
  * @param {Set<string>} taken 本轮已占用/已派点键
  * @param {number} curRank 当前田 rank（0/缺省 = 不限，抢田专用）：每个族的下限各自反推，因家族权重不同而不同
  * @param {number} budget 本拍最多试几个族（0/超界 = 全部）
+ * @param {boolean} [priorityOrder] 技能行预装配专用：按 FAMILY_RANK 优先级序从首族顺探（与 attach 的首族一致），
+ *        不占轮转游标；缺省 false 保持公平轮转
  * @returns {Promise<object|null>} 同 pickKind
  */
-async function pickNormalAny(fams, taken, curRank, budget) {
+async function pickNormalAny(fams, taken, curRank, budget, priorityOrder) {
   if (!fams.length) return null;
   var n = budget > 0 && budget < fams.length ? budget : fams.length;
-  var start = rotCursor++ % fams.length;
+  var start = priorityOrder ? 0 : rotCursor++ % fams.length;
   for (var i = 0; i < n; i++) {
     var fam = fams[(start + i) % fams.length];
     var low = curRank ? lowFloorOf(KIND.NORMAL, fam, curRank) : 0;
@@ -346,8 +350,8 @@ async function pickNormalAny(fams, taken, curRank, budget) {
  * @param {number|number[]} families 本行可选家族（归一化行里的 families）
  * @param {string[]} kinds 允许的种类（allowedKinds 产出，已有序）
  * @param {Set<string>} taken 本轮已占用/已派点键
- * @param {{familyBudget?:number, needTroops?:number}} [opt] familyBudget = 本拍普通田最多探几个家族；
- *   needTroops = 本次实发兵数（机械田剩余容量闸）
+ * @param {{familyBudget?:number, needTroops?:number, priorityOrder?:boolean}} [opt] familyBudget = 本拍普通田最多探几个家族；
+ *   needTroops = 本次实发兵数（机械田剩余容量闸）；priorityOrder = 技能行按族优先级序探普通田
  * @returns {Promise<object|null>} 同 pickKind
  */
 export async function pickBest(families, kinds, taken, opt) {
@@ -357,7 +361,7 @@ export async function pickBest(families, kinds, taken, opt) {
   for (var i = 0; i < kinds.length; i++) {
     var kind = kinds[i];
     if (kind === KIND.NORMAL) {
-      var c = await pickNormalAny(fams, taken, 0, budget);
+      var c = await pickNormalAny(fams, taken, 0, budget, !!(opt && opt.priorityOrder));
       if (c) return c;
       continue;
     }
