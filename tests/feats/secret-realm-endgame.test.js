@@ -89,7 +89,7 @@ function mkRig(over = {}) {
       getRoomBaseInfo: () => base,
       getNMarchState: () => ({ ARRIVED: 2, GATHERING: 5 }),
       teamIsMooring: () => true,
-      isTeamLeader: () => true,
+      isTeamLeader: () => over.isLeader !== false,
       getPabController: () => ({ myTeam: { group: 1 }, capturingPetPos: null }),
       getItemNumById: (id) => items[id] || 0,
       isSecretSending: () => false,
@@ -305,6 +305,29 @@ test('E7 商店计划行：暖机倒计时 → 巡店倒计时（mock 时钟对�
     t.mock.timers.setTime(FB + 63000);
     // 账本在锚点装载时播成开场时刻 → gap=63s，巡店节拍 480s 剩 417s（比勤务 537s 更近，先报它）
     assert.equal(rig.eng.shopPlanText(), '距下次巡店 06:57');
+  } finally {
+    rig.eng.stop();
+  }
+});
+
+test('E8 队员（陪跑）终局：不派 8521（队长专属，发即吃 164 弹原生提示刷屏），hold 满直接收场', async (t) => {
+  const rig = await boot(t, {
+    isLeader: false,
+    tiles: [tile(50, 50, C.PAB_BOSS, 21)],
+  });
+  try {
+    rig.eng.onTilePush({ data: { pointInfos: [tile(50, 50, C.PAB_BOSS, 30)] } });
+    rig.drive.enabled = true;
+    await rig.wake();
+    assert.equal(rig.eng.debugState().phase.endgame, 'hold', '队员同样观测死局落闩');
+    assert.equal(rig.sent.length, 0, 'hold 窗零发包');
+    await rig.step(C.tuning.driveEndgameHoldMs + 100);
+    assert.equal(rig.sent.length, 0, '队员不派终局商店车（8521 队长专属）');
+    assert.equal(rig.eng.debugState().phase.endgame, 'done');
+    assert.equal(rig.getLatch().phase, 'done', '直接收场并写穿闩');
+    assert.ok(rig.logs.some((s) => s.includes('reason=endgame_not_leader')));
+    await rig.step(30000);
+    assert.equal(rig.sent.length, 0, '收场后长跑零发包，不再撞 164');
   } finally {
     rig.eng.stop();
   }

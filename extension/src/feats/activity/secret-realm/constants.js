@@ -797,6 +797,14 @@ export const REJ_ALREADY_THERE = 'enigma_realm157';
 /** @type {string} 目标点不能行军 → 该点当日拉黑 */
 export const REJ_NO_MARCH_TARGET = 'enigma_realm163';
 /**
+ * 不是队长不能操作（字典文案；**服务器独占判据**：全仓客户端源码 0 引用，只会以 `s=3 d=enigma_realm164` 出现）。
+ * 秘境里 8521 行军由队长驱动（全队一条车），队员账号发到即吃此码；且游戏 `NetMgr.onMessage(s==3)`
+ *   无条件弹原生提示、扩展吞 Ret 拦不住 → 逐拍重试就是给玩家刷屏（12-27 陪跑反馈：大BOSS死后终局商店趟）。
+ * 命中即说明某条派发漏了队长闸 → pilot 本场停手（stopMatch），不做 5s 退避重试。
+ * @type {string}
+ */
+export const REJ_NOT_LEADER = 'enigma_realm164';
+/**
  * 只能攻击当前所在停泊平台对应区域内的极异能兽（**服务器独占判据**：全仓客户端源码 0 引用，
  *   只会以 `s=3 d=enigma_realm142` 的拒绝形态出现）→ 撞到即说明我所在平台的 esrId 与目标 BOSS 不同区域。
  * ⚠ **预防性代理**（由「字典文案 + 客户端不查 esrId」推出，不依赖服务器是否真下发该码）；

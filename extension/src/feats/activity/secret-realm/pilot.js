@@ -4558,6 +4558,18 @@ export class PilotEngine {
         );
       }
       if ((eg.phase === 'shop' || eg.phase === 'shop-work') && !this.#toKind && !this.#workMode) {
+        // 队长闸（12-27 陪跑反馈）：8521 由队长驱动，队员账号派这趟车必吃 164「不是队长不能操作」，
+        //   且游戏对 s=3 无条件弹原生提示、5s 退避重派就是刷屏 → 跳过商店趟直接收场（换场 fb 变化自然解闩）。
+        if (!env.secret.isTeamLeader()) {
+          eg.phase = 'done';
+          this.#noteMatchOver();
+          env.log.info(
+            'pilot: endgame final shop trip skipped (8521 is leader-driven), autopilot ended for this match. reason=endgame_not_leader',
+          );
+          this.#lastBranch = BR_MATCH_OVER;
+          this.#heartbeat(now);
+          return tuning.driveScanMs * 4;
+        }
         const cand = this.#pickFinalShop(curKey, cur);
         if (cand) {
           this.#lastBranch = 'endgame-shop';
