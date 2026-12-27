@@ -12,10 +12,17 @@ import {
   FARM_MARCH_TYPES,
   MARCH_TYPE_TO_KVK_WORLD_BUILD,
 } from './constants.js';
-import { arkKey, deriveArks, parseCoord } from '../../../core/kvk-ark-meta.js';
+import {
+  arkKey,
+  arkPosFromSmallMap,
+  deriveArks,
+  getArkPosCache,
+  parseCoord,
+  setArkPosCache,
+} from '../../../core/kvk-ark-meta.js';
 import { isRelicTarget } from '../../../core/resource.js';
 
-export { arkKey, deriveArks, parseCoord };
+export { arkKey, arkPosFromSmallMap, deriveArks, getArkPosCache, parseCoord, setArkPosCache };
 
 /**
  * 配置默认值（严格 4 键，rows 每次新数组）。空队列 = 不派兵，需用户显式添加。

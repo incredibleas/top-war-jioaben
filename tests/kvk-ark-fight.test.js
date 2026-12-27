@@ -189,16 +189,54 @@ function makeBattleFactory(plan) {
   return { Battle: FakeBattle, state };
 }
 
+// 假 net：默认把 1461 应答成「kvk 表同坐标」，让 serverPos 覆盖路径与表路径等价；
+// netOverrides.smallMap 自定义 building 列表，smallMapFail 模拟 1461 不可读。
+function makeNet(kvk, overrides) {
+  const o = overrides || {};
+  const net = {
+    calls: [],
+    async send(cmd, data) {
+      net.calls.push({ cmd, data });
+      if (cmd === 1461) {
+        if (o.smallMapFail) return { ok: false, code: 500 };
+        if (o.smallMap !== undefined) {
+          return {
+            ok: true,
+            code: 0,
+            data: typeof o.smallMap === 'string' ? o.smallMap : JSON.stringify(o.smallMap),
+          };
+        }
+        const targets = (kvk && kvk.arkTargets && kvk.arkTargets()) || [];
+        const building = [];
+        for (const t of targets) {
+          if (!t || t.target_id == null) continue;
+          const row = kvk.buildingRow && kvk.buildingRow(String(t.target_id));
+          if (!row || typeof row.coordinate !== 'string') continue;
+          const c = row.coordinate.split(';');
+          building.push({ id: Number(t.target_id), x: Number(c[0]), y: Number(c[1]) });
+        }
+        return { ok: true, code: 0, data: JSON.stringify({ building }) };
+      }
+      return { ok: true, code: 0 };
+    },
+    isSending() {
+      return false;
+    },
+  };
+  return net;
+}
+
 function setup(overrides) {
   const o = overrides || {};
   const kvk = o.kvk === undefined ? makeKvk(o.kvkOverrides) : o.kvk;
   const march = o.march === undefined ? makeMarch(o.marchOverrides) : o.march;
   const battle = o.battle === undefined ? makeBattleFactory(o.plan) : o.battle;
   const cycle = o.cycle === undefined ? makeCycleFactory() : o.cycle;
+  const net = o.net === undefined ? makeNet(kvk, o.netOverrides) : o.net;
   let uiEmits = 0;
   const sleeps = [];
   const env = {
-    getNet: () => null,
+    getNet: () => net,
     getKvk: () => kvk,
     getMarch: () => march,
     getBattle: () => battle.Battle,
@@ -218,7 +256,7 @@ function setup(overrides) {
   };
   const engine = new ArkFightEngine(env);
   if (o.cfg !== null) engine.configure(o.cfg || DEFAULT_CFG);
-  return { engine, env, kvk, march, battle, cycle, sleeps, uiEmits: () => uiEmits };
+  return { engine, env, kvk, march, net, battle, cycle, sleeps, uiEmits: () => uiEmits };
 }
 
 const specOf = () => reactor.list().find((s) => s.id === 'kvkArkFight');
@@ -321,6 +359,56 @@ test('方舟派生：build_type=10 过滤、id 升序编号、不可读一律回
   assert.equal(logic.parseCoord('-1;2'), null);
   assert.equal(logic.arkKey({ x: 7, y: 8 }), '7,8');
   assert.equal(logic.arkKey({}), '');
+});
+
+test('方舟派生：1461 服务器位覆盖表锚点、缺行跳过、无应答回退表坐标', () => {
+  const kvk = makeKvk();
+  const map = logic.arkPosFromSmallMap({
+    building: [
+      { id: 5001, x: 10, y: 34 },
+      { id: 5002, x: 30, y: 54 },
+      { id: 6001101, x: 180, y: 52 },
+    ],
+  });
+  assert.ok(map instanceof Map && map.size === 3);
+  assert.deepEqual(
+    logic.deriveArks(kvk, map).map((a) => [a.no, a.id, a.x, a.y]),
+    [
+      [1, '5001', 10, 34],
+      [2, '5002', 30, 54],
+    ],
+  );
+  // 服务器列表缺 5002 → 该座跳过（未刷出不出征）
+  const partial = logic.arkPosFromSmallMap({ building: [{ id: 5001, x: 10, y: 34 }] });
+  assert.deepEqual(
+    logic.deriveArks(kvk, partial).map((a) => [a.id, a.x, a.y]),
+    [['5001', 10, 34]],
+  );
+  // serverPos 缺省 = 表锚点口径（仅 UI 兜底展示）
+  assert.deepEqual(
+    logic.deriveArks(kvk).map((a) => [a.id, a.x, a.y]),
+    [
+      ['5001', 10, 20],
+      ['5002', 30, 40],
+    ],
+  );
+  // 无 building 数组回 null；非法坐标行跳过
+  assert.equal(logic.arkPosFromSmallMap(null), null);
+  assert.equal(logic.arkPosFromSmallMap({ alliance: [] }), null);
+  const bad = logic.arkPosFromSmallMap({
+    building: [
+      { id: 1, x: 'a', y: 2 },
+      { id: 2, x: 3, y: -4 },
+      { id: 3, x: 5, y: 6 },
+    ],
+  });
+  assert.deepEqual([...bad.keys()], ['3']);
+  // 缓存面：空 Map 视为未就绪
+  logic.setArkPosCache(new Map());
+  assert.equal(logic.getArkPosCache(), null);
+  logic.setArkPosCache(map);
+  assert.equal(logic.getArkPosCache(), map);
+  logic.setArkPosCache(null);
 });
 
 test('场次时间窗：未开/争夺/休战/结束 + 提前量派兵闸', () => {
@@ -585,6 +673,46 @@ test('引擎：争夺中派 902 marchType=41，驻守期间不重复派', async 
   await s.engine.tickOnce();
   assert.equal(s.march.calls.attack.length, 1);
   assert.equal(s.engine.getReason(), 'occupied');
+});
+
+test('引擎：902 目标用 1461 服务器位（表锚点 y+14），非表坐标', async () => {
+  const s = setup({
+    netOverrides: {
+      smallMap: {
+        building: [
+          { id: 5001, x: 10, y: 34 },
+          { id: 5002, x: 30, y: 54 },
+        ],
+      },
+    },
+  });
+  await s.engine.tickOnce();
+  assert.equal(s.march.calls.attack.length, 1);
+  assert.equal(s.march.calls.attack[0].marchType, 41);
+  assert.deepEqual(s.march.calls.attack[0].target, { x: 10, y: 34 });
+  assert.equal(s.engine.getReason(), 'attack-ok');
+  assert.deepEqual(
+    s.engine.getArks().map((a) => [a.id, a.y]),
+    [
+      ['5001', 34],
+      ['5002', 54],
+    ],
+  );
+  const sent1461 = s.net.calls.filter((c) => c.cmd === 1461);
+  assert.equal(sent1461.length, 1);
+});
+
+test('引擎：1461 不可读 → ark-pos-unreadable 停手不派兵；方舟不在 1461 列表 → ark-not-on-map', async () => {
+  const s = setup({ netOverrides: { smallMapFail: true } });
+  await s.engine.tickOnce();
+  assert.equal(s.engine.getReason(), 'ark-pos-unreadable');
+  assert.equal(s.march.calls.attack.length, 0);
+  assert.equal(s.march.calls.list.length, 0);
+
+  const off = setup({ netOverrides: { smallMap: { building: [{ id: 7777, x: 1, y: 2 }] } } });
+  await off.engine.tickOnce();
+  assert.equal(off.engine.getReason(), 'ark-not-on-map');
+  assert.equal(off.march.calls.attack.length, 0);
 });
 
 test('引擎：多行单兵各自独立派兵（行身份为行序，不按预设互相顶替）', async () => {

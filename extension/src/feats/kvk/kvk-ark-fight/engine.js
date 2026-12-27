@@ -16,11 +16,13 @@ import {
   ARK_FOLLOWUP_MS,
   ARK_IDLE_MS,
   ARK_MAX_SLEEP_MS,
+  ARK_POS_TTL_MS,
   ARK_RECALL_RETRY_MS,
   ARK_RETRY_MS,
   ARK_TICK_MS,
   ARK_TICK_JITTER,
   ARK_ADVANCE_SEC,
+  CMD_KVK_SMALL_MAP_INFO,
   CMD_MARCH_WORLD_POINT,
   MARCH_TYPE_TO_KVK_WORLD_BUILD,
 } from './constants.js';
@@ -52,6 +54,10 @@ export class ArkFightEngine {
     this._cycle = null;
     this._offHome = null;
     this._tickInFlight = false;
+    /** @type {Map<string,{x:number,y:number}>|null} 1461 服务器建筑位（方舟 tile 权威源） */
+    this._arkPos = null;
+    /** @type {number} 上次 1461 成功取数时刻（ms） */
+    this._arkPosAt = 0;
   }
 
   isLiveReady() {
@@ -450,6 +456,33 @@ export class ArkFightEngine {
     return { ok: true, plan: plan, preset: preset, troops: troops };
   }
 
+  /**
+   * 刷新 1461 服务器建筑位（TTL 缓存）：方舟 tile 权威源 = building.x/y（实测 = 表锚点 y+14），
+   * 失败保留旧缓存（tile 一季固定）；成功后同步写 core 缓存供小地图点位共用。
+   * @param {object|null} net net API
+   */
+  async _refreshArkPos(net) {
+    var now = this.now();
+    if (this._arkPos && now - this._arkPosAt < ARK_POS_TTL_MS) return;
+    if (!net || typeof net.send !== 'function') return;
+    try {
+      var ret = await net.send(CMD_KVK_SMALL_MAP_INFO, {});
+      if (!this.isAlive()) return;
+      if (ret && ret.ok) {
+        var map = logic.arkPosFromSmallMap(parseData(ret.data));
+        if (map && map.size) {
+          this._arkPos = map;
+          this._arkPosAt = this.now();
+          logic.setArkPosCache(map);
+        }
+      } else {
+        this.log.debug('1461 rejected. code=%s', ret && ret.code);
+      }
+    } catch (err) {
+      this.log.debug('1461 threw. %s', err && err.message ? err.message : String(err));
+    }
+  }
+
   /** 单拍主体：只读对账 → （每场轮换）撤回 → 时间窗内按行派兵；返回下一拍间隔 */
   async _runTick() {
     if (!this.cfg.enabled) {
@@ -492,6 +525,24 @@ export class ArkFightEngine {
       this.log.debug('ark list empty/unreadable, fail closed.');
       return ARK_RETRY_MS;
     }
+
+    // 出征目标必须用服务器 tile（表 coordinate 是堡体锚点角，直接发会让拉线/落点偏出方舟，
+    // 2026-12-27 实机：1461 building.x/y = 表坐标 y+14 = 1455 rpt）：1461 从未取到整拍停手不派兵。
+    await this._refreshArkPos(this.netApi());
+    if (!this.isAlive()) return arkTickDelay();
+    if (!this._arkPos) {
+      this._note('ark-pos-unreadable');
+      this.log.debug('1461 ark pos unreadable, fail closed.');
+      return ARK_RETRY_MS;
+    }
+    arks = logic.deriveArks(kvk, this._arkPos);
+    if (!arks.length) {
+      this._note('ark-not-on-map');
+      this.log.debug('no ark row in 1461 building list, fail closed.');
+      return ARK_RETRY_MS;
+    }
+    this.arks = arks;
+    this._emitUI();
 
     var bt = this._safeCall(kvk, 'stage1', []);
     var et = this._safeCall(kvk, 'stageLast', []);

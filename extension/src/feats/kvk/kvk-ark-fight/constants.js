@@ -11,6 +11,11 @@
 export const CMD_MARCH_WORLD_POINT = 902;
 /** @type {number} 904 撤回行军（{marchId}） */
 export const CMD_RECALL_MARCH = 904;
+/** @type {number} 1461 KVK 小地图信息（游戏 HUD 小地图同源只读查询；building.x/y = 服务器权威 tile） */
+export const CMD_KVK_SMALL_MAP_INFO = 1461;
+
+/** @type {number} 1461 方舟位缓存 TTL（ms）：方舟 tile 一季固定，仅防跨季/换图后陈旧 */
+export const ARK_POS_TTL_MS = 10 * 60 * 1000;
 
 /** @type {number} TO_KVK_WORLD_BUILD（新 SG 方舟/世界建筑出征类型） */
 export const MARCH_TYPE_TO_KVK_WORLD_BUILD = 41;
