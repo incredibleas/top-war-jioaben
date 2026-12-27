@@ -32,6 +32,15 @@
  *
  * 生命周期由 reactor 托管：install/run 两个钩子（无可调面板项，故不写 configure），places 门控限定 base/world（Home/NWorldMap）。
  *   run 挂聊天 chatpush 监听；pause 摘监听、alive()=false 让堆事件与在飞流程自然收手，flows/pending 表保留，resume 续跑。
+ * 刷新续命：流程种子（marchId/floatId/tSec/expSec）按 UID 落盘，run() 读回后重建在飞窗口——chat push 不重放，
+ *   断线自愈刷新会整表销毁 flows（实证 12-27 dashcam-log-20261227：19:16:07 建 10 箱流程，19:16:26 RECONNECT
+ *   自动刷新杀于首探前，整场漏领）。恢复有效性唯一权威判据是时间：expSec 为卡片自带的服务器窗口硬止，
+ *   serverNow ≥ expSec 即陈旧丢弃（窗口 ≤ 半小时，跨日脏种子天然免疫）；次闸：类型当日已熔断不恢复、
+ *   floatId 查不到配置丢弃（dropType/getType 不落盘，恢复时以配置表为真相）。读回未成前绝不写盘（空表覆盘）。
+ *   缺 expSec 的卡（兜底 180s 窗从收刻起算）刷新后无法重锚，不持久化。
+ * 冷启历史回扫：run 后拉一次已 join 房间历史（chatApi.historyRooms），对未过期发车卡同走 adoptParade 重建——
+ *   覆盖种子表到不了的盲区（发卡时功能未启用/盘读回失败/换设备首开）；与种子表互补：断线时历史拉不动靠种子，
+ *   无盘冷启时种子空靠历史。每页只扫一次，socket 未就绪托管延时重试（限额 6 次）。
  * 类型级当日熔断：某类花车的 902 回 `mysterioustriangle_10`（今日剩余次数不足）即记该类"今日已满"，
  *   当场收掉同类型全部流程 + 滤掉同类型待派项，后续该类型的发车卡不再建流程（跨类型互不影响，跨日自动失效）。
  * 被拒退避："目标被占/限流"类拒绝按指数退避再试（队满与上限各有专路、不走这里），否则会被拒的坐标每秒重派一遍。
@@ -55,6 +64,8 @@ import {
 import { createLog } from '../../../core/log.js';
 import { game } from '../../../core/game.js';
 import { reactor } from '../../../core/reactor.js';
+import { storage } from '../../../core/storage.js';
+import { chatApi } from '../../../core/chat.js';
 import { gameData, gameConf, l10n } from '../../../core/game-api.js';
 import { payloadOf } from '../../../core/net-payload.js';
 import { march } from '../../../core/march.js';
@@ -289,6 +300,18 @@ var ctxRef = null;
 
 /** @type {Map<string,object>} 活跃探测流程：marchIdStr → flow */
 var flows = new Map();
+
+/** @type {string} 流程种子落盘键（storage.data 自带 UID 命名空间）：断线自愈/手动刷新后重建在飞窗口用 */
+const SEEDS_NAME = 'pocketcc.floatCar.seeds';
+
+/** @type {boolean} 种子盘是否已读回；未读回前绝不写盘（get 在 UID 前缀未设时 reject，读失败 ≠ 盘上没数据） */
+var seedsLoaded = false;
+
+/** @type {boolean} 落盘单飞闸门（storage.data.set 等 bridge 回执才落定，队列尾笔即最终值） */
+var seedsSaving = false;
+
+/** @type {boolean} 单飞期间又有变更（如熔断连收多条流程）：回执后补写一次尾值 */
+var seedsSaveAgain = false;
 
 /** @type {number} 流程代际计数器：每条 flow 赋唯一 uid 并带进事件载荷——同 marchId 收摊后重建时，旧代际事件由 uid 判串台丢弃 */
 var FLOW_UID_SEQ = 0;
@@ -733,6 +756,10 @@ function newFlow(seed, nowMs) {
     getType: seed.getType,
     S: nowMs - delaySec * 1000,
     E: nowMs - delaySec * 1000 + lifeMs,
+    /** @type {number} 卡片服务器域发车秒（种子落盘用；恢复重锚只认 tSec/expSec，不存本地 S/E） */
+    tSec: tSec,
+    /** @type {number} 卡片服务器域窗口硬止秒（恢复有效性的唯一权威判据） */
+    expSec: seed.expSec,
     /** @type {number} 当前拍号（事件 payload.k 与它比对判陈旧） */
     k: 0,
     /** @type {boolean} 本流程是否有 8852 在飞（串行化，防同拍重复探） */
@@ -815,6 +842,7 @@ function scheduleProbe(flow, k, idx, floorMs) {
  */
 function dropFlow(flow, reason) {
   flows.delete(flow.marchId);
+  persistSeeds();
   var heldBefore = pendingPickups.length;
   pendingPickups = pendingPickups.filter(function (it) {
     return it.flow !== flow;
@@ -846,6 +874,91 @@ function dropFlow(flow, reason) {
     );
   }
   if (!flows.size && !pendingPickups.length) stopDriver();
+}
+
+/**
+ * 当前 flows 表序列化落盘（单飞 + 尾值补写；只写"可恢复"的种子：tSec/expSec 齐备，
+ * 缺 expSec 的卡刷新后无法重锚，落盘反而是必须丢弃的脏种子）。未读回前绝不写（空表覆盘）。
+ */
+function persistSeeds() {
+  if (!seedsLoaded) return;
+  if (seedsSaving) {
+    seedsSaveAgain = true;
+    return;
+  }
+  seedsSaving = true;
+  var items = {};
+  for (var entry of flows) {
+    var f = entry[1];
+    if (f.tSec > 0 && f.expSec > f.tSec) {
+      items[f.marchId] = { marchId: f.marchId, floatId: f.floatId, tSec: f.tSec, expSec: f.expSec };
+    }
+  }
+  Promise.resolve(storage.data.set(SEEDS_NAME, { items: items }))
+    .catch(function (err) {
+      log.warn('parade seeds save failed. %s', err && err.message);
+    })
+    .then(function () {
+      seedsSaving = false;
+      if (seedsSaveAgain) {
+        seedsSaveAgain = false;
+        persistSeeds();
+      }
+    });
+}
+
+/**
+ * 重建流程的拍号：恢复点距发车已过的箱数即当前拍（首拍 S+30s，每 30s 一箱）。
+ * 拍号只决定节奏与提前收摊判据——8852 每次回的都是"当前可领箱"，错过的拍不存在补探语义。
+ * @param {object} flow 目标流程
+ * @param {number} nowMs 当前本地 ms
+ * @returns {number} 恢复拍号（≥1）
+ */
+function resumePeriod(flow, nowMs) {
+  var k = Math.floor((nowMs - (flow.S + cfg.firstBoxDelayMs)) / cfg.boxPeriodMs) + 1;
+  return k > 1 ? k : 1;
+}
+
+/**
+ * run 时读回种子表，逐条按有效性重建流程（chat push 不重放，刷新前建过的流程只能从这里续命）：
+ *   有效性主判据是时间——expSec 为服务器权威窗口硬止，serverNow ≥ expSec 即陈旧丢弃（跨日脏种子同判据出局）；
+ *   次闸——floatId 查不到配置（dropType/getType 以配置表为真相，盘值不可信）/ 类型当日已熔断 / 流程已在飞，均跳过。
+ * 读回失败（含 UID 前缀未设）不置 seedsLoaded、不写盘，托管延时重试一次，下一次 run 再踢。
+ */
+function restoreSeeds() {
+  Promise.resolve(storage.data.get(SEEDS_NAME))
+    .then(function (rec) {
+      seedsLoaded = true;
+      if (!aliveFn()) return;
+      var items = rec && rec.items;
+      var nowSec = serverTimeSec();
+      if (items && typeof items === 'object') {
+        for (var id of Object.keys(items)) {
+          var s = items[id];
+          var float = s && FLOAT_BY_ID[s.floatId];
+          if (!float || !(+s.tSec > 0) || !(+s.expSec > +s.tSec)) continue;
+          if (nowSec >= +s.expSec) continue;
+          adoptParade(
+            {
+              floatId: float.id,
+              marchId: String(s.marchId),
+              dropType: float.dropType,
+              getType: float.getType,
+              tSec: +s.tSec,
+              expSec: +s.expSec,
+            },
+            'seed',
+          );
+        }
+      }
+      persistSeeds(); // 顺带把盘上已收摊/陈旧的种子清掉
+    })
+    .catch(function () {
+      log.debug('parade seeds read failed, defer restore.');
+      if (ctxRef && ctxRef.setTimeout && !seedsLoaded && aliveFn()) {
+        ctxRef.setTimeout(restoreSeeds, 15000);
+      }
+    });
 }
 
 /**
@@ -959,56 +1072,135 @@ function onChatPush(msg) {
 
   var seed = parseParadeShare(msg);
   if (!seed) return;
+  adoptParade(seed, 'card');
+}
 
+/**
+ * 采纳一条发车种子建流程（实时推送卡 / 冷启历史回扫 两路共用的唯一入口；种子表恢复走 restoreSeeds）。
+ * 闸门顺序与既有推送路径一致：归属先记 → 类型熔断 → 窗口过期 → 已在飞；
+ * 拍号统一按当前时刻已过箱数起算（实时卡 elapsed<0 即第 1 拍，与原 startProbeTick(flow,1) 行为一致）。
+ * @param {object} seed parseParadeShare 的产出（或种子表还原的同构对象）
+ * @param {string} src 来源标记（card|history），started/skip 日志对账用
+ * @returns {boolean} 是否建了流程
+ */
+function adoptParade(seed, src) {
   // 到账归属先记（21653 的 key 与聊天卡 marchId 同源）：即便下方熔断/陈旧闸不建流程，手动拾取的到账也能归型
   rememberMarchFloat(seed.marchId, seed.floatId);
 
   // 类型级当日已满：这台车的每次探测都会撞到同一个拒绝，直接不建流程（其他类型照常）
   if (isCapReached(seed.floatId)) {
     log.debug(
-      'float type daily limit reached today, skip parade. float=%s;marchId=%s',
+      'float type daily limit reached today, skip parade. float=%s;marchId=%s;src=%s',
       seed.floatId,
       seed.marchId,
+      src,
     );
-    return;
+    return false;
   }
 
   var nowMs = Date.now();
   var nowSec = serverTimeSec();
   if (seed.expSec && nowSec >= seed.expSec) {
     log.debug(
-      'stale parade share skipped. marchId=%s;lag=%ds',
+      'stale parade share skipped. marchId=%s;src=%s;lag=%ds',
       seed.marchId,
+      src,
       Math.round(nowSec - seed.expSec),
     );
-    return;
+    return false;
   }
   if (flows.has(seed.marchId)) {
-    log.debug('flow exists for this parade. marchId=%s', seed.marchId);
-    return;
+    log.debug('flow exists for this parade. marchId=%s;src=%s', seed.marchId, src);
+    return false;
   }
 
   var flow = newFlow(seed, nowMs);
   flows.set(flow.marchId, flow);
-  startProbeTick(flow, 1);
+  persistSeeds();
+  startProbeTick(flow, resumePeriod(flow, nowMs));
   // E 前终查（tail）一次；到点再排 expire 收口，替代旧 tailConfirmed/bandEnd 就地闭合
-  pushEvent(Math.max(Date.now(), flow.E - cfg.tailCheckLeadMs), 'reconcile', flow.marchId, {
+  pushEvent(Math.max(nowMs, flow.E - cfg.tailCheckLeadMs), 'reconcile', flow.marchId, {
     phase: 'tail',
     uid: flow.uid,
   });
   log.info(
-    'parade flow started. marchId=%s;float=%s;delay=%ds;life=%ds;expect=%d;firstProbeIn=%ds;flows=%d',
+    'parade flow started. marchId=%s;float=%s;src=%s;delay=%ds;life=%ds;expect=%d;period=%d;firstProbeIn=%ds;flows=%d',
     flow.marchId,
     flow.floatId,
+    src,
     Math.round((nowMs - flow.S) / 1000),
     Math.round((flow.E - flow.S) / 1000),
     flow.expect,
+    flow.k,
     Math.round(
       (flow.S + cfg.firstBoxDelayMs + cfg.probeLadderMs[0] - cfg.probeLeadMs - nowMs) / 1000,
     ),
     flows.size,
   );
   startDriver();
+  return true;
+}
+
+/** @type {boolean} 本页是否已完成历史回扫（每页一次即可：新卡靠推送，断线窗口靠种子表） */
+var historyScanned = false;
+
+/** @type {number} 历史回扫剩余额度（chat socket 就绪晚于 reactor run，托管延时重试） */
+var scanBudget = 6;
+
+/**
+ * 冷启历史回扫：拉一次已 join 房间的历史，找未过期的发车卡补建流程——
+ * 覆盖种子表盲区（发卡时扩展未启用/盘读回失败/换设备首开）。与 restoreSeeds 互补：
+ * 断线场景下 chat 历史拉不动，靠种子表；种子表空（冷启/无盘）时靠这里。
+ * 有效性同走 expSec 时间闸（30 分钟外的旧卡天然出局）；缺 expSec 的卡无法离线重锚，跳过。
+ */
+function scanHistoryParades() {
+  if (historyScanned || !aliveFn()) return;
+  if (!chatApi.isConnected()) {
+    if (scanBudget-- > 0 && ctxRef && ctxRef.setTimeout)
+      ctxRef.setTimeout(scanHistoryParades, 10000);
+    return;
+  }
+  Promise.resolve(chatApi.historyRooms())
+    .then(function (ret) {
+      historyScanned = true; // 拉得到就完结（哪怕 0 命中）；拉失败走 catch 重踢
+      var d = ret && ret.data;
+      var list =
+        d && d.list != null
+          ? d.list
+          : d && d.data && typeof d.data === 'object'
+            ? d.data.list
+            : null;
+      if (!Array.isArray(list) || !list.length) return;
+      var found = 0;
+      var adopted = 0;
+      for (var i = list.length - 1; i >= 0; i--) {
+        var msg = list[i];
+        if (typeof msg === 'string') {
+          try {
+            msg = JSON.parse(msg);
+          } catch (e) {
+            continue;
+          }
+        }
+        var seed = parseParadeShare(msg);
+        // 只补能时间重锚的卡：缺 tSec/expSec 的历史卡无法判"现在还在不在窗口内"
+        if (!seed || !(seed.tSec > 0) || !(seed.expSec > seed.tSec)) continue;
+        found++;
+        if (adoptParade(seed, 'history')) adopted++;
+      }
+      if (found)
+        log.info(
+          'parade history scan done. cards=%d;adopted=%d;flows=%d',
+          found,
+          adopted,
+          flows.size,
+        );
+    })
+    .catch(function (err) {
+      log.debug('parade history scan failed. %s', err && err.message);
+      if (scanBudget-- > 0 && ctxRef && ctxRef.setTimeout)
+        ctxRef.setTimeout(scanHistoryParades, 10000);
+    });
 }
 
 /**
@@ -1968,6 +2160,8 @@ function run(ctx) {
   ctx.on.chat('push', onChatPush);
   ctx.on.push(CMD_FLOAT_PARADE_REWARD_LUCKY_BAG, onLuckyBagPush);
   startDriver();
+  restoreSeeds(); // 断线自愈/手动刷新后重建在飞窗口（chat push 不重放，只靠种子表续命）
+  scanHistoryParades(); // 冷启回扫一次聊天历史：补种子表盲区（发卡时未启用/盘读回失败/换设备首开）
   log.info(
     'started, listening chat=push;reward=%d;flows=%d;pending=%d.',
     CMD_FLOAT_PARADE_REWARD_LUCKY_BAG,
