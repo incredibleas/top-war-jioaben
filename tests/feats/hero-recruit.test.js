@@ -43,6 +43,9 @@ const {
   poolCooldownMs,
   idleDelay,
   claimQuota,
+  paidRecruitBody,
+  advNeed,
+  advText,
 } = mod;
 
 // 录制里 861 应答 ts=1796379594368ms → 服务器秒口径
@@ -216,7 +219,7 @@ test('claimQuota：x/y = 已领/应领（普通 5 + 技能 cap + 高级 1）；�
   const all = { normal: true, advanced: true, skill: true };
   const NEXT = NOW + 86400; // 明日 0 点（相对化）
   // 录制态：普通未领（剩 5）、技能未用、高级可领 → 0/11
-  assert.equal(claimQuota(REC, 5, NEXT, all), '已领 0/11');
+  assert.equal(claimQuota(REC, 5, NEXT, all), '0/11');
   // 用户截图态：普通剩 4（已领 1）+ 技能已用 1 + 高级冷却推到明日（已领 1）= 3/11
   assert.equal(
     claimQuota(
@@ -225,7 +228,7 @@ test('claimQuota：x/y = 已领/应领（普通 5 + 技能 cap + 高级 1）；�
       NEXT,
       all,
     ),
-    '已领 3/11',
+    '3/11',
   );
   // 高级冷却今天内到点：今天 1 次可领未领 → 分子不 +1（应领仍含）
   assert.equal(
@@ -235,13 +238,10 @@ test('claimQuota：x/y = 已领/应领（普通 5 + 技能 cap + 高级 1）；�
       NEXT,
       all,
     ),
-    '已领 0/11',
+    '0/11',
   );
   // 关闭的池不进分母/分子；快照未到、技能上限缺读整行 —；分子夹紧不超分母
-  assert.equal(
-    claimQuota(REC, 5, NEXT, { normal: true, advanced: false, skill: true }),
-    '已领 0/10',
-  );
+  assert.equal(claimQuota(REC, 5, NEXT, { normal: true, advanced: false, skill: true }), '0/10');
   assert.equal(claimQuota(REC, 0, NEXT, all), '—');
   assert.equal(claimQuota(null, 5, NEXT, all), '—');
   assert.equal(
@@ -251,7 +251,7 @@ test('claimQuota：x/y = 已领/应领（普通 5 + 技能 cap + 高级 1）；�
       NEXT,
       all,
     ),
-    '已领 10/11',
+    '10/11',
   );
 });
 
@@ -276,4 +276,33 @@ test('planPools：全开且三池都可领→[普通,高级,技能研究]；逐�
     [1, 2],
   );
   assert.deepEqual(planPools(all, null, NOW, 1), []);
+});
+
+// ── 高级池券消耗补足（报文实证 rec/14179309129759/dashcam-rec-20261227T222810-…part.ndjson）──
+test('paidRecruitBody：券消耗单抽体与真人录制 862 req 逐键一致', () => {
+  assert.deepEqual(paidRecruitBody(), {
+    extractId: 2,
+    num: 1,
+    useDiamond: false,
+    isFree: false,
+    useHaveNum: false,
+  });
+});
+
+test('advNeed：目标 - hero2Today（含手抽/免费抽）；缺字段/缺快照 = 不可判定 null，不发券', () => {
+  assert.equal(advNeed({ hero2Today: 0 }, 2), 2);
+  assert.equal(advNeed({ hero2Today: 1 }, 2), 1); // 免费或手抽占 1 → 只补 1 抽
+  assert.equal(advNeed({ hero2Today: 2 }, 2), 0);
+  assert.equal(advNeed({ hero2Today: 11 }, 2), -9); // 手抽超额（录制实测态）→ 非正即不补
+  assert.equal(advNeed({ hero2Today: '1' }, 2), 1); // 文本/Int64 形态照常可比
+  assert.equal(advNeed({}, 2), null);
+  assert.equal(advNeed(null, 2), null);
+});
+
+test('advText：面板高级段「已抽/2」，超目标钳位、缺判定 —', () => {
+  assert.equal(advText({ hero2Today: 0 }, 2), '0/2');
+  assert.equal(advText({ hero2Today: 2 }, 2), '2/2');
+  assert.equal(advText({ hero2Today: 11 }, 2), '2/2'); // 手抽超额钳位，不冒 11/2
+  assert.equal(advText({}, 2), '—');
+  assert.equal(advText(null, 2), '—');
 });

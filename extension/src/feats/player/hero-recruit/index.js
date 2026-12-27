@@ -1,14 +1,20 @@
 /**
- * 英雄招募每日免费领取（普通招募 / 高级招募 / 技能研究，reactor 说明书形态，直发不碰 UI）
+ * 英雄招募每日自动化（普通/高级/技能研究三池免费领取 + 高级池券消耗补足，reactor 说明书形态，直发不碰 UI）
  *
  * 玩法：每个游戏日内，普通招募按「当日剩余免费次数」、高级招募按「免费冷却到点」、技能研究按
- *   「当日已用次数 < 每日上限」判定有免费即发一次免费单抽，循环排空到当日无可领；不花钻石/招募券，
- *   不碰付费档（useDiamond 恒 false、isFree 恒 true、num 恒 1）。
+ *   「当日已用次数 < 每日上限」判定有免费即发一次免费单抽，循环排空到当日无可领；免费排空后，
+ *   若高级池当日总抽数（hero2Today，含玩家手抽/免费抽）不足 2，再发券消耗单抽补足（每次发前现检
+ *   高级招募券 2100002 余额≥1，券不足绝不发包——游戏侧券不足会弹钻石购买窗，脚本不复刻）。
+ *   不花钻石（useDiamond 恒 false）。
  *
- * 协议（报文实证 dashcam rec/11819197501063/dashcam-rec-20261204T181949-英雄招募.ndjson）：
- *   861 HERO_GET_DATA，V1 send（dir=req:send），请求体恒 {} → 应答（JSON）携全部免费态字段；
- *   862 HERO_RECRUIT，V1 send，请求体 {extractId,num:1,useDiamond:false,isFree:true,useHaveNum:false}
- *     → 应答 {rewards:[…]}；录制里 extractId=4(技能)/2(高级)/1(普通) 各领一次全部成功。
+ * 协议（免费领取报文实证 dashcam rec/11819197501063/dashcam-rec-20261204T181949-英雄招募.ndjson；
+ *   券消耗抽报文实证 dashcam rec/14179309129759/dashcam-rec-20261227T222810-14179309129759-1798381690843.part.ndjson）：
+ *   861 HERO_GET_DATA，V1 send（dir=req:send），请求体恒 {} → 应答（JSON）携全部免费态字段 + hero2Today；
+ *   862 HERO_RECRUIT，V1 send，免费领取体 {extractId,num:1,useDiamond:false,isFree:true,useHaveNum:false}
+ *     → 应答 {rewards:[…]}（三池各领一次，全 isFree:true）；
+ *   券消耗单抽体 {extractId:2,num:1,useDiamond:false,isFree:false,useHaveNum:false} → s:0 成功，
+ *     +39ms 10401 PUSH_TOOL 推 2100002 余额 2421→2420（券足够时服务器收包自动扣券）；
+ *     useHaveNum:true 是游戏面板底部「强制 isFree」的另一分支，与券消耗单抽无关，不用。
  *   池号 extractId：普通=1、高级=2、技能研究=4（doRecruit 第一参，即 EXTRACT 表主键）。
  *
  * 可领判据（逐字复刻游戏 HeroController.doRecruit 的 r=免费可用 分支，num=1 口径）：
@@ -31,12 +37,16 @@
  *   - 无可领 → 睡到「三池冷却到点」与「本地日界」最早者：普通/技能每次领取后 5 分钟冷却，
  *     余量未用完时按各自 EndTime 逐拍唤醒（当日 5 次 / 上限内逐次领完），高级 24h，日界兜底；
  *     某池仍有额度却读不到未来冷却点（epoch 缺失/漂移）→ IDLE 巡检兜底，绝不睡成整天空转；
+ *   - 免费排空后接高级券补：hero2Today<2 且券余≥1 则发一抽（每拍至多一抽），成功走 CLAIM_GAP 续拍；
+ *     被拒连拒 ≥3 退 IDLE×2；券不足/计数缺字段 → 本拍不补，随巡检/日界重读纠偏；
  *   - 861 读不到（数据未就绪 / 被拒）→ IDLE 巡检；连续被拒 3 次 → 退 IDLE×2；
  *     861 在途（含玩家手点开招募面板时游戏自发）→ BUSY_RETRY_MS 短重试，不与读取失败同待遇。
  *   不行军不参战，offInCombat:false（领免费是商店侧动作，战斗语义无需下线）。
  *
  * 已知边界：技能研究每日上限取 DATACONFIG["20009"]；若该配置缺读（cap=0）则技能池判「不可判定」不自动领
  *   （宁可不领，绝不误发），其余两池不受影响。v1 只覆盖普通/高级/技能研究三池，PK 池/优先池（extractId 9/200/…）不领。
+ *   高级券补口径=服务器 hero2Today（含手抽），缺字段判「不可判定」当拍不补（券误耗不可回）；每拍至多一抽，
+ *   下一拍重读 861 + 现检券余再补（同拍连发时背包 10401 推送未必落账，防超耗）。
  *   当日累计「已领 N」为内存态、跨 reload 清零，仅作面板反馈；真正是否还有免费以每轮 861 服务端权威为准。
  */
 import { CODE_NOT_SENT, rejectText, safeParse, todayStr } from '../../../core/util.js';
@@ -45,6 +55,7 @@ import { gameData, gameConf } from '../../../core/game-api.js';
 import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
 import { bus, EVT } from '../../../core/bus.js';
+import { item } from '../../../core/item.js';
 import {
   CMD_HERO_GET_DATA,
   CMD_HERO_RECRUIT,
@@ -53,6 +64,8 @@ import {
   EXTRACT_SKILL,
   CONFIG_SKILL_FREE_CAP,
   SUPPORTED_EXTRACTS,
+  ITEM_ADVANCED_TICKET,
+  ADV_DAILY_TARGET,
 } from './constants.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=HERO-RECRUIT） */
@@ -93,6 +106,9 @@ var rejectStreak = 0;
 
 /** @type {Object<number,number>} 各池连续被服务器拒绝次数（key=extractId），仅用于日志降噪；任一成功即清该池计数 */
 var rejectByPool = {};
+
+/** @type {number} 高级券抽连续被拒次数（与免费领 rejectStreak 分账），达阈值后退巡检；任一成功即清零 */
+var advRejectStreak = 0;
 
 /** @type {number} 单池连拒超过此数后，被拒日志降为 debug（不再 info 刷屏；排程不靠它，冷却 epoch 已精确唤醒） */
 const REJECT_LOG_ESCALATE = 3;
@@ -167,6 +183,45 @@ function recruitBody(extractId) {
     isFree: true,
     useHaveNum: false,
   };
+}
+
+/**
+ * 组装一次高级池券消耗单抽请求体——逐键对齐录制（isFree/useHaveNum/useDiamond 恒 false、num 恒 1；
+ *   num:2 的扣券/上限语义未实证，只按录制发单抽）。
+ * @returns {{extractId:number,num:number,useDiamond:boolean,isFree:boolean,useHaveNum:boolean}}
+ */
+export function paidRecruitBody() {
+  return {
+    extractId: EXTRACT_ADVANCED,
+    num: 1,
+    useDiamond: false,
+    isFree: false,
+    useHaveNum: false,
+  };
+}
+
+/**
+ * 高级池券补还差几抽（纯函数）：目标 - hero2Today（含手抽/免费抽）。
+ *   hero2Today 缺字段/空串 = 不可判定返 null（宁可不发，券误耗不可回）；达标/超额返 ≤0。
+ * @param {object|null} d 861 应答
+ * @param {number} target 每日目标总抽数
+ * @returns {number|null}
+ */
+export function advNeed(d, target) {
+  if (!d || d.hero2Today == null || d.hero2Today === '') return null;
+  return target - num(d.hero2Today);
+}
+
+/**
+ * 面板高级段文案「已抽/目标」（纯函数，单测直驱）：hero2Today 超目标按目标钳位；缺快照/缺字段 → '—'。
+ * @param {object|null} d 861 应答
+ * @param {number} target 每日目标总抽数
+ * @returns {string}
+ */
+export function advText(d, target) {
+  var need = advNeed(d, target);
+  if (need === null) return '—';
+  return Math.min(target, Math.max(0, target - need)) + '/' + target;
 }
 
 /**
@@ -251,7 +306,7 @@ export function claimQuota(d, cap, nextDaySec, enabled) {
     var end = num(d.hero2FreeEndTime);
     if (end > 0 && end >= nextDaySec) done += 1; // 冷却推到明日的免费：今日的 1 次已用
   }
-  return '已领 ' + done + '/' + total;
+  return done + '/' + total;
 }
 
 /**
@@ -396,16 +451,16 @@ async function fetchFreeInfo() {
 }
 
 /**
- * 发一次免费单抽（862）。永不 reject；ret.ok 即服务器接受本次免费领。
- * @param {number} extractId 池号
+ * 发一次 862 单抽（免费领取 / 券消耗抽共用发包骨架）。永不 reject；ret.ok 即服务器接受本次领取。
+ * @param {object} body 请求体（recruitBody/paidRecruitBody 产物）
  * @returns {Promise<{claimed:boolean, code:number, reason?:string}>}
  */
-async function claimOnce(extractId) {
+async function claimOnce(body) {
   var ret;
   try {
-    ret = await net.send(CMD_HERO_RECRUIT, recruitBody(extractId));
+    ret = await net.send(CMD_HERO_RECRUIT, body);
   } catch (e) {
-    log.warn('cmd 862 send threw (extractId=%d): %s', extractId, e && e.message);
+    log.warn('cmd 862 send threw (extractId=%d): %s', body.extractId, e && e.message);
     return { claimed: false, code: CODE_NOT_SENT };
   }
   if (!ret) return { claimed: false, code: CODE_NOT_SENT };
@@ -414,8 +469,57 @@ async function claimOnce(extractId) {
   return { claimed: ok, code: ret.code, reason: ret.reason };
 }
 
+/**
+ * 高级池券补：hero2Today（含手抽/免费抽）未达目标时发一次券消耗单抽。每拍至多一抽——
+ *   发后 10401 券余推送未必落账，同拍连发有超耗风险，下一拍重读 861 + 现检券余再补。
+ * @param {object} d 本轮最新 861 快照
+ * @returns {Promise<boolean>} 本拍是否发成一次券抽
+ */
+async function topUpAdvanced(d) {
+  var need = advNeed(d, ADV_DAILY_TARGET);
+  if (need === null) {
+    log.debug('861 resp missing hero2Today, advanced top-up indeterminate, skip this tick.');
+    return false;
+  }
+  if (need <= 0) {
+    advRejectStreak = 0;
+    return false;
+  }
+  var tickets = item.amount(ITEM_ADVANCED_TICKET);
+  if (tickets < 1) {
+    log.debug(
+      'advanced top-up skipped: ticket %d amount=%d, probe next cycle.',
+      ITEM_ADVANCED_TICKET,
+      tickets,
+    );
+    return false;
+  }
+  if (net.isSending(CMD_HERO_RECRUIT)) {
+    log.debug('862 in flight (manual recruit?), defer advanced top-up.');
+    return false;
+  }
+  var r = await claimOnce(paidRecruitBody());
+  if (!aliveFn()) return false;
+  if (r.claimed) {
+    advRejectStreak = 0;
+    log.info(
+      'hero-recruit 高级券抽成功（今日 %d/%d，发前券余 %d）。',
+      num(d.hero2Today) + 1,
+      ADV_DAILY_TARGET,
+      tickets,
+    );
+    return true;
+  }
+  advRejectStreak++;
+  var msg = 'hero-recruit 高级券抽被拒(连拒 #%d). code=%s;reason=%s';
+  if (advRejectStreak >= REJECT_LOG_ESCALATE)
+    log.debug(msg, advRejectStreak, r.code, rejectText(r) || '-');
+  else log.info(msg, advRejectStreak, r.code, rejectText(r) || '-');
+  return false;
+}
+
 // ── 主流程 ────────────────────────────────────────────────────────────
-/** cycle 单轮：现读 861 → 排空本轮所有判可领的池（每池一次）→ 按新态/冷却排下拍。 */
+/** cycle 单轮：现读 861 → 排空本轮所有判可领的免费池（每池一次）→ 高级券补至多一抽 → 按新态/冷却排下拍。 */
 async function cycleRun() {
   if (!aliveFn()) return 0;
   var now = gameData.serverTime();
@@ -440,12 +544,10 @@ async function cycleRun() {
   pokePanel(); // 每轮现读后即把权威免费态（含各池冷却 epoch）刷进面板，避免「无领可排」的轮次里状态停在旧快照
 
   var pools = planPools(mcfg, d, now, cap);
-  if (!pools.length) return idleDelay(mcfg, d, now, cap);
-
   var claimedAny = false;
   for (var i = 0; i < pools.length; i++) {
     var p = pools[i];
-    var r = await claimOnce(p.extractId);
+    var r = await claimOnce(recruitBody(p.extractId));
     if (!aliveFn()) return 0;
     if (r.claimed) {
       claimedAny = true;
@@ -470,18 +572,36 @@ async function cycleRun() {
 
   // 领取后即时刷新：再现读一次 861 取「领后权威态」（剩余次数已减、*FreeEndTime 已推到未来冷却点），
   //   让状态行从「领前快照」当场翻成领后口径，不必等下一拍。读不到（在飞/结算时序）保留旧快照，
-  //   由下方 CLAIM_GAP 续拍再读纠偏。
+  //   由下方 CLAIM_GAP 续拍再读纠偏；同时高级券补必须以领后 hero2Today 为准——旧值判需补会多耗券。
+  var advInfo = d;
+  var advAllowed = true;
   if (claimedAny) {
     var fresh = await fetchFreeInfo();
     if (!aliveFn()) return 0;
-    if (fresh && !fresh.__busy) lastInfo = fresh;
+    if (fresh && !fresh.__busy) {
+      lastInfo = fresh;
+      advInfo = fresh;
+    } else {
+      advAllowed = false;
+    }
     pokePanel();
-    return CLAIM_GAP_MS;
   }
-  // 本轮无成功、有池被拒（旧快照可能已过时）→ 短间隔再读 861 认冷却；
-  // 连续被拒 3 次视为口径不明，退 30min 巡检。
-  if (rejectStreak < 3) return CLAIM_GAP_MS;
-  return IDLE_TICK_MS * 2;
+  var advDone = advAllowed ? await topUpAdvanced(advInfo) : false;
+  if (!aliveFn()) return 0;
+
+  if (claimedAny || advDone) return CLAIM_GAP_MS; // 本轮有动作 → 短间隔重读权威态续拍
+  if (pools.length) {
+    // 本轮无成功、有池被拒（旧快照可能已过时）→ 短间隔再读 861 认冷却；
+    // 连续被拒 3 次视为口径不明，退 30min 巡检。
+    if (rejectStreak < 3) return CLAIM_GAP_MS;
+    return IDLE_TICK_MS * 2;
+  }
+  if (advRejectStreak >= REJECT_LOG_ESCALATE) return IDLE_TICK_MS * 2; // 券补连拒（限额/风控类）→ 退巡检
+  var idle = idleDelay(mcfg, d, now, cap);
+  // 高级仍缺额而券不足 → 长睡不得越过巡检档（券会经邮件/兑换中途回补）
+  if (advNeed(d, ADV_DAILY_TARGET) > 0 && item.amount(ITEM_ADVANCED_TICKET) < 1)
+    idle = Math.min(idle, IDLE_TICK_MS);
+  return idle;
 }
 
 const cycle = createCycle({ log: log, alive: aliveFn, run: cycleRun, fallback: IDLE_TICK_MS });
@@ -521,6 +641,7 @@ function run(ctx) {
   ctxRef = ctx;
   rejectStreak = 0;
   rejectByPool = {};
+  advRejectStreak = 0;
   lastInfo = null;
   log.info('started.');
   cycle.kick();
@@ -532,9 +653,9 @@ function pause() {
 }
 
 /**
- * 向 reactor 注册本功能说明书：地图限定 base/world；领免费属商店动作不参战故不设战斗门控；
+ * 向 reactor 注册本功能说明书：地图限定 base/world；领免费/券补属商店动作不参战故不设战斗门控；
  * 面板形态 = 玩家「基础设置」组内子项（menu.js inlineStatus）：行内开关 + 一个只读 text
- * （今日行「已领 x/y」，纯读最近一次 861 快照现算，零额外发包）。
+ * （今日行「免费 x/y · 高级 a/2」，纯读最近一次 861 快照现算，零额外发包）。
  */
 reactor.register({
   id: 'heroRecruit',
@@ -552,7 +673,13 @@ reactor.register({
       label: '今日',
       type: 'text',
       get: function () {
-        return claimQuota(lastInfo, readSkillCap(), nextDayStartSec(), mcfg);
+        if (!lastInfo) return '—';
+        return (
+          '免费 ' +
+          claimQuota(lastInfo, readSkillCap(), nextDayStartSec(), mcfg) +
+          ' · 高级 ' +
+          advText(lastInfo, ADV_DAILY_TARGET)
+        );
       },
     },
   ],

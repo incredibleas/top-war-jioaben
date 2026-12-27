@@ -34,3 +34,18 @@ export const CONFIG_SKILL_FREE_CAP = 20009;
 
 /** @type {number[]} 本 feat v1 覆盖的池（其余池 3/5/6/7/9/200/202 含 PK/优先池，不领） */
 export const SUPPORTED_EXTRACTS = [EXTRACT_NORMAL, EXTRACT_ADVANCED, EXTRACT_SKILL];
+
+/**
+ * @type {number} 高级招募券物品 ID（字典表 item_name2100002）。券消耗抽预检用：
+ *   券不足时游戏客户端走钻石购买弹窗，脚本必须先查余额再发包。
+ */
+export const ITEM_ADVANCED_TICKET = 2100002;
+
+/**
+ * @type {number} 高级池每日目标总抽数（口径=861 应答 hero2Today，含玩家手抽与免费抽；
+ *   ≥2 当日不再券补）。报文实证 dashcam rec/14179309129759/dashcam-rec-20261227T222810-
+ *   14179309129759-1798381690843.part.ndjson：862 req {extractId:2,num:1,useDiamond:false,
+ *   isFree:false,useHaveNum:false} → s:0，+39ms 10401 推 2100002 余额 2421→2420（券足够时服务器自动扣券）；
+ *   券抽不占/不受免费冷却 hero2FreeEndTime 约束（冷却期内券抽成功）。
+ */
+export const ADV_DAILY_TARGET = 2;
