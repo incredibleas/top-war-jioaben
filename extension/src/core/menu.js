@@ -126,6 +126,7 @@ export const MENU = [
       },
       { id: 'allianceRally', kind: 'feature', label: '联盟集结', showFields: true },
       { id: 'allianceBoss', kind: 'feature', label: '联盟机甲', showFields: true },
+      { id: 'allianceBuild', kind: 'feature', label: '联盟建造', showFields: true },
       { id: 'treasureGuild', kind: 'feature', label: '寻宝行会', showFields: true },
       { id: 'relicReward', kind: 'feature', label: '遗迹奖励', showFields: true },
     ],

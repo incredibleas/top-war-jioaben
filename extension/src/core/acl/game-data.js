@@ -1664,6 +1664,57 @@ export const gameData = {
     }
   },
   /**
+   * 联盟领地建筑只读快照：供联盟建造 feat 筛选在建/已建目标。
+   * 优先取游戏本地 territoryData（getTerritoryItemIdArrByType(2) → getTerritoryItemDataById，
+   * 字段口径同荣誉助手：_id=106-109、State=2 在建/3 已建、point.{x,y}、Sid=所属服）；
+   * 本地容器未载入时 buildings 返回 null，由 feat 主动以 1154 ALLIANCE_GET_TERRITORY 拉取远程快照。
+   * honor 为 UserData.AlBuildDailyHonor（当日联盟建造荣誉，分满撤回闸）；无角色或取不到 ServerId 返回 null。
+   * @returns {{serverId:number,honor:number,buildings:Array<{typeId:number,state:number,x:number,y:number,serverId:number}>|null}|null}
+   */
+  allianceBuild() {
+    var u = userData();
+    if (!u) return null;
+    var serverId = Number(u.ServerId) || 0;
+    if (!(serverId > 0)) return null;
+    var honor = 0;
+    try {
+      var rawHonor = Number(u.AlBuildDailyHonor);
+      if (isFinite(rawHonor)) honor = rawHonor;
+    } catch (e) {
+      // 荣誉读不到按 0 处理（不触发分满撤回）
+    }
+    var a = u.Alliance;
+    var td = a && a.territoryData;
+    var buildings = null;
+    if (
+      td &&
+      typeof td.getTerritoryItemIdArrByType === 'function' &&
+      typeof td.getTerritoryItemDataById === 'function'
+    ) {
+      try {
+        var ids = td.getTerritoryItemIdArrByType(2);
+        if (Array.isArray(ids)) {
+          buildings = [];
+          for (var i = 0; i < ids.length; i++) {
+            var it = td.getTerritoryItemDataById(ids[i]);
+            if (!it) continue;
+            var pt = it.point || {};
+            buildings.push({
+              typeId: Number(it._id) || 0,
+              state: Number(it.State) || 0,
+              x: Number(pt.x) || 0,
+              y: Number(pt.y) || 0,
+              serverId: Number(it.Sid) || 0,
+            });
+          }
+        }
+      } catch (e) {
+        buildings = null;
+      }
+    }
+    return { serverId: serverId, honor: honor, buildings: buildings };
+  },
+  /**
    * 功能开关位只读查询（UserData.FunctionOn(FunctionKey 字符串名)，枚举定义在 GameDefine）。
    * 典型用法：捐遗迹前查 Relic_upgrade_time（查不到/未开返回 false，宁可不捐）。
    * @param {string} key FunctionKey 成员名

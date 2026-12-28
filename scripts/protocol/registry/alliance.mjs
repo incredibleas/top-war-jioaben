@@ -199,6 +199,34 @@ export default [
     ],
   },
   {
+    cmd: 1005,
+    dir: 'C2S',
+    note: '世界点驻军/防守查询（GET_WORLD_POINT_MARCH，req {pointId}；resp.defenseMarchList[].armyInfoList[].armyNum 为驻军兵力）',
+    src: '',
+    fields: 'pointId',
+    usages: [
+      {
+        name: 'CMD_GET_WORLD_POINT_MARCH',
+        feat: 'alliance-build',
+        file: 'feats/alliance/alliance-build/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1154,
+    dir: 'C2S',
+    note: '联盟领地列表（ALLIANCE_GET_TERRITORY，req {}；resp.infos[].st=2 在建/3 已建、id=建筑配置 101-109、info.point 为领地坐标，在建条目带 sid）',
+    src: '',
+    fields: 'infos[].st, infos[].id, infos[].sid, infos[].info.point',
+    usages: [
+      {
+        name: 'CMD_ALLIANCE_GET_TERRITORY',
+        feat: 'alliance-build',
+        file: 'feats/alliance/alliance-build/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1680,
     dir: 'C2S',
     note: '寻宝行会守卫消息列表（req {type:2,prePageLastId}；resp selfDataList/otherDataList/lastOtherDataId）',
