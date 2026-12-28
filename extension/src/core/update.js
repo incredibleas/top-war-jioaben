@@ -33,12 +33,10 @@ export const STATE_KEY = `pccupd${CHAN_SUFFIX}:state`;
 export const PREF_KEY = `pccupd${CHAN_SUFFIX}:pref`;
 /** @type {string} 包内基线包路径（相对扩展根，SW 经 chrome.runtime.getURL 读取）：就是远程组产物本身，不设第二份副本 */
 export const BASELINE_URL = 'dist/remote.js';
-/** @type {number} 连续失败达到此数即熔断远程通道（本会话只用包内基线） */
-export const FAIL_BREAKER = 3;
 /** @type {number} 定时复检间隔（分钟） */
 export const CHECK_INTERVAL_MIN = 240;
-/** @type {number} 拉清单超时（毫秒） */
-export const LATEST_TIMEOUT_MS = 1500;
+/** @type {number} 拉清单超时（毫秒）：清单很小，但冷 DNS+TLS 常见 2s 级，1.5s 会把一次抖动记成失败 */
+export const LATEST_TIMEOUT_MS = 4000;
 /** @type {number} 下载正文超时（毫秒） */
 export const BUNDLE_TIMEOUT_MS = 6000;
 /** @type {number} MAIN world ↔ 后台一次往返回的最长等待（毫秒）：壳取包与面板取快照共用，超时即降级/静默，绝不让启动路径无限挂起 */
@@ -585,28 +583,37 @@ export function shouldCheck({
 }
 
 /**
- * 熔断判定：连续失败次数是否已达停用远程通道的阈值。
- * @param {number|string|null|undefined} failCount 连续失败计数
- * @returns {{fails:number, tripped:boolean}}
+ * 被拒条目的记账键：`ver|sha256|sig` 三元组（版本与摘要按小写、签名保留原样）。
+ * 只用来回答「这一份正文是不是上次验签没过的那一份」——不解锁检查、不参与任何长期闸门：
+ * 发布端升号、换正文、或仅重新签名，键就变了，客户端下一轮（最迟一个 alarm 周期）自动重试。
+ * @param {string|null|undefined} ver 清单条目版本
+ * @param {string|null|undefined} sha256 正文摘要
+ * @param {string|null|undefined} sig 发布签名
+ * @returns {string} 记账键
  */
-export function fuseState(failCount) {
-  const n = Math.max(0, Number(failCount) || 0);
-  return { fails: n, tripped: n >= FAIL_BREAKER };
+export function rejectKeyOf(ver, sha256, sig) {
+  return `${str(ver)}|${lower(sha256)}|${str(sig)}`;
 }
 
 /**
- * 推进熔断计数：成功清零，失败累加。
- * @param {number|string|null|undefined} failCount 上一轮计数
- * @param {boolean} ok 本轮是否成功
- * @returns {number} 新计数
+ * 下载后验签未过时，是否值得记住「这一份被拒」以免下轮重复下载。
+ * 摘要不符（sha-mismatch）不记：那是传输损坏或 CDN 旧份，重试本身就能自愈；
+ * 签名类失败重下同一份正文结果必然相同，跳过下载只是省一次无效请求。
+ * @param {string} reason verifyIntegrity 的失败原因
+ * @returns {boolean}
  */
-export function bumpFuse(failCount, ok) {
-  return ok ? 0 : Math.max(0, Number(failCount) || 0) + 1;
+export function shouldRememberReject(reason) {
+  return (
+    reason === 'sig-mismatch' ||
+    reason === 'no-sig' ||
+    reason === 'no-key' ||
+    reason === 'no-crypto'
+  );
 }
 
 /**
  * 是否为「清单已停止支持本机」类决策原因（壳过旧 / 低于 min / 无可用版本）。
- * 这类不是故障：刷新无用、必须换壳或换清单，故不计入熔断，UI 也不给「立即刷新」按钮。
+ * 这类不是故障：刷新无用、必须换壳或换清单，故不计为校验失败，UI 也不给「立即刷新」按钮。
  * @param {string} reason pickBundle 的 reason
  * @returns {boolean}
  */

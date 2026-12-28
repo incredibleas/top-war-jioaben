@@ -23,6 +23,9 @@
  *   前三项本 feat 各自对齐：① 活动闸 cq26IsOpen；② 本服图闸 cq26OriginServerId===worldMap.serverId；
  *   ③ 亮灯闸经 ACL 投影 gameData.cq26EnergySupplyReady()（读内存 canSendWorldEnergy，零发包，与 icon 同一真相源）。
  *   投影不可用（符号漂移/子包未载）时回落自订 22001 的 canReplenishMonsterCleanupEnergy 标量副本。
+ *   行为加固（2026-12，本轮无新报文实证）：投影恒 true 而服务器确定性拒绝时，旧实现按 30s 冷却仍会反复白撞 2212；
+ *   现连续拒绝达帽后进入 awaitPush 暂缓，只等「重新点灯」边沿（22001 push false→true，或投影/回落值 true→false→true）
+ *   或 2212 成功受理才复位，不再按冷却重撞。
  *
  * 两路触发（对应用户诉求「定时检测 icon 在就领」+「收到 push 就领一次」）：
  *   A. 定时：cycle 每拍读一次投影自愈式检测（漏收 22001 也能靠内存投影捞回）；
@@ -32,7 +35,8 @@
  * 闸门（按序短路，见 cyclePass）：
  *   1 活动闸 cq26IsOpen → 2 本服图闸 OriginServerId===ServerId（取不到则降级放行）→ 3 亮灯闸（三态：
  *      null=投影不可得→回落 pushReady；pushReady 也 null=无从判定→本拍跳过，绝不把「未知」当「不亮」而永久不领；
- *      false=icon 灭→不动作）→ 4 sendGuarded 在途串行闸（等价游戏侧 checkRequestIdNoRes(2212)）。
+ *      false=icon 灭→不动作）→ 3b 达帽暂缓闸 awaitPush（连拒达 MAX_REJECT 后本拍直接跳过 2212，长睡等点灯边沿）
+ *      → 4 sendGuarded 在途串行闸（等价游戏侧 checkRequestIdNoRes(2212)）。
  *
  * 刻意不做：不查 marchType 310 的行军落地（能量领取即时进 CB 进度，运输车是表演行军）；
  *   不做本地轮次配额记账（领几轮完全由服务端 canSendWorldEnergy 驱动，关灯即停）；不发 2203 查进度（面板够用）。
@@ -48,9 +52,7 @@ import { CMD_CLAIM, PUSH_SELF_INFO } from './constants.js';
 /** @type {ReturnType<createLog>} */
 const log = createLog('CQ26-CONVOY');
 
-/** 单次被拒后的冷却毫秒（时序竞争类拒绝留自愈窗口，不逐拍重撞） */
-const REJECT_COOL_MS = 30 * 1000;
-/** 同一「亮灯」连续被拒达此次数即暂缓到下一次 push 再试（防投影/推送打架时刷屏） */
+/** 同一「亮灯」连续被拒达此次数即暂缓（awaitPush），只等「重新点灯」边沿自愈，不再重撞（防投影/推送打架时刷屏） */
 const MAX_REJECT = 3;
 
 // ── 模块态 ────────────────────────────────────────────────────────────
@@ -62,10 +64,12 @@ var net = null;
 var installed = false;
 /** @type {boolean|null} 22001 的 canReplenishMonsterCleanupEnergy 标量副本（投影不可用时的回落亮灯判据；null=尚未收到） */
 var pushReady = null;
-/** @type {number} 连续被拒计数（任一成功领取或新一盏灯亮起即清零） */
+/** @type {number} 连续被拒计数（任一成功领取或重新点灯边沿即清零） */
 var rejectStreak = 0;
-/** @type {number} 冷却到期时刻（Date.now() 基准） */
-var coolUntilMs = 0;
+/** @type {boolean} 连拒达帽后的暂缓标志：为真时本拍跳过 2212，等「重新点灯」边沿或成功受理复位 */
+var awaitPush = false;
+/** @type {boolean|null} 上一拍 convoyReady() 观察到的亮灯三态值（false→true 边沿检测基线；null=尚未观察） */
+var lastReadySeen = null;
 /** @type {number} 最近一次领取到的能量（面板展示） */
 var lastEnergy = 0;
 /** @type {number} 最近一次领取后的累计轮次（面板展示） */
@@ -118,11 +122,14 @@ function run(ctx) {
 }
 
 /**
- * 停用：丢掉回落用的推送副本，避免 resume 后拿陈旧的「亮灯」状态去发写请求。
+ * 停用：丢掉回落用的推送副本与点灯边沿基线，避免 resume 后拿陈旧的「亮灯」状态去发写请求；
+ * awaitPush 一并复位（resume 后按新一轮观察重新计数，rejectStreak 刻意留存，见 run 注释）。
  * cycle 的自重排由 alive() 自守，push 退订由 reactor 托管；本模块无自建定时器。
  */
 function pause() {
   pushReady = null;
+  awaitPush = false;
+  lastReadySeen = null;
 }
 
 /**
@@ -159,6 +166,13 @@ function onSelfInfoPush(ev) {
     var ready = !!flag;
     // 灯灭（false）时清被拒计数，下一盏灯重新开始；灯亮即唤醒抢跑一拍
     if (!ready) rejectStreak = 0;
+    // 权威重新点灯（此 push 为 true 且上一次 push 观察为灭/未知）：清达帽暂缓；
+    //   同一盏灯的重复 push（pushReady 已 true）不复位，避免确定性拒绝下每次推送都白撞一发
+    if (ready && pushReady !== true && awaitPush) {
+      awaitPush = false;
+      rejectStreak = 0;
+      log.debug('22001 re-light edge, awaitPush cleared.');
+    }
     // 与投影相比取「或」：投影说亮也算亮（同帧内存可能已被游戏写好，push 只是权威确认）
     pushReady = ready;
     log.debug('22001 canReplenish=%s', ready);
@@ -188,8 +202,8 @@ function convoyReady() {
 }
 
 // ── 调度 cycle ────────────────────────────────────────────────────────
-// 主触发是 push（每轮开始时服务器推 canReplenish=true 点灯）；轮询只是漏收兼底，故无灯时长睡，
-//   有灯（但没领成/在冷却）时短巡自愈。
+// 主触发是 push（每轮开始时服务器推 canReplenish=true 点灯）；轮询只是漏收兼底，故无灯（含达帽暂缓）时长睡，
+//   有灯（但没领成）时短巡自愈。
 const cfg = { activeMs: 15000, idleMs: 60000, backoffMs: 30000 };
 
 /**
@@ -235,6 +249,14 @@ async function cyclePass() {
   }
   // 3. 亮灯闸（三态：null=无从判定跳过本拍；false=灯灭不动作；true=可领）
   var ready = convoyReady();
+  // 3a. 点灯边沿自愈：上拍观察为灭/未知、本拍为亮（投影 true→false→true 的再点亮，漏收 push 的兜底），
+  //     视作新一轮有效点灯，清达帽暂缓
+  if (ready === true && lastReadySeen !== true && awaitPush) {
+    awaitPush = false;
+    rejectStreak = 0;
+    log.debug('convoy re-light edge (projection), awaitPush cleared.');
+  }
+  lastReadySeen = ready;
   if (ready == null) {
     log.debug('convoy state unknown (no projection & no 22001 yet), skip this pass.');
     return false;
@@ -243,10 +265,11 @@ async function cyclePass() {
     log.debug('convoy icon off (nothing to claim).');
     return false;
   }
-  // 3b. 冷却闸：连续被拒达 MAX_REJECT 后暂缓，等下一次 push 点灯自愈
-  if (rejectStreak >= MAX_REJECT && Date.now() < coolUntilMs) {
-    log.debug('convoy cooling after %d rejects, wait next 22001.', rejectStreak);
-    return true;
+  // 3b. 达帽暂缓闸：连续被拒达 MAX_REJECT 后不再发 2212，等「重新点灯」边沿（22001 push / 投影）或成功受理复位；
+  //     行为加固：投影恒 true 而服务器确定性拒绝时，不再按冷却反复白撞
+  if (awaitPush) {
+    log.debug('convoy awaitPush after %d rejects, wait re-light edge.', rejectStreak);
+    return false;
   }
   if (!net) {
     log.warn('net unavailable, skip claim.');
@@ -294,7 +317,7 @@ async function claimConvoy() {
 }
 
 /**
- * 成功结算：记能量/轮次供面板，清被拒计数，乐观把回落副本置灭（灯随本次领取熄灭，等下次 push 再点亮）。
+ * 成功结算：记能量/轮次供面板，清被拒计数并解除达帽暂缓，乐观把回落副本置灭（灯随本次领取熄灭，等下次 push 再点亮）。
  * @param {object} ret Ret{ok,data}
  * @param {number} costMs 往返耗时
  */
@@ -303,7 +326,7 @@ function settleClaim(ret, costMs) {
   lastEnergy = Number(d.energy) || 0;
   lastRound = Number(d.lastClaimRound) || lastRound;
   rejectStreak = 0;
-  coolUntilMs = 0;
+  awaitPush = false;
   // 权威关灯以 22001 push(false) 为准；乐观把回落副本置灭只为盖住「应答已到、push 未回」那一窗
   if (pushReady != null) pushReady = false;
   justClaimed = true;
@@ -312,18 +335,18 @@ function settleClaim(ret, costMs) {
 
 /**
  * 业务拒绝：属可预期时序类（灯位与实际状态短暂打架），info 级不升 warn；
- * 累计 MAX_REJECT 次后冷却，等下一次 push 点灯自愈（不逐拍重撞）。
+ * 累计 MAX_REJECT 次后置 awaitPush 暂缓，等「重新点灯」边沿自愈（不再按冷却重撞）。
  * @param {object} ret Ret{code,data}
  */
 function noteReject(ret) {
   rejectStreak++;
-  coolUntilMs = Date.now() + REJECT_COOL_MS;
+  if (rejectStreak >= MAX_REJECT) awaitPush = true;
   log.info(
     '2212 rejected. code=%s reason=%s streak=%d%s',
     ret ? ret.code : 'unknown',
     rejectText(ret),
     rejectStreak,
-    rejectStreak >= MAX_REJECT ? ' (cooling)' : '',
+    rejectStreak >= MAX_REJECT ? ' (awaiting re-light)' : '',
   );
 }
 

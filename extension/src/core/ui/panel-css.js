@@ -362,10 +362,11 @@ export const PANEL_CSS = `
     /* 字段行 / 子项行 */
     .pc-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:7px 0;}
     .pc-row > span{flex:1;min-width:0;}
-    /* checkbox 带完整说明（fd.hint）：开关行 + 下方整行 .pc-rnghint，说明可换行不省略 */
-    .pc-cbhint{margin:7px 0;}
-    .pc-cbhint > .pc-row{margin:0;}
-    .pc-cbhint > .pc-rnghint{margin-top:2px;}
+    /* 带完整说明（fd.hint）的字段行：控件行 + 下方整行 .pc-rnghint，说明可换行不省略。
+       .pc-cbhint=checkbox 先例；.pc-hintwrap=number/select 同构复用（夺宝奇兵「组队超时/协商群聊」） */
+    .pc-cbhint,.pc-hintwrap{margin:7px 0;}
+    .pc-cbhint > .pc-row,.pc-hintwrap > .pc-row{margin:0;}
+    .pc-cbhint > .pc-rnghint,.pc-hintwrap > .pc-rnghint{margin-top:2px;}
     /* 紧凑字段行（fd.hintInline，城市技能）：技能名 + 弱化说明同排，行高 31px、行间 1px 细分隔线；
        UID 胶囊在行内弹性收缩（92–150px），320 视口也不换行、不横向溢出 */
     .pc-row.pc-frow{margin:0;min-height:31px;padding:0 2px;gap:8px;box-shadow:inset 0 1px 0 rgba(var(--pc-w),.06);}
@@ -807,6 +808,10 @@ export const PANEL_CSS = `
        伸缩会出现「select 比 input 窄、左缘参差」→ min-width 抬到同档 96px + border-box 同口径；
        长选项面板仍允许长到 150px（不截断），tripick/ctrlrow 的等分收缩规则在下方覆盖本 min-width */
     .pc-row select.pc-fsel{min-width:96px;max-width:150px;flex:0 0 auto;}
+    /* 同卡多下拉版式对齐修饰类（fd.cls:'pc-fselw'，如夺宝奇兵「组队方式/协商群聊」）：
+       intrinsic 宽随选项文本伸缩会让同节两行下拉一窄一宽参差，收口到值列定宽 110px
+       （用户口径 2026-12-26：150px 太长；110 容得下常规群名+箭头，超长兜底项由 hint 解释） */
+    .pc-row select.pc-fsel.pc-fselw{width:110px;}
     /* 行内多下拉（type:'tripick'，如异能兽培育属相/品种/品质同一行）与一行多控件（type:'ctrlrow'，
        如惧星集结「等级/方式/战斗预设/今日已打」）共用：标签只占文字宽，控件在剩余空间里等分收缩。
        用 .pc-row > 提升特异度，压过通用的 .pc-row > span{flex:1}（否则两个 span 各占一半、控件会撑破右边界） */
@@ -1385,7 +1390,8 @@ export const PANEL_CSS = `
     .pc-upd-btns .pc-btn{margin-top:10px;width:auto;flex:1;padding:6px 0;}
         /* 壳更新是主操作：独占一整行置顶，检查/清除两个次要按钮留在下一行平分宽度 */
     .pc-upd-btns .pc-upd-shell{flex:1 1 100%;}
-    /* 卡内二次确认（更新刷新/清除、设置导入）：不再弹独立对话框，原位展开并在确认区里给出取消/确认 */
+    /* 二次确认：更新刷新/清除仍在卡内原位展开；设置导入改为卡内 dialog 弹窗（见下 .pc-cfg-confirm），
+       两者共用 .pc-inlineconfirm 的内容结构与提示条 */
     .pc-inlineconfirm{margin-top:10px;padding:10px 11px;border-radius:10px;
       border:1px solid rgba(var(--pc-w),.14);background:rgba(var(--pc-w),.03);}
     .pc-inlineq{margin:0 0 8px;font-size:var(--pc-fs-l2);font-weight:600;color:var(--pc-title);line-height:1.4;}
@@ -1393,7 +1399,14 @@ export const PANEL_CSS = `
     .pc-inlineconfirm .pc-dlgbanner:last-child{margin-bottom:0;}
     .pc-inlineconfirm .pc-inlineacts{margin-top:10px;}
     .pc-inlineconfirm .pc-inlineacts .pc-btn{margin-top:0;}
-    .pc-cfg-confirm[hidden]{display:none;}
+    /* 设置导入确认：原生 dialog 进 top layer（同等级区间弹层先例），模态遮罩由 ::backdrop 画，
+       点外/Esc 由 wire.js 收起；内容盒沿用 .pc-inlineconfirm 但按浮窗规格抬高对比与投影 */
+    .pc-cfg-confirm{width:min(320px,calc(100vw - 28px));max-width:none;padding:0;margin:auto;border:0;
+      background:transparent;color:inherit;font:inherit;}
+    .pc-cfg-confirm::backdrop{background:rgba(6,8,12,.62);}
+    .pc-cfg-confirm .pc-inlineconfirm{margin-top:0;box-sizing:border-box;width:100%;
+      border:1px solid rgba(var(--pc-w),.16);background:var(--pc-surf-lv);color:var(--pc-fg);
+      border-radius:12px;padding:12px 13px;box-shadow:0 14px 34px rgba(0,0,0,.55);}
     /* 设置备份卡（沿用 .pc-upd-btns 的并排按钮）：说明行弱一点，状态行回显文件名与项数；
        文件名一串不短，word-break 保证窄面板里也能看完；失败态转红（与 .pc-btn-danger 同族色）*/
     .pc-cfg-hint{font-size:var(--pc-fs-s1);line-height:1.5;opacity:.65;}

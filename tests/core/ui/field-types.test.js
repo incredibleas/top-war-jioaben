@@ -173,6 +173,43 @@ test('checkbox hint：默认整行渲染在开关下方，hintInline 保留城�
   assert.ok(!compact.includes('pc-cbhint'));
 });
 
+test('number/select hint：fd.hint 时套 .pc-hintwrap 整行说明（与 checkbox 同构），无 hint 输出不变', () => {
+  const hinted = numberType.render(
+    null,
+    { key: 'm', label: '组队超时（分钟）', min: 3, max: 15, step: 1, hint: '到点放弃点名回池' },
+    { m: 5 },
+    'fid1',
+  );
+  assert.match(hinted, /^<div class="pc-hintwrap"><label class="pc-row">/);
+  assert.match(hinted, /<div class="pc-rnghint">到点放弃点名回池<\/div><\/div>$/);
+  const plain = numberType.render(null, { key: 'm', label: '数量', min: 0 }, { m: 1 }, 'fid1');
+  assert.match(plain, /^<label class="pc-row">/);
+  assert.ok(!plain.includes('pc-hintwrap'));
+  const sel = selectType.render(
+    null,
+    {
+      key: 's',
+      label: '组队方式',
+      cls: 'pc-fselw',
+      options: [{ value: 'group', label: '群聊协商' }],
+      hint: '房间名尾缀 #N',
+    },
+    { s: 'group' },
+    'fid1',
+  );
+  assert.match(sel, /^<div class="pc-hintwrap"><label class="pc-row">/);
+  assert.match(sel, /class="pc-fsel pc-fselw"/);
+  assert.match(sel, /<div class="pc-rnghint">房间名尾缀 #N<\/div><\/div>$/);
+  const selPlain = selectType.render(
+    null,
+    { key: 's', label: '方式', options: [{ value: 'a', label: 'A' }] },
+    { s: 'a' },
+    'fid1',
+  );
+  assert.match(selPlain, /^<label class="pc-row">/);
+  assert.ok(!selPlain.includes('pc-hintwrap'));
+});
+
 test('无 type 顶层字段落 number module 兜底', () => {
   configs['ft-num'] = { n: 5 };
   const f = { fields: [{ key: 'n', label: '数量', min: 0, step: 1 }] };
@@ -264,6 +301,63 @@ test('refreshFieldBox：uidlist 走 module 重渲内层（pc-ulisttop，T5 已�
   const box = { dataset: { id: 'ft-refresh-old', fkey: 'friends' }, innerHTML: '' };
   assert.equal(refreshFieldBox(box), true);
   assert.match(box.innerHTML, /pc-ulisttop/);
+});
+
+// uidlist 是「行集 = 配置数组」的清单：assemble/sync 必须按当前数组整块重画。
+// 回归：只绑现存行会把导入设置/降级补载换来的新行挡在屏外（组员名单导入后看着「没过去」）。
+/** 最小 .pc-ulist 容器 stub：无子节点、无焦点（mountUidList 只做 innerHTML 重画 + 事件绑定） */
+function makeUidListBox(id, fkey) {
+  return {
+    dataset: { id, fkey },
+    innerHTML: '',
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getRootNode: () => null,
+    contains: () => false,
+  };
+}
+
+test('uidlist sync（导入/降级补载回写）：按配置数组整块重画，旧占位被换掉', () => {
+  reactor.register({
+    id: 'ft-ulist-sync',
+    label: '名单回写',
+    storageKey: 'pocketcc.ft-ulist-sync.config',
+    defaults: { friends: [] },
+    toModuleCfg: (cfg) => cfg,
+    fields: [{ key: 'friends', type: 'uidlist', max: 100, itemCheck: true }],
+  });
+  configs['ft-ulist-sync'] = {
+    friends: [
+      { uid: '15588957458672', name: '书院 JOY', on: true },
+      { uid: '15591945081072', name: '书院 小北', on: true },
+    ],
+  };
+  const box = makeUidListBox('ft-ulist-sync', 'friends');
+  box.innerHTML = '<div class="pc-rnghint">无玩家，点右上＋添加</div>'; // 面板停在导入前的空态
+  uidlistType.sync(box, { commit() {} });
+  assert.doesNotMatch(box.innerHTML, /无玩家/);
+  assert.equal((box.innerHTML.match(/class="pc-uidwrap pc-uli"/g) || []).length, 2);
+  assert.match(box.innerHTML, /书院 小北/);
+  assert.match(box.innerHTML, /checked/); // on:true 行勾选态随重画回来
+});
+
+test('uidlist sync：行内正在输入 UID 时不动 DOM（不打断编辑、不重复绑定）', () => {
+  reactor.register({
+    id: 'ft-ulist-editing',
+    label: '名单编辑中',
+    storageKey: 'pocketcc.ft-ulist-editing.config',
+    defaults: { friends: [] },
+    toModuleCfg: (cfg) => cfg,
+    fields: [{ key: 'friends', type: 'uidlist' }],
+  });
+  configs['ft-ulist-editing'] = { friends: [{ uid: '1', name: '甲', on: true }] };
+  const snapshot = '<div class="pc-rnghint">无玩家，点右上＋添加</div>';
+  const box = makeUidListBox('ft-ulist-editing', 'friends');
+  box.innerHTML = snapshot;
+  box.getRootNode = () => ({ activeElement: { tagName: 'INPUT' } });
+  box.contains = () => true;
+  uidlistType.sync(box, { commit() {} });
+  assert.equal(box.innerHTML, snapshot);
 });
 
 // ───────────── ranges 事件级 dispatch（T1：module.events run 纯逻辑 + commit 契约） ─────────────

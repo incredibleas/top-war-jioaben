@@ -15,7 +15,7 @@
  */
 import { escAttr } from '../dom.js';
 import { kvk } from '../../game-api.js';
-import { deriveArks } from '../../kvk-ark-meta.js';
+import { deriveArks, getArkPosCache } from '../../kvk-ark-meta.js';
 import { KVK_FORMS } from '../../kvk-gather-meta.js';
 import { worldState } from '../../world/state.js';
 import { presetLabel } from '../../preset-label.js';
@@ -110,7 +110,8 @@ function formOf() {
 }
 
 function arksOf() {
-  const list = safe(() => deriveArks(kvk), []);
+  // 服务器位缓存（引擎 1461 写入）在场时点位与出征同源；未就绪回退表坐标锚点（仅展示）
+  const list = safe(() => deriveArks(kvk, getArkPosCache()), []);
   return Array.isArray(list) ? list : [];
 }
 

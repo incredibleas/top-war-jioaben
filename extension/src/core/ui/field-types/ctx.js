@@ -37,7 +37,16 @@ export function baseCtx(f, fd, c, box, el) {
     commit: () => {
       saveFeature(f);
       applyFeature(f);
-      logCore.debug('field commit. feature=%s;key=%s', f.id, fd ? fd.key : '');
+      // 带值留痕（排查「面板改了但引擎行为没变」类问题必需；对象值截断防刷屏）
+      let v;
+      try {
+        const raw = fd ? c[fd.key] : undefined;
+        v = raw != null && typeof raw === 'object' ? JSON.stringify(raw) : String(raw);
+      } catch (e) {
+        v = '[unstringifiable]';
+      }
+      if (v && v.length > 120) v = v.slice(0, 117) + '…';
+      logCore.debug('field commit. feature=%s;key=%s;value=%s', f.id, fd ? fd.key : '', v);
     },
   };
 }

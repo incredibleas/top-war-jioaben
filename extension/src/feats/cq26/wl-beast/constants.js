@@ -11,3 +11,9 @@ export const CMD_ATTACK = 2125;
 export const CMD_INFO = 2124;
 /** @type {number} 2111 SERIES_FROST_NWL_INFO：全分区快照（发现腿真相源，不依赖地图视口） */
 export const CMD_WORLD_INFO = 2111;
+/** @type {number} 901 GET_WORLD_INFO（视口应答嗅探）：317 巨熊地块 `m.{specIndex,type,expireTime}` 的被动真相通道，只在人切到冰原图时有流量 */
+export const CMD_MAP_POINTS = 901;
+/** @type {number} 10018 PUSH_TILEINFO：单 tile 变更推送，行形状与 901 一致（`{x,y,k,pointType,m}`），共用 ingest */
+export const PUSH_TILE = 10018;
+/** @type {number} 22072 PUSH_WL_INFO：冰原总控快照（`curStage` 唯一权威推送源；游戏 `onNWLInfoPush` 同款） */
+export const PUSH_WL_INFO = 22072;

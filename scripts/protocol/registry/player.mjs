@@ -156,10 +156,10 @@ export default [
   {
     cmd: 861,
     dir: 'C2S',
-    note: '英雄招募免费态权威读（HERO_GET_DATA，V1 send）',
+    note: '英雄招募免费态/日计数权威读（HERO_GET_DATA，V1 send）',
     src: '',
     fields:
-      'req {}（V1 send）→ resp d.{hero1FreeTodayNum,hero1FreeEndTime,hero2FreeEndTime,heroSkillFreeTodayNum,heroSkillFreeEndTime,…}（扁平对象，无 header）',
+      'req {}（V1 send）→ resp d.{hero1FreeTodayNum,hero1FreeEndTime,hero2FreeEndTime,hero2Today,heroSkillFreeTodayNum,heroSkillFreeEndTime,…}（扁平对象，无 header；hero2Today=高级池当日总抽数，含手动/免费/券抽）',
     usages: [
       {
         name: 'CMD_HERO_GET_DATA',
@@ -171,10 +171,10 @@ export default [
   {
     cmd: 862,
     dir: 'C2S',
-    note: '英雄招募免费单抽（HERO_RECRUIT，V1 send）',
+    note: '英雄招募单抽（HERO_RECRUIT，V1 send）：免费领取 / 券消耗抽两形态',
     src: '',
     fields:
-      'req {extractId,num:1,useDiamond:false,isFree:true,useHaveNum:false}（extractId 1=普通/2=高级/4=技能研究）→ resp d.{rewards:[…]}',
+      'req {extractId,num:1,useDiamond:false,isFree,useHaveNum}（extractId 1=普通/2=高级/4=技能研究；isFree:true=免费领；isFree:false 且券 2100002 足够=高级券消耗抽，服务器自动扣券经 10401 推送）→ resp d.{rewards:[…]}',
     usages: [
       {
         name: 'CMD_HERO_RECRUIT',

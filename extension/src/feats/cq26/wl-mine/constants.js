@@ -73,6 +73,8 @@ export const RECALL_MARGIN_SEC = 60;
 export const MAX_ZONES_PER_TICK = 3;
 /** 分区精扫结果缓存有效期（毫秒），同时是「该区无可偷点」黑名单时长 */
 export const ZONE_MEMO_TTL_MS = 300 * 1000;
+/** 分区精扫**整体失败**（2120 无锚点 / 901 两窗皆空）的短记账时长（毫秒）：确定性拒绝区不再逐拍重撞 1×2120+2×901；CODE_NOT_SENT 不记账 */
+export const ZONE_FAIL_MEMO_TTL_MS = 120 * 1000;
 /** 召回后等待 10007 回城的兜底上限（秒）：超此仍未见 state=4 就当已回城，回到 IDLE 由额度闸重新收敛，绝不允许永久停在 RECALLING */
 export const RECALL_TIMEOUT_SEC = 30 * 60;
 /** 分区精扫窗参数：逐值照实录 `viewLevel=2, width=75, height=120`（一帧有效覆盖 ≈192×160 tiles） */

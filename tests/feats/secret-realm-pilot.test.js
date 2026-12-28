@@ -43,6 +43,8 @@ const {
   pickHopTile,
   pickWeakTileNearBoss,
   pickNearBossNeedQuery,
+  advBoxFromShops,
+  inAdvBox,
 } = mod;
 
 const PAB_RESOURCE = 173;
@@ -243,6 +245,25 @@ test('pickBeast：己方召唤兽(callTId double 命中)且空位可选；他队
   assert.equal(best.quality, 5);
 });
 
+test('pickBeast：未侦察（qualityFor 回 null）= 星级不明不打，不再按 2 计（21:18 实录误攻未侦察兽）', () => {
+  const pts = [
+    { x: 10, y: 10, pointType: PAB_MONSTER, m: { state: 0, teams: [], esrId: 2 } }, // 未侦察且更近
+    { x: 40, y: 40, pointType: PAB_MONSTER, m: { state: 0, teams: [], esrId: 2 } }, // 侦察确认达标
+  ];
+  const base = {
+    startPoint: { x: 0, y: 0 },
+    minQuality: 2,
+    maxDist: Infinity,
+    isRoundOpen: () => true,
+    marches: [],
+    marchPolicy: 0,
+  };
+  const best = pickBeast(pts, { ...base, qualityFor: (x) => (x === 40 ? 2 : null) });
+  assert.ok(best);
+  assert.equal(best.x, 40, '星级不明跳过，只选侦察确认达标的一只');
+  assert.equal(pickBeast([pts[0]], { ...base, qualityFor: () => null }), null, '全未知=无候选');
+});
+
 test('pickBeast：占用中的兽(teams 非空)即使归属通过也不选（两条闸独立）', () => {
   const pts = [fx.reps.beast_mine].filter(Boolean); // 真实点：callTId=己方，但 teams 非空（正被打）
   assert.ok(pts.length === 1, '夹具缺 beast_mine');
@@ -283,6 +304,48 @@ test('pickBeast 单跳封顶：maxDist 外的四星不追（用户拍板：长�
   assert.equal(pickBeast([pts[0]], ctx), null);
 });
 
+test('advBoxFromShops/inAdvBox：商店矩形（边中点围合）与含界判定（建议1 bbox 闸底座）', () => {
+  // 报文实证 dashcam-rec-20261226T205801：常规图四商店 → bbox [95,96]×[315,314]
+  const shops = [
+    { x: 95, y: 200 }, // 左边
+    { x: 315, y: 210 }, // 右边
+    { x: 200, y: 96 }, // 上边
+    { x: 210, y: 314 }, // 下边
+  ];
+  const box = advBoxFromShops(shops);
+  assert.deepEqual(box, { x1: 95, y1: 96, x2: 315, y2: 314 });
+  assert.equal(inAdvBox(box, 203, 203), true, '大BOSS 位（中心）在圈内');
+  assert.equal(inAdvBox(box, 95, 96), true, '含边界：左上角点在内');
+  assert.equal(inAdvBox(box, 94, 200), false, '左边缘外一格即出圈');
+  assert.equal(inAdvBox(box, 316, 314), false);
+  assert.equal(inAdvBox(null, 1, 1), false, '无矩形一律不在圈内');
+  // 证据不足不设闸：非数组/少于 2 店/同边两点（退化线段）→ null
+  assert.equal(advBoxFromShops(null), null);
+  assert.equal(advBoxFromShops([]), null);
+  assert.equal(advBoxFromShops([{ x: 10, y: 10 }]), null);
+  assert.equal(
+    advBoxFromShops([
+      { x: 10, y: 10 },
+      { x: 10, y: 30 },
+    ]),
+    null,
+    '同列两点：x 无跨度',
+  );
+  assert.equal(
+    advBoxFromShops([
+      { x: 10, y: 10 },
+      { x: 30, y: 10 },
+    ]),
+    null,
+    '同行两点：y 无跨度',
+  );
+  // 脏坐标条目跳过，不参与围合
+  assert.deepEqual(
+    advBoxFromShops([{ x: 95, y: 96 }, { x: 315, y: 314 }, { x: NaN, y: 5 }, null]),
+    { x1: 95, y1: 96, x2: 315, y2: 314 },
+  );
+});
+
 test('pilot 装配：beast 档 maxDist 用单跳尺（hopMaxDist）而非旧直冲 99999，与 scout 扫图同闸', () => {
   const src = readFileSync(
     path.join(here, '../../extension/src/feats/activity/secret-realm/pilot.js'),
@@ -297,6 +360,36 @@ test('pilot 装配：beast 档 maxDist 用单跳尺（hopMaxDist）而非旧直�
   assert.ok(
     block.includes('driveHopMaxSec') && block.includes('driveMapUPS'),
     '单跳尺与资源档同源：cfg.drive.hopMaxSec 回落 tuning.driveHopMaxSec × driveMapUPS',
+  );
+});
+
+test('pilot 装配：高级区 bbox 闸接入四类选点（beast/resource/逃袭跳板/探索）（建议1）', () => {
+  const src = readFileSync(
+    path.join(here, '../../extension/src/feats/activity/secret-realm/pilot.js'),
+    'utf8',
+  );
+  assert.ok(src.includes('pickBeast(this.#advFilter(pts)'), 'beast 档候选过 bbox 闸');
+  assert.ok(
+    src.includes('const advPts = this.#advFilter(pts);') &&
+      src.includes('pickResource(advPts, mkCtx(hopMaxDist))') &&
+      src.includes('pickResource(advPts, mkCtx(Infinity))'),
+    'resource 档一次过滤、两路 pickResource 共用',
+  );
+  const flee = src.slice(src.indexOf('#pickFleeTarget(curKey, cur, platform = false) {'));
+  const hop = src.slice(src.indexOf('#hopTowardGoal(curKey, cur, goal, hopMaxD) {'));
+  assert.ok(
+    flee.slice(0, 400).includes('this.#advFilter(Array.from(this.#tiles.values()))'),
+    '逃袭落点候选过 bbox 闸',
+  );
+  assert.ok(
+    hop.slice(0, 400).includes('this.#advFilter(Array.from(this.#tiles.values()))'),
+    '跳板候选过 bbox 闸',
+  );
+  const exp = src.slice(src.indexOf('#explorePoint(cur) {'), src.indexOf('#can(key)'));
+  assert.ok(
+    exp.includes('if (box && !inAdvBox(box, x, y)) continue;') &&
+      exp.includes('if (box && !inAdvBox(box, cur.x, cur.y))'),
+    '探索档：圈内扇区不出圈；圈外径直回圈中心',
   );
 });
 

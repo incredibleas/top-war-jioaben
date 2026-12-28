@@ -12,7 +12,8 @@
  *
  * 三条硬约束（用户复盘定档）：
  *   ① **不切图也能打**：发现腿走 `2111 SERIES_FROST_NWL_INFO`（活动面板/内存即可回的全分区快照，与
- *      「人是否在冰原视口」无关），不再被动嗅探 901/10018 的 317 地块（那要求切到巨熊地图才采得到）；
+ *      「人是否在冰原视口」无关）；901/10018 的 317 地块只做**被动嗅探预闸**（人在图上时零请求拿到
+ *      FIGHTING 权威证据，没证据不硬挡），绝不新增主动视口请求；
  *   ② **同一只每天打一次 + 多只串行（一只打完再打下只）**：一只巨熊 = 一个 `wastelandIndex`（分区号），
  *      无论打几次只算个人最高伤害（`selfFightValue` 跨日累计、单场有效攻打约 2 次后归零），故每个分区
  *      **当日只发一次 2125**；又因 2125 占队列名额+吃空闲部队，**无论有几只熊都按同一预设逐只串行**
@@ -29,24 +30,31 @@
  *   2124 SERIES_FROST_NWL_BEAST_SKILL_ACTIVATE_INFO  req `{wastelandIndex}` resp `{fightValue,timeIndex,selfFightValue}`
  *       （只作面板展示：攻打成功后刷一次读数，不作任何判据）
  *   2126 SERIES_FROST_NWL_BEAST_SKILL_CHANGE_TIME_INDEX（切攻击时段，玩家决策，**登记不接线**）
+ *   901 resp / 10018 push（**被动嗅探，零主动请求**）：317 地块 `m.{specIndex,type,expireTime}`，
+ *       攻打按钮的源码权威判据（`CQ26WLWorldChallengeBossPop.onClickAttackBtn`：
+ *       `type===CQ26WLChallengeBossStatus.FIGHTING(2) && expireTime>ServerTime`）
  *
  * wastelandIndex 唯一真相源：2111 `wastelandList[].wastelandIndex` = 分区 `showNum` = 317 地块 `m.specIndex`
  *   （源码 `CQ26WastelandOverviewPop` 逐字把 `region.showNum` 当 wastelandIndex 发 2112/2113；实录一致）。
  *
  * 闸门（按序短路，见 cyclePass/candidateBeasts/pickBeasts，每口一条 debug/info/warn）：
- *   1 活动闸 cq26IsOpen → 2 时刻闸 serverTime 不可得则过期闸无从求值（本拍跳过）→ 3 回读完成闸（当日已打表
- *      读盘成功前不出写请求，避免页面重载后重复撞同一只）→ 4 日界滚清 → 5 发现（2111 快照，scanMs 缓存）
- *   → 6 逐点闸（当日已打 → 冷却 → 连续被拒当日拉黑）→ 7 队列闸（`march.canMarch(1)`：无空闲行军队列名额
- *      就本拍跳过，对齐源码 `CheckMarchNumEnough`，免白撞「队列条件不满足」code 3；名额随在途行军回城自
- *      愈）→ 8 组兵闸（`new Battle().plan().preset(n).adjust().build()` **普通派兵口径**——容量校准 + **排除
+ *   1 活动闸 cq26IsOpen → 2 时刻闸 serverTime 不可得则过期闸无从求值（本拍跳过）→ 3 阶段闸（22072
+ *      `curStage`≠CAN_OPEN(1)（含未开轮 0/未开放 2/已结束 3/投影未达 null）整腿长睡零请求，
+ *      22072 推送边沿唤醒——首刷确定性 param-error 实录 12-25 22:10）→ 4 回读完成闸（当日已打表读盘成功前
+ *      不出写请求，避免页面重载后重复撞同一只）→ 5 日界滚清 → 6 发现（2111 快照，scanMs 缓存）
+ *   → 7 逐点闸（当日已打 → 冷却 → 连续被拒当日拉黑 → FIGHTING 地块证据：901/10018 镜像确认「攻击窗外」
+ *      才拦——分区 OPENING ≠ 熊可打，窗外白撞是确定性拒绝，不烧拒绝/拉黑配额，等推单边沿唤醒）
+ *   → 8 队列闸（`march.canMarch(1)`：无空闲行军队列名额就本拍跳过，对齐源码 `CheckMarchNumEnough`，免白撞「队列条件不满足」code 3；名额随在途行军回城自愈）
+ *   → 9 组兵闸（`new Battle().plan().preset(n).adjust().build()` **普通派兵口径**——容量校准 + **排除
  *      已外派**的英雄/军阵/机甲/单位，只用当前空闲兵力；派空（含该预设都在途）/重算降级 ⇒ 不发，天然串行
- *      「一只打完再打下只」）→ 9 每拍至多发一只（串行，多只靠 chainMs 快速续）。
+ *      「一只打完再打下只」）→ 10 每拍至多发一只（串行，多只靠 chainMs 快速续）。
  *   失败处理：CODE_NOT_SENT → warn + 短冷却；服务器拒绝（code≠0，如队列刚被抢占/未到窗口）→ info + 冷却，
- *   连续 MAX_REJECT 次当日拉黑（防逐拍重发刷屏）；应答成形但 `isOk=0`（本场已无增量）→ 记为当日已打、不再撞。
+ *   连续 MAX_REJECT 次当日拉黑（防逐拍重发刷屏）；应答成形但 `isOk=0` → 仅当 FIGHTING 镜像确认才记当日已打，
+ *   无证据一律按时机拒绝走冷却/连拒账（旧口径 markDone 会把整只熊当天后续攻击窗全部烧掉）。
  *
  * 刻意不做：
  *   · 不发 2126 切时段（攻击时段属玩家决策）、不碰 2103 融冰揭示（另一条腿，攻打不依赖）；
- *   · 不再嗅探 901/10018 的 317 地块（发现腿已改 2111，跨图可用；POINT_TYPE_BEAST 仅作对拍真值保留）。
+ *   · 不主动发 901/10018 视口请求（发现腿仍以 2111 为准，跨图可用，用户①；317 嗅探只吃既有流量作预闸）。
  */
 import { createLog } from '../../../core/log.js';
 import { reactor } from '../../../core/reactor.js';
@@ -59,7 +67,14 @@ import { battlePresetOptions } from '../../../core/preset-label.js';
 import { fmtLargeNum } from '../../../core/map.js';
 import { CODE_NOT_SENT, parseData, rejectText, todayStr } from '../../../core/util.js';
 
-import { CMD_ATTACK, CMD_INFO, CMD_WORLD_INFO } from './constants.js';
+import {
+  CMD_ATTACK,
+  CMD_INFO,
+  CMD_WORLD_INFO,
+  CMD_MAP_POINTS,
+  PUSH_TILE,
+  PUSH_WL_INFO,
+} from './constants.js';
 
 /** @type {ReturnType<createLog>} */
 const log = createLog('CQ26-BEAST');
@@ -73,6 +88,16 @@ const POINT_TYPE_BEAST = 317;
 const LAND_TYPE_BOSS_SKILL = 1;
 /** @type {number} CQ26WLLandStatus.OPENING = 4（分区开战态；LOCKED1/CAN_OPEN2/WAIT_START3/OPENING4/OPENED5/CAN_REOPEN6） */
 const LAND_STATUS_OPENING = 4;
+/** @type {number} CQ26WLChallengeBossStatus.FIGHTING = 2（317 地块 `m.type` 可打态；NOT_OPEN0/WAIT_FIGHT1/FIGHTING2/ENDED3。
+ *   源码 `CQ26WLWorldChallengeBossPop.onClickAttackBtn` 的攻打按钮闸：`type===FIGHTING && expireTime>ServerTime`） */
+const BOSS_STATUS_FIGHTING = 2;
+/** @type {number} CQ26WLStatus.CAN_OPEN = 1（22072 `curStage` 唯一活跃态：开荒期，熊才可能 FIGHTING。
+ *   实录 12-25 首刷：curStage=0（未开轮）时 2111 被服务器确定性回 `common_159995`） */
+const WL_STAGE_CAN_OPEN = 1;
+/** @type {number} CQ26WLStatus.NOT_OPEN = 2 */
+const WL_STAGE_NOT_OPEN = 2;
+/** @type {number} CQ26WLStatus.ENDED = 3 */
+const WL_STAGE_ENDED = 3;
 /** @type {number} 同一分区连续被拒达此次数即**当日**拉黑（防逐拍重发刷屏；日界滚清见 rolloverState） */
 const MAX_REJECT = 3;
 /** @type {number} 服务器拒绝后的冷却毫秒（未到窗口/时序竞争类拒绝留自愈窗口，不直接拉黑） */
@@ -115,6 +140,16 @@ var loadPromise = null;
 var justAttacked = false;
 /** @type {boolean} 在途串行闸（同刻至多一条 2125 在飞） */
 var attackInFlight = false;
+/**
+ * @type {Object<number,{type:number,expireTime:number,atMs:number}>} 317 巨熊地块 FIGHTING 真值缓存
+ *   （键=specIndex=wastelandIndex；只由 901 应答 / 10018 推送的 317 行写入，pause 整片丢弃）。
+ *   有证据即权威预闸（对齐源码攻打按钮判据）；无证据（人没在巨熊图）回退 2111 分区轴，不硬挡（用户硬约束①）。
+ */
+var beastTiles = Object.create(null);
+/** @type {number|null} 自订 22072 `curStage` 标量副本（投影不可用时的回落阶段判据；null=尚未收到） */
+var pushWlStage = null;
+/** @type {number|null} 已播报过的 22072 curStage（阶段闸 warn-once 去重） */
+var stageAnnounced = null;
 
 // ── 生命周期 ──────────────────────────────────────────────────────────
 /**
@@ -147,13 +182,18 @@ function configure(partial) {
 }
 
 /**
- * 运行：回读当日已打表（跨页面重载守住"每天一次"），然后点火。无 push/resp 订阅（发现腿主动请求）。
+ * 运行：回读当日已打表（跨页面重载守住"每天一次"），订阅 22072 阶段推送 + 901/10018 被动嗅探，然后点火。
+ * @param {object} ctx reactor 上下文
  */
-function run() {
+function run(ctx) {
   // 刻意**不**在此清 coolUntil/rejectCount：places/kinds 门控会反复 pause→run，清零等于给一个持续被拒的
   //   分区无限续命；「当日已打」账本由 doneSet（回读 + rollover）管，与门控翻转解耦。
-  //   发现腿走主动 2111（不订阅 push/resp），故本 feat 无 ctx.on.* 登记。
+  //   发现腿仍走主动 2111（跨图可用，用户硬约束①）；901/10018 只是**被动**嗅探 317 地块的 FIGHTING 预闸，
+  //   不产生任何新请求（订阅经 ctx.on 登记，退订由 reactor 托管）。
   startLoad();
+  ctx.on.push(PUSH_TILE, onTileInfo);
+  ctx.on.push(PUSH_WL_INFO, onWlInfoPush);
+  ctx.on.resp(CMD_MAP_POINTS, onTileInfo);
   log.info('started.');
   cycle.kick();
 }
@@ -166,6 +206,9 @@ function pause() {
   cachedCands = [];
   lastScanAt = 0;
   infoByIndex = Object.create(null);
+  beastTiles = Object.create(null);
+  pushWlStage = null;
+  stageAnnounced = null;
   attackInFlight = false;
 }
 
@@ -175,6 +218,92 @@ function pause() {
  */
 function aliveFn() {
   return reactor.isRunning(FEAT_ID);
+}
+
+// ── 901/10018 被动嗅探（317 地块 FIGHTING 预闸）─────────────────────────
+/**
+ * 取业务体：net 已剥 pbAckV2 信封，ev.data 即内层业务体；此处仅做对象形态守卫。
+ * @param {object} ev bus 事件
+ * @returns {object|null}
+ */
+function pushBody(ev) {
+  var o = ev && ev.data;
+  if (!o || typeof o !== 'object') return null;
+  return o;
+}
+
+/**
+ * 901 应答 / 10018 推送 → 317 巨熊地块并入真值缓存（两条通道行形状一致，共用 ingest）。
+ * 报文对象池化复用，必须**同帧**拆成标量副本；有并入即 kick（FIGHTING 出现是攻打时机的权威边沿）。
+ * @param {object} ev bus 事件
+ */
+function onTileInfo(ev) {
+  var b = pushBody(ev);
+  if (!b) return;
+  var list = Array.isArray(b.pointList) ? b.pointList : b.pointInfos;
+  if (!Array.isArray(list) || !list.length) return;
+  var n = ingestBeastTiles(list, beastTiles, Date.now());
+  if (n && aliveFn()) cycle.kick();
+}
+
+/**
+ * 纯函数：报文行数组 → 317 行按 `m.specIndex` 并入缓存（就地改 `into`，只写自己 new 的对象，绝不引用报文本体）。
+ * 键即 wastelandIndex（2111 分区号 = 分区 showNum = 317 地块 specIndex，实录/源码同源，见文件头）。
+ * @param {Array<object>} list 901 `pointList` / 10018 `pointInfos`
+ * @param {object} into 目标缓存
+ * @param {number} nowMs Date.now() 基准（写入 atMs）
+ * @returns {number} 并入条数（0 = 这批行没有巨熊地块）
+ */
+export function ingestBeastTiles(list, into, nowMs) {
+  var n = 0;
+  for (var i = 0; i < (list || []).length; i++) {
+    var p = list[i];
+    if (!p || Number(p.pointType) !== POINT_TYPE_BEAST) continue;
+    var m = p.m;
+    if (!m || typeof m !== 'object') continue;
+    var idx = Number(m.specIndex) || 0;
+    if (idx <= 0) continue;
+    into[idx] = {
+      type: Number(m.type) || 0,
+      expireTime: Number(m.expireTime) || 0,
+      atMs: nowMs,
+    };
+    n++;
+  }
+  return n;
+}
+
+/**
+ * 某只熊此刻是否处于 FIGHTING 可打态（攻打按钮的源码判据：`type===FIGHTING && expireTime>ServerTime`）。
+ * @param {number} idx wastelandIndex
+ * @param {number} nowSec 服务器秒
+ * @returns {boolean|null} true=确认在攻击窗内；false=确认不在；null=本机没有该地块证据（不在巨熊图）
+ */
+function tileFighting(idx, nowSec) {
+  var t = beastTiles[idx];
+  if (!t) return null;
+  return t.type === BOSS_STATUS_FIGHTING && t.expireTime > nowSec;
+}
+
+/**
+ * 22072：冰原总控推送 → 缓存 `curStage` 标量副本（投影不可用时的回落）+ 唤醒（阶段翻 CAN_OPEN 即复跑）。
+ * @param {object} ev 推送事件
+ */
+function onWlInfoPush(ev) {
+  var b = pushBody(ev);
+  var cs = b && b.curStage;
+  if (cs != null) pushWlStage = Number(cs) || 0;
+  if (aliveFn()) cycle.kick();
+}
+
+/**
+ * 当前冰原阶段（投影优先，回落自订 22072 副本；两路皆缺回 null=无从判定）。
+ * @returns {number|null}
+ */
+function stageNow() {
+  var wi = gameData.cq26WlInfo();
+  if (wi && wi.curStage != null) return wi.curStage;
+  return pushWlStage;
 }
 
 // ── 当日已打表持久化（同 train.js 的每日表口径：回读成功才写，避免覆盖丢账）──
@@ -276,7 +405,7 @@ export function candidateBeasts(rows, nowSec) {
 
 /**
  * 纯函数：候选分区 → 本轮可打队列（不读模块态，闸门全部显式传参）。
- * 逐点闸序：当日已打 → 冷却 → 连续被拒当日拉黑。
+ * 逐点闸序：当日已打 → 冷却 → 连续被拒当日拉黑 → FIGHTING 地块证据（false 才挡，null=无证据放行）。
  * @param {Array<{idx:number,endTime:number}>} cands candidateBeasts 产出
  * @param {object} g 闸门入参
  * @param {number} [g.now] Date.now() 基准
@@ -284,6 +413,7 @@ export function candidateBeasts(rows, nowSec) {
  * @param {Object<number,number>} [g.coolUntil] idx → 冷却到期毫秒
  * @param {Object<number,number>} [g.rejectCount] idx → 连续被拒次数
  * @param {number} [g.maxReject] 达此次数当日拉黑
+ * @param {function(number):boolean|null} [g.fighting] idx → 317 地块 FIGHTING 三态（仅 false 拦）
  * @returns {{ready:Array<{idx:number,endTime:number}>, blocked:Array<{idx:number,reason:string}>}}
  */
 export function pickBeasts(cands, g) {
@@ -293,6 +423,7 @@ export function pickBeasts(cands, g) {
   var rej = o.rejectCount || {};
   var maxRej = o.maxReject == null ? MAX_REJECT : o.maxReject;
   var isDone = o.isDone;
+  var fighting = o.fighting;
   var ready = [];
   var blocked = [];
   for (var i = 0; i < (cands || []).length; i++) {
@@ -308,6 +439,12 @@ export function pickBeasts(cands, g) {
     }
     if ((rej[c.idx] || 0) >= maxRej) {
       blocked.push({ idx: c.idx, reason: 'blacklisted' });
+      continue;
+    }
+    // 源码攻打按钮闸（FIGHTING && 未过期）：有确凿「不在攻击窗」证据才拦——攻击窗随 timeIndex 轮换，
+    //   白撞 2125 是确定性拒绝（分区 OPENING ≠ 熊可打），不能烧拒绝/拉黑配额，等 901/10018 边沿再打。
+    if (fighting && fighting(c.idx) === false) {
+      blocked.push({ idx: c.idx, reason: 'not-fighting' });
       continue;
     }
     ready.push({ idx: c.idx, endTime: c.endTime });
@@ -411,6 +548,22 @@ async function cyclePass() {
     return cfg.activeMs;
   }
   rolloverState(nowSec);
+  // 阶段闸（22072 `curStage`，投影优先/自订副本回落）：CAN_OPEN(1) 是唯一可出现 FIGHTING 巨熊的开荒态。
+  //   实录 12-25 首刷 22:10：WL 未开轮时游戏侧 2111 即被确定性回 `common_159995`（curStage=0），
+  //   连「首刷后连挂连撞 3 发」都是这条空转链——故 null/0/2/3 一律长睡零请求，等 22072 推单边沿唤醒。
+  var stage = stageNow();
+  if (stage !== WL_STAGE_CAN_OPEN) {
+    if (stage != null && stageAnnounced !== stage) {
+      stageAnnounced = stage;
+      log.info(
+        'wasteland stage=%d (%s) — beast leg suspended until 开荒期 opens.',
+        stage,
+        stage === WL_STAGE_NOT_OPEN ? '未开放' : stage === WL_STAGE_ENDED ? '已结束' : '未开轮',
+      );
+    }
+    return cfg.idleMs;
+  }
+  stageAnnounced = null;
   // 回读完成闸：当日已打表读盘成功前不出写请求（避免页面重载后重复撞同一只）
   if (!loaded) return cfg.activeMs;
   await ensureScan(nowSec);
@@ -421,10 +574,13 @@ async function cyclePass() {
     },
     coolUntil: coolUntil,
     rejectCount: rejectCount,
+    fighting: function (idx) {
+      return tileFighting(idx, nowSec);
+    },
   });
   if (!picked.ready.length) {
     var cooling = picked.blocked.some(function (b) {
-      return b.reason === 'cooling';
+      return b.reason === 'cooling' || b.reason === 'not-fighting';
     });
     log.debug(
       'no attackable beast. cands=%d blocked=%s',
@@ -567,13 +723,20 @@ async function attackBeast(c) {
   }
   var d = parseData(ret.data) || {};
   if (!d.isOk) {
-    // 应答成形但 isOk 非真：本场已无增量伤害（重复攻打/窗口尾），按「同一只每天一次」记为当日已打，不再撞
-    markDone(c.idx);
-    log.info(
-      '2125 no incremental damage (isOk=%s), mark done today. idx=%d',
-      String(d.isOk),
-      c.idx,
-    );
+    // 应答成形但 isOk 非真。两种语义必须分开：
+    //   ① 317 地块镜像确认此刻 FIGHTING ⇒ 真是「本场已无增量伤害」，按「同一只每天一次」记当日已打；
+    //   ② 无 FIGHTING 证据（不在巨熊图，2111 分区轴放行后服务器按攻打按钮判据拒）⇒ 属可自愈的时机拒绝，
+    //      走冷却/连拒账，**绝不 markDone**——否则一次时机白撞就把当天所有后续攻击窗整只烧掉（同类 param-error 病灶）。
+    if (tileFighting(c.idx, Math.floor(gameData.serverTime() || 0)) === true) {
+      markDone(c.idx);
+      log.info(
+        '2125 no incremental damage (isOk=%s, FIGHTING confirmed), mark done today. idx=%d',
+        String(d.isOk),
+        c.idx,
+      );
+      return;
+    }
+    noteReject(c, ret, ' (isOk=0 without FIGHTING tile evidence)');
     return;
   }
   markDone(c.idx);
@@ -595,17 +758,19 @@ async function attackBeast(c) {
  * 单次留冷却自愈，连续 MAX_REJECT 次当日拉黑该分区（防逐拍重发刷屏）。
  * @param {{idx:number}} c 候选
  * @param {object} ret Ret{code,data}
+ * @param {string} [tag] 日志尾缀（如 isOk=0 无地块证据的区分标注）
  */
-function noteReject(c, ret) {
+function noteReject(c, ret, tag) {
   var n = (rejectCount[c.idx] = (rejectCount[c.idx] || 0) + 1);
   coolUntil[c.idx] = Date.now() + REJECT_COOL_MS;
   log.info(
-    '2125 rejected. idx=%d code=%s reason=%s streak=%d%s',
+    '2125 rejected. idx=%d code=%s reason=%s streak=%d%s%s',
     c.idx,
     ret ? ret.code : 'unknown',
     rejectText(ret),
     n,
     n >= MAX_REJECT ? ' (blacklisted today)' : '',
+    tag || '',
   );
 }
 
@@ -716,14 +881,14 @@ function normalizeCfg(c) {
 // ── 注册 ──────────────────────────────────────────────────────────────
 // 协议常量导出面：供离线 replay 对拍 manifest（scripts/verify-manifests/cq26-wl-beast.mjs）import，
 //   守住「判据与 feat 共用同一份字典、不另起炉灶」红线（同 radar-task.js 的 export 口径）。
-export { CMD_ATTACK, CMD_INFO, CMD_WORLD_INFO, POINT_TYPE_BEAST };
+export { CMD_ATTACK, CMD_INFO, CMD_WORLD_INFO, CMD_MAP_POINTS, PUSH_TILE, POINT_TYPE_BEAST };
 
 reactor.register({
   id: FEAT_ID,
   label: '冰原巨熊',
   storageKey: 'pocketcc.feat.cq26_wl_beast',
-  // dataCenter 硬依赖（serverTime 是过期闸基准）；发现/攻打全走主动 2111/2125，不摸控制器 ⇒ 无 cq26WasteLand 依赖
-  symbols: ['dataCenter'],
+  // dataCenter 硬依赖（serverTime 是过期闸基准）；阶段闸读 cq26WlInfo()（22072 投影，缺控制器符号时回 null 不拦）
+  symbols: ['dataCenter', 'cq26WasteLand?'],
   // 发现腿走 2111 全分区快照（活动面板/内存即可得）⇒ 不必身处冰原图，base/world 皆可自动打（用户①）
   places: ['base', 'world'],
   kinds: ['homeland'],

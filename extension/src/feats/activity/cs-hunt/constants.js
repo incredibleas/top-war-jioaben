@@ -32,7 +32,11 @@ export const REQ_TEAM_APPLY_OR_CANCEL = 7522;
 export const REQ_TEAM_APPLY_OP = 7523;
 /** @type {number} CROSS_TREASURE_TEAM_KICK_MEMBER：踢人 */
 export const REQ_TEAM_KICK_MEMBER = 7524;
-/** @type {number} CROSS_TREASURE_TEAM_DISMISS：解散 */
+/**
+ * @type {number} CROSS_TREASURE_TEAM_DISMISS：队长解散本队，req `{uid:<Int64 队长本人>}`（体内无 teamId）。
+ * 报文实证用户实抓 20261017（逐键见 feat-夺宝奇兵.md §7525）；resp `{header:{ts,s}}`，s=0 成功。
+ * uid 语义在「队长解散自己队」场景下两种解读（发起者自身 / 被解散队的队长）归一为 self，引擎仅在该场景发。
+ */
 export const REQ_TEAM_DISMISS = 7525;
 /** @type {number} CROSS_TREASURE_TEAM_LIST：可加入队伍列表，req 仅 `{header:{}}` */
 export const REQ_TEAM_LIST = 7526;
@@ -162,6 +166,7 @@ export const REQ_FIELD = {
   [REQ_TEAM_CREATE]: 'crossTreasureTeamCreate',
   [REQ_TEAM_APPLY_OR_CANCEL]: 'crossTreasureTeamApplyOrCancel',
   [REQ_TEAM_APPLY_OP]: 'crossTreasureTeamApplyOp',
+  [REQ_TEAM_DISMISS]: 'crossTreasureTeamDismiss',
   [REQ_MARCH_START]: 'crossTreasureMarchStart',
   [REQ_TEAM_APPLY_LIST]: 'crossTreasureTeamApplyList',
   [REQ_SEARCH_TEAM_LIST]: 'crossTreasureSearchTeamList',

@@ -1,12 +1,16 @@
 /**
  * activity/city-award · 可领判定（纯函数，单测直驱）。
  *
- * 对齐官方 subpack/ActivityWorldCityAwardNode：
- *   can_receive_uid_list  → 可领城市玩家 uid 列表（服务端权威）
- *   reward_received_list  → 已领 uid 列表
- *   可领 = can − recv；paramData.allAwardCount > 0 时再受「已领数 < 上限」约束。
- * 三个复用活动只有胜利庆典额外要求 extra.state===3（组件由 createActDragonkingDuelAwardNode 挂载时先判结算态），
- * 军事演习 / 势力检阅 无结算态判据，只认差集。
+ * 对齐官方 subpack/ActivityWorldCityAwardNode，组件被两类协议家族复用：
+ *   ① 9657 家族（城市庆典宝箱本体）：胜利庆典 DragonKingDuel / 军事演习 JMFirstPart /
+ *      势力检阅 ActReviewTroops，已领列表 extra.reward_received_list；
+ *   ② 9605 家族（芯片祝福 CHIP_BLESSING）：同组件同 can 名单，已领列表
+ *      extra.happy_reward_received_list，领取走 MECHA_CHIP_OVER_CLOCK_GET_HAPPY_REWARD
+ *      （报文实证 dashcam-rec-20261228T000000）。
+ * 家族按 extra 形态签名判定：带 can_receive_uid_list 且带 happy_reward_received_list → chip，
+ * 只带 can → city；两者皆无 → 不归本框架。
+ * 可领 = can − recv；paramData.allAwardCount > 0 时再受「已领数 < 上限」约束。
+ * 胜利庆典额外要求 extra.state===3（组件挂载时先判结算态），其余活动只认差集。
  */
 import { SHOW_UI_TYPE_KING_DUEL } from './constants.js';
 
@@ -26,29 +30,49 @@ function uidList(v) {
 }
 
 /**
- * 是否本框架负责的活动：按服务器数据契约的「形态签名」识别，不维护 showUiType 白名单。
+ * 领取协议家族：按服务器数据契约的「形态签名」识别，不维护 showUiType 白名单。
  *
  * 城市庆典组件（ActivityWorldCityAwardNode）的活动由服务端在 extra 里下发
- * can_receive_uid_list（可领城市 uid 列表）与 reward_received_list（已领列表），
- * 领取统一走 9657。两段真人录制共 1226 次 841 快照里，带该签名的活动只有
- * DragonKingDuel，其余 28 种 showUiType 均无此字段；同构活动（现役的 JMFirstPart /
- * ActReviewTroops 与未来新活动）按签名自动纳入，无需改代码加白名单。
- *
- * 排除芯片祝福（CHIP_BLESSING）：其领奖节点也读同名 can_receive_uid_list，但走
- * MECHA_CHIP_OVER_CLOCK_GET_HAPPY_REWARD 协议、已领列表是 happy_reward_received_list，
- * 不属于 9657 家族（录制里它从不下发 can 字段，此判据为双保险）。
+ * can_receive_uid_list（可领城市 uid 列表）+ 家族各自的已领列表；同构新活动按签名
+ * 自动纳入，无需改代码加白名单。
+ *   - 'chip'：带 happy_reward_received_list → 9605（芯片祝福家族）；
+ *   - 'city'：只带 reward_received_list（或两者皆缺）→ 9657（城市庆典家族）；
+ *   - null：不带 can_receive_uid_list，不归本框架。
  *
  * @param {object} activity 活动对象
- * @returns {boolean}
+ * @returns {'chip'|'city'|null}
  */
-export function isCityAwardActivity(activity) {
+export function awardFamily(activity) {
   const extra = activity && activity.extra;
-  if (!extra || !Array.isArray(extra.can_receive_uid_list)) return false;
-  return !Array.isArray(extra.happy_reward_received_list);
+  if (!extra || !Array.isArray(extra.can_receive_uid_list)) return null;
+  return Array.isArray(extra.happy_reward_received_list) ? 'chip' : 'city';
 }
 
 /**
- * 每人可领城市数上限：官方从挂载参数 paramData.allAwardCount 读，三活动挂载时都没传（=0 无上限）；
+ * 是否本框架负责的活动（9657/9605 任一家族，含未来同构活动）。
+ * @param {object} activity 活动对象
+ * @returns {boolean}
+ */
+export function isAwardFamilyActivity(activity) {
+  return awardFamily(activity) !== null;
+}
+
+/**
+ * 该活动的已领列表（按家族取字段）。
+ * @param {object} activity 活动对象
+ * @returns {string[]}
+ */
+function receivedUids(activity) {
+  const extra = (activity && activity.extra) || {};
+  return uidList(
+    awardFamily(activity) === 'chip'
+      ? extra.happy_reward_received_list
+      : extra.reward_received_list,
+  );
+}
+
+/**
+ * 每人可领城市数上限：官方从挂载参数 paramData.allAwardCount 读，已知活动挂载时都没传（=0 无上限）；
  * 兼容把参数平铺到活动对象的未来形态，两处都认，非法值回 0。
  * @param {object} activity 活动对象
  * @returns {number} 0=无上限
@@ -82,12 +106,18 @@ export function kingDuelSettled(activity) {
  * @returns {string[]} 可领 uid 列表；不可领时为空数组
  */
 export function collectTargets(activity) {
-  if (!isCityAwardActivity(activity)) return [];
-  if (activity.showUiType === SHOW_UI_TYPE_KING_DUEL && !kingDuelSettled(activity)) return [];
-  const extra = activity.extra || {};
-  const can = uidList(extra.can_receive_uid_list);
+  const family = awardFamily(activity);
+  if (!family) return [];
+  if (
+    family === 'city' &&
+    activity.showUiType === SHOW_UI_TYPE_KING_DUEL &&
+    !kingDuelSettled(activity)
+  ) {
+    return [];
+  }
+  const can = uidList(activity.extra.can_receive_uid_list);
   if (!can.length) return [];
-  const recv = uidList(extra.reward_received_list);
+  const recv = receivedUids(activity);
   const limit = awardUpperLimit(activity);
   if (limit > 0 && recv.length >= limit) return [];
   const recvSet = new Set(recv);
@@ -99,14 +129,14 @@ export function collectTargets(activity) {
 }
 
 /**
- * 权威快照里该 uid 是否已记为领取（确认退避清账用）。
+ * 权威快照里该 uid 是否已记为领取（确认退避清账用，按家族取已领列表）。
  * @param {object} activity 活动对象
  * @param {string|number} uid 城市玩家 uid
  * @returns {boolean}
  */
 export function isReceived(activity, uid) {
-  const recv = uidList(activity && activity.extra && activity.extra.reward_received_list);
-  return recv.indexOf(String(uid)) >= 0;
+  if (!isAwardFamilyActivity(activity)) return false;
+  return receivedUids(activity).indexOf(String(uid)) >= 0;
 }
 
 /**

@@ -44,6 +44,7 @@ import {
   SCAN_WIDTH,
   SCAN_Y_OFFSET,
   ZONE_MEMO_TTL_MS,
+  ZONE_FAIL_MEMO_TTL_MS,
 } from './constants.js';
 
 /** @type {ReturnType<createLog>} */
@@ -64,6 +65,11 @@ var boardInFlight = null;
  * 分区精扫缓存，键 `mSid_showNum`；`stealable=false` 即「该区本轮无目标」黑名单（TTL 内不再重扫）
  */
 var memo = Object.create(null);
+/**
+ * @type {Object<string, {code:*, at:number}>} 精扫**整体失败**区的短记账（`ZONE_FAIL_MEMO_TTL_MS`）：
+ *   失败区不写 memo，旧口径下每拍（20~30s）都会对同一区重撞 1×2120+2×901；`CODE_NOT_SENT` 不记账。
+ */
+var failMemo = Object.create(null);
 /**
  * @type {Object<string, Promise<object>>} 同区精扫在途合流：采集腿与协助腿吃的是同一批本服分区，
  *   不合并会让两条腿各发一遍 1×2120 + 2×901（`getZoneAnchor` 的 `isSending` 只挡 2120 那一瞬）。
@@ -90,6 +96,7 @@ export function reset() {
   boardAt = 0;
   boardInFlight = null;
   memo = Object.create(null);
+  failMemo = Object.create(null);
   scanInFlight = Object.create(null);
   memoSeq++;
 }
@@ -287,7 +294,7 @@ export async function getZoneAnchor(net, zone) {
 
 // ── L2：矿点精扫（901 双窗）──────────────────────────────────────────────
 /**
- * 精扫**单个**分区：memo TTL 内直接回缓存，否则 1×2120 + 2×901 后写入 memo。
+ * 精扫**单个**分区：成功 memo / 失败短账 TTL 内直接回缓存，否则 1×2120 + 2×901 后写入对应表。
  * 两窗 = 锚点居中 + `y - SCAN_Y_OFFSET`（单帧只在 y 向漏底部约 34 格，两帧即满覆盖；x 向偏移实测零新增）。
  * 第二窗失败不否决第一窗（已拿到的点照常入缓存，只是覆盖率打折 —— 采样口径见 §3.5 的覆盖率实证）。
  * @param {object} net 已安装 net
@@ -304,6 +311,10 @@ export async function scanZone(net, zone, g) {
   if (hit && now - hit.scannedAt < ZONE_MEMO_TTL_MS) {
     return { ok: true, code: 0, fromMemo: true, joined: false, entry: hit, key: key };
   }
+  var f = failMemo[key];
+  if (f && now - f.at < ZONE_FAIL_MEMO_TTL_MS) {
+    return { ok: false, code: f.code, fromMemo: false, joined: false, entry: null, key: key };
+  }
   if (scanInFlight[key]) return Object.assign({}, await scanInFlight[key], { joined: true });
   var seq = memoSeq;
   var p = doScanZone(net, zone, g, key, seq);
@@ -313,6 +324,19 @@ export async function scanZone(net, zone, g) {
   } finally {
     if (scanInFlight[key] === p) delete scanInFlight[key];
   }
+}
+
+/**
+ * 记一笔「本区精扫整体失败」短账（`ZONE_FAIL_MEMO_TTL_MS` 内 scanZone 直接回拒、零出网）。
+ * `CODE_NOT_SENT`（在途闸门/未发出）与 reset 后旧代际的失败都不记——前者不是服务器拒绝，
+ *   后者属于上一个会话，不能污染新缓存。
+ * @param {string} key zoneKey 产出
+ * @param {*} code 失败码
+ * @param {number} seq 发起时的 memo 代际
+ */
+function noteScanFail(key, code, seq) {
+  if (code === CODE_NOT_SENT || seq !== memoSeq) return;
+  failMemo[key] = { code: code, at: Date.now() };
 }
 
 /**
@@ -327,6 +351,7 @@ export async function scanZone(net, zone, g) {
 async function doScanZone(net, zone, g, key, seq) {
   var anchor = await getZoneAnchor(net, zone);
   if (!anchor.ok) {
+    noteScanFail(key, anchor.code, seq);
     return { ok: false, code: anchor.code, fromMemo: false, joined: false, entry: null, key: key };
   }
   // 逐字 docs §3.5 实证 `k=wkid`；两路 wkid 都拿不到时退回本服号（游戏同款 `t.k || UserData.ServerId`，
@@ -362,11 +387,15 @@ async function doScanZone(net, zone, g, key, seq) {
     }
   }
   if (!points.length && code) {
+    noteScanFail(key, code, seq);
     return { ok: false, code: code, fromMemo: false, joined: false, entry: null, key: key };
   }
   var entry = { points: points, scannedAt: Date.now(), stealable: true, hit: false };
   // 中途发生过 reset（pause / 停用）⇒ 这份结果照常返回，但不种进新会话的缓存
-  if (seq === memoSeq) memo[key] = entry;
+  if (seq === memoSeq) {
+    memo[key] = entry;
+    delete failMemo[key];
+  }
   log.debug('%d zone scanned. zone=%s points=%d k=%d', CMD_WORLD_INFO, key, points.length, winK);
   return { ok: true, code: 0, fromMemo: false, joined: false, entry: entry, key: key };
 }

@@ -548,6 +548,7 @@
                                 <th>战力</th>
                                 <th class="num">初始票</th>
                                 <th class="num">初始信标</th>
+                                <th class="ctr">陪跑</th>
                                 <th class="ctr">允许主跑</th>
                                 <th></th>
                             </tr>
@@ -644,7 +645,7 @@
                         </tr>
                         <tr>
                             <td>陪跑</td>
-                            <td>非主跑全程陪跑，不耗票、不耗信标。</td>
+                            <td>非主跑全程陪跑，不耗票、不耗信标。勾选成员表「陪跑」角色后，该成员不参与排班：生成器不会安排其主跑，也不进入自然票台账与告警；其余成员照常排班。</td>
                         </tr>
                     </tbody>
                 </table>
@@ -750,8 +751,9 @@
                 return i;
             });
         }
-        /* 该成员是否可在第 si 场主跑：allowMain 含 si 才行（缺省全含 = 不限） */
+        /* 该成员是否可在第 si 场主跑：陪跑角色不参与排班；否则 allowMain 含 si 才行（缺省全含 = 不限） */
         function canMain(p, si) {
+            if (!p || p.escort) return false;
             return Array.isArray(p.allowMain) ? p.allowMain.indexOf(si) >= 0 : true;
         }
         /* 第 si 场允许的主跑人数上限：设置区可逐场调，缺省沿用既定值 */
@@ -795,6 +797,7 @@
                 power: String(p.power || "").trim(),
                 tickets: num(p.tickets),
                 beacons: num(p.beacons),
+                escort: !!p.escort,
                 allowMain: allow
             };
         }
@@ -923,6 +926,19 @@
             if (!Array.isArray(p) || p.length !== SESSIONS.length) return null;
             return p;
         }
+        /* 把某个成员从全部队伍的计划槽里摘掉：只动这一人，保留其余手改 */
+        function dropFromPlans(pid) {
+            Object.keys(state.plans).forEach(function (t) {
+                var plan = state.plans[t];
+                if (!Array.isArray(plan)) return;
+                plan.forEach(function (slot) {
+                    if (!Array.isArray(slot)) return;
+                    for (var i = slot.length - 1; i >= 0; i--) {
+                        if (slot[i] && slot[i].id === pid) slot.splice(i, 1);
+                    }
+                });
+            });
+        }
 
         /* ====================== 页签 ====================== */
         function initTabs() {
@@ -997,7 +1013,8 @@
             { k: "branch", type: "select", cls: "w-branch", th: "军种", opts: BRANCHES },
             { k: "power", type: "text", cls: "w-sm", th: "战力" },
             { k: "tickets", type: "number", cls: "", th: "初始票" },
-            { k: "beacons", type: "number", cls: "", th: "初始信标" }
+            { k: "beacons", type: "number", cls: "", th: "初始信标" },
+            { k: "escort", type: "check", cls: "", th: "陪跑" }
         ];
         function renderMembers() {
             var tb = document.querySelector("#memberTable tbody");
@@ -1018,7 +1035,9 @@
                             c.th +
                             '"';
                         var ctl;
-                        if (c.type === "select" || c.type === "team") {
+                        if (c.type === "check") {
+                            ctl = '<input type="checkbox"' + common + (v ? " checked" : "") + " />";
+                        } else if (c.type === "select" || c.type === "team") {
                             /* 队伍列：从队伍登记表取选项（新队靠上方“+ 添加队伍”先登记）；军种列：固定枚举。
                                非 team 列保留「未填」空项，避免空值被下拉默认选中第一项顶掉 */
                             var opts;
@@ -1050,7 +1069,7 @@
                         } else {
                             ctl = '<input type="' + c.type + '"' + common + ' value="' + esc(v) + '" />';
                         }
-                        return '<td class="' + (c.type === "number" ? "num" : "") + '">' + ctl + "</td>";
+                        return '<td class="' + (c.type === "number" ? "num" : c.type === "check" ? "ctr" : "") + '">' + ctl + "</td>";
                     }).join("");
                     /* 允许主跑场次：未限→“全部”；部分→“N/9”；一个未选→“不可主跑” */
                     var allowN = Array.isArray(p.allowMain) ? p.allowMain.length : SESSIONS.length;
@@ -1074,13 +1093,20 @@
                     var p = byId(el.dataset.pid);
                     if (!p) return;
                     var k = el.dataset.pk;
-                    p[k] = k === "tickets" || k === "beacons" ? num(el.value) : el.value.trim();
+                    p[k] = el.type === "checkbox" ? el.checked : k === "tickets" || k === "beacons" ? num(el.value) : el.value.trim();
+                    /* 标记陪跑：立即从现有计划里摘掉这一人，其余手改保留 */
+                    if (k === "escort" && p.escort) dropFromPlans(p.id);
                     save();
                     /* 换队：旧队可能变空队、新队计划需重建，整表重排 */
                     if (k === "team") {
                         syncTeams();
                         renderMembers();
                         regenAll(false);
+                        return;
+                    }
+                    if (k === "escort") {
+                        renderMembers();
+                        renderAll();
                         return;
                     }
                     renderTeamSummary();
@@ -1120,10 +1146,12 @@
                     var tk = 0;
                     var bc = 0;
                     var ok = 0;
+                    var escN = 0;
                     ps.forEach(function (p) {
                         tk += p.tickets;
                         bc += p.beacons;
-                        if (p.beacons >= th) ok += p.beacons;
+                        if (p.escort) escN++;
+                        else if (p.beacons >= th) ok += p.beacons;
                     });
                     var marks = {};
                     ps.forEach(function (p) {
@@ -1148,6 +1176,7 @@
                         "（≥门槛可用 " +
                         ok +
                         "）" +
+                        (escN ? " · 陪跑 " + escN + " 人" : "") +
                         (pairTxt.length ? " · " + pairTxt.join("/") : "") +
                         "</span>"
                     );
@@ -1237,7 +1266,7 @@
             if (!p) return;
             allowDlgPid = pid;
             var cur = Array.isArray(p.allowMain) ? p.allowMain : allSessions();
-            document.getElementById("allowDlgTitle").textContent = (p.name || "新成员") + " · 允许主跑的场次";
+            document.getElementById("allowDlgTitle").textContent = (p.name || "新成员") + " · 允许主跑的场次" + (p.escort ? "（当前为陪跑角色，不参与排班）" : "");
             document.getElementById("allowDlgSess").innerHTML = SESSIONS.map(function (s, si) {
                 return (
                     '<label><input type="checkbox" value="' +
@@ -1365,7 +1394,7 @@
             }
             var cfg = S();
             var st = players.map(function (p) {
-                return { id: p.id, name: p.name, mark: p.mark, bal: Math.min(cfg.capNatural, p.tickets), bea: p.beacons, last: -1, allowMain: p.allowMain };
+                return { id: p.id, name: p.name, mark: p.mark, bal: Math.min(cfg.capNatural, p.tickets), bea: p.beacons, last: -1, allowMain: p.allowMain, escort: p.escort };
             });
             var byId2 = {};
             st.forEach(function (x) {
@@ -1459,7 +1488,7 @@
         function greedySlots(players, forceNight) {
             var cfg = S();
             var st = players.map(function (p) {
-                return { id: p.id, name: p.name, mark: p.mark, bal: Math.min(cfg.capNatural, p.tickets), bea: p.beacons, last: -1, allowMain: p.allowMain };
+                return { id: p.id, name: p.name, mark: p.mark, bal: Math.min(cfg.capNatural, p.tickets), bea: p.beacons, last: -1, allowMain: p.allowMain, escort: p.escort };
             });
             var slots = SESSIONS.map(function () {
                 return [];
@@ -1909,6 +1938,7 @@
                 warn.push({ si: si, id: id, lv: lv, text: text });
             };
             players.forEach(function (p) {
+                if (p.escort) return; // 陪跑不参与排班，不产生票/标告警
                 canon.rows[p.id].forEach(function (r) {
                     var si = r.si; // -1 = 周期结束行
                     if (r.over > 0) push(si, p.id, "bad", "自然票超发 " + r.over + " 张（本场可用 " + r.avail + "）");
@@ -2022,7 +2052,11 @@
             };
             return (async function () {
                 for (var i = 0; i < ts.length; i++) {
-                    var plan = await generateTeamPlan(teamPlayers(ts[i]), ctx);
+                    /* 陪跑成员不参与排班：生成器只用可排班成员，计划里也就不会出现他们 */
+                    var sched = teamPlayers(ts[i]).filter(function (p) {
+                        return !p.escort;
+                    });
+                    var plan = await generateTeamPlan(sched, ctx);
                     if (plan == null || ctx.cancelled()) return false;
                     out[ts[i]] = plan;
                 }
@@ -2294,10 +2328,21 @@
                 totRuns += a.totals.runs;
                 totWarn += a.warn.length;
                 var body = a.players
+                    .filter(function (p) {
+                        return !p.escort;
+                    })
                     .map(function (p) {
                         return ledgerRows(a, p);
                     })
                     .join("");
+                var escorts = a.players
+                    .filter(function (p) {
+                        return p.escort;
+                    })
+                    .map(function (p) {
+                        return p.name || "新成员";
+                    });
+                var escortHint = escorts.length ? '<p class="hint">陪跑（不参与排班，不计台账）：' + esc(escorts.join("、")) + "</p>" : "";
                 var warnHtml = a.warn.length
                     ? a.warn
                         .map(function (w) {
@@ -2322,6 +2367,7 @@
                     '<div class="card"><h2>' +
                     esc(t) +
                     " 自然票台账</h2>" +
+                    escortHint +
                     '<div class="tbl-wrap"><table><thead><tr><th>成员</th><th class="c-sess">场次</th><th class="num">期初</th><th class="num">回票</th><th class="num">溢出</th><th class="num">可用</th><th class="num">自然票</th><th class="num">信标</th><th class="num">期末票</th><th class="num">剩标</th><th class="c-flag">提示</th></tr></thead><tbody>' +
                     body +
                     "</tbody></table></div>" +
@@ -2416,7 +2462,9 @@
                         .map(function (p) {
                             var entries = personalEntriesFor(a, p.id);
                             var sessHtml;
-                            if (!entries.length) {
+                            if (p.escort) {
+                                sessHtml = '<span class="hint">陪跑：不参与排班</span>';
+                            } else if (!entries.length) {
                                 sessHtml = '<span class="hint">本周期未安排主跑</span>';
                             } else {
                                 sessHtml = entries
@@ -2439,6 +2487,7 @@
                             return (
                                 '<tr><td class="c-name">' +
                                 esc(p.name || "新成员") +
+                                (p.escort ? ' <span class="tag dim">陪跑</span>' : "") +
                                 '</td><td class="num">' +
                                 entries.length +
                                 "</td><td>" +

@@ -4,6 +4,7 @@
  * 口径（§3.5）：队列行为主体，每行 = 一支预设队（0 单兵 / 1–8 战斗预设）+ 1号–N号方舟多选；
  * 派兵走 902 `marchType=41`，只在该方舟场次窗口「开战前 advanceSec ～ 战斗结束」内派；
  * 状态完全由 856 只读投影重建：占位（type 41 + 目标坐标命中方舟）→ 驻守；投影消失/返程 → 行空闲；
+ * 投影读走 march 快照（856 播种 + 10019 边沿 + 8s TTL 兑底，稳态零发包），快节拍 ARK_TICK_JITTER 随机化；
  * `perRound` 每场结束（争夺间隙）主动 904 撤回、等投影确认回城再派下一座；`onReturn` 只等自然回城改派；
  * 无空名额时 `recallFarm` 勾选才撤 1 条普通田（不撤中立区/遗迹田）。不加速、不做百分比补兵/战力阈值召回。
  * liveReady 为假时零定时器零发包（测试注入）。
@@ -15,14 +16,24 @@ import {
   ARK_FOLLOWUP_MS,
   ARK_IDLE_MS,
   ARK_MAX_SLEEP_MS,
+  ARK_POS_TTL_MS,
   ARK_RECALL_RETRY_MS,
   ARK_RETRY_MS,
   ARK_TICK_MS,
+  ARK_TICK_JITTER,
   ARK_ADVANCE_SEC,
+  CMD_KVK_SMALL_MAP_INFO,
   CMD_MARCH_WORLD_POINT,
   MARCH_TYPE_TO_KVK_WORLD_BUILD,
 } from './constants.js';
 import * as logic from './logic.js';
+
+/** 快节拍随机时长（ARK_TICK_JITTER 区间内均匀取整毫秒）：消除定频唤醒的机振指纹 */
+function arkTickDelay() {
+  var lo = ARK_TICK_JITTER[0];
+  var hi = ARK_TICK_JITTER[1];
+  return lo + Math.floor(Math.random() * (hi - lo + 1));
+}
 
 export class ArkFightEngine {
   constructor(env) {
@@ -33,16 +44,20 @@ export class ArkFightEngine {
     /** @type {object[]} 最近一次派生的方舟目录（状态卡/地图共用） */
     this.arks = [];
     this.reason = '';
-    /** @type {Object<number,{marchId:string,arkNo:number,at:number,miss?:number}>} 预设 → 在外行军 */
+    /** @type {Object<number,{preset:number,marchId:string,arkNo:number,at:number,miss?:number}>} 行序号 → 在外行军（单兵可多行，不能用 preset 做行身份） */
     this.out = {};
     /** @type {Object<string,number>} marchId → 上次 904 时刻（限频，防重复刷） */
     this.recalled = {};
-    /** @type {Object<number,number>} 预设 → 上次派驻序号（轮换基线） */
+    /** @type {Object<number,number>} 行序号 → 上次派驻序号（轮换基线） */
     this.lastArk = {};
     this._wakeAt = 0;
     this._cycle = null;
     this._offHome = null;
     this._tickInFlight = false;
+    /** @type {Map<string,{x:number,y:number}>|null} 1461 服务器建筑位（方舟 tile 权威源） */
+    this._arkPos = null;
+    /** @type {number} 上次 1461 成功取数时刻（ms） */
+    this._arkPosAt = 0;
   }
 
   isLiveReady() {
@@ -150,12 +165,6 @@ export class ArkFightEngine {
       } catch (e) {}
     }
     return 0;
-  }
-
-  _rowByPreset(preset) {
-    var rows = this.cfg.rows || [];
-    for (var i = 0; i < rows.length; i++) if (rows[i].preset === preset) return rows[i];
-    return null;
   }
 
   _ensureCycle() {
@@ -273,12 +282,12 @@ export class ArkFightEngine {
   async tickOnce() {
     if (this._tickInFlight) {
       this.log.debug('tick already in flight, skip.');
-      return ARK_TICK_MS;
+      return arkTickDelay();
     }
     this._tickInFlight = true;
     try {
       var delay = await this._runTick();
-      this._wakeAt = this.now() + (delay > 0 ? delay : ARK_TICK_MS);
+      this._wakeAt = this.now() + (delay > 0 ? delay : arkTickDelay());
       return this._afterTickDelay(delay);
     } catch (err) {
       this._note('tick-error');
@@ -305,11 +314,16 @@ export class ArkFightEngine {
    * @param {Map<string,object>} occ 坐标 → 行军
    */
   _reconcileOut(arks, occ) {
-    var presets = Object.keys(this.out);
-    for (var i = 0; i < presets.length; i++) {
-      var preset = presets[i];
-      var e = this.out[preset];
+    var rows = this.cfg.rows || [];
+    var keys = Object.keys(this.out);
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      var e = this.out[key];
       if (!e) continue;
+      if (!rows[+key]) {
+        delete this.out[key];
+        continue;
+      }
       if (!e.marchId) {
         // 902 应答没给 marchId：等投影出现该坐标上的行军再绑 id；连续两拍没有视为没派出去
         var arkSeen = logic.arkByNo(arks, e.arkNo);
@@ -319,43 +333,56 @@ export class ArkFightEngine {
           e.miss = 0;
         } else {
           e.miss = (e.miss || 0) + 1;
-          if (e.miss >= 2) delete this.out[preset];
+          if (e.miss >= 2) delete this.out[key];
         }
         continue;
       }
       var arkE = logic.arkByNo(arks, e.arkNo);
       if (!arkE || !occ.has(logic.arkKey(arkE))) {
         // 投影已无该队（回城/被打出/被撤）：行恢复空闲，交由下一拍按时间窗重派
-        delete this.out[preset];
+        delete this.out[key];
       }
     }
     // 认领：投影里未被内存映射认领的方舟行军（刷新后 out 为空时按行序恢复归属，防重复派兵）
     var claimed = {};
-    var keys = Object.keys(this.out);
+    keys = Object.keys(this.out);
     for (var c = 0; c < keys.length; c++) {
       var id = this.out[keys[c]] && this.out[keys[c]].marchId;
       if (id) claimed[id] = true;
     }
-    var free = (this.cfg.rows || []).filter(function (r) {
-      return !(r.preset in this.out);
-    }, this);
+    var free = [];
+    for (var f = 0; f < rows.length; f++) {
+      if (!(f in this.out)) free.push({ idx: f, row: rows[f] });
+    }
     for (var a = 0; a < arks.length; a++) {
       var ark = arks[a];
       var m = occ.get(logic.arkKey(ark));
       if (!m || claimed[m.id] || !free.length) continue;
       var idx = -1;
       for (var r = 0; r < free.length; r++) {
-        if (free[r].arks.indexOf(ark.no) !== -1) {
+        if (free[r].row.arks.indexOf(ark.no) !== -1) {
           idx = r;
           break;
         }
       }
       if (idx < 0) idx = 0;
       var chosen = free.splice(idx, 1)[0];
-      this.out[chosen.preset] = { marchId: m.id, arkNo: ark.no, at: this.now(), miss: 0 };
-      this.lastArk[chosen.preset] = ark.no;
+      this.out[chosen.idx] = {
+        preset: chosen.row.preset,
+        marchId: m.id,
+        arkNo: ark.no,
+        at: this.now(),
+        miss: 0,
+      };
+      this.lastArk[chosen.idx] = ark.no;
       claimed[m.id] = true;
-      this.log.debug('adopted march %s on ark #%d → preset %d', m.id, ark.no, chosen.preset);
+      this.log.debug(
+        'adopted march %s on ark #%d → row %d (preset %d)',
+        m.id,
+        ark.no,
+        chosen.idx,
+        chosen.row.preset,
+      );
     }
   }
 
@@ -429,6 +456,33 @@ export class ArkFightEngine {
     return { ok: true, plan: plan, preset: preset, troops: troops };
   }
 
+  /**
+   * 刷新 1461 服务器建筑位（TTL 缓存）：方舟 tile 权威源 = building.x/y（实测 = 表锚点 y+14），
+   * 失败保留旧缓存（tile 一季固定）；成功后同步写 core 缓存供小地图点位共用。
+   * @param {object|null} net net API
+   */
+  async _refreshArkPos(net) {
+    var now = this.now();
+    if (this._arkPos && now - this._arkPosAt < ARK_POS_TTL_MS) return;
+    if (!net || typeof net.send !== 'function') return;
+    try {
+      var ret = await net.send(CMD_KVK_SMALL_MAP_INFO, {});
+      if (!this.isAlive()) return;
+      if (ret && ret.ok) {
+        var map = logic.arkPosFromSmallMap(parseData(ret.data));
+        if (map && map.size) {
+          this._arkPos = map;
+          this._arkPosAt = this.now();
+          logic.setArkPosCache(map);
+        }
+      } else {
+        this.log.debug('1461 rejected. code=%s', ret && ret.code);
+      }
+    } catch (err) {
+      this.log.debug('1461 threw. %s', err && err.message ? err.message : String(err));
+    }
+  }
+
   /** 单拍主体：只读对账 → （每场轮换）撤回 → 时间窗内按行派兵；返回下一拍间隔 */
   async _runTick() {
     if (!this.cfg.enabled) {
@@ -443,7 +497,7 @@ export class ArkFightEngine {
     var mapKind = this.mapKindApi();
     if (mapKind && mapKind.indexOf('kvk_') !== 0) {
       this._note('not-on-kvk-map');
-      return ARK_TICK_MS;
+      return arkTickDelay();
     }
     var open = this._safeNumber(kvk, 'openStatus');
     if (open == null || open < 0) {
@@ -471,6 +525,24 @@ export class ArkFightEngine {
       this.log.debug('ark list empty/unreadable, fail closed.');
       return ARK_RETRY_MS;
     }
+
+    // 出征目标必须用服务器 tile（表 coordinate 是堡体锚点角，直接发会让拉线/落点偏出方舟，
+    // 2026-12-27 实机：1461 building.x/y = 表坐标 y+14 = 1455 rpt）：1461 从未取到整拍停手不派兵。
+    await this._refreshArkPos(this.netApi());
+    if (!this.isAlive()) return arkTickDelay();
+    if (!this._arkPos) {
+      this._note('ark-pos-unreadable');
+      this.log.debug('1461 ark pos unreadable, fail closed.');
+      return ARK_RETRY_MS;
+    }
+    arks = logic.deriveArks(kvk, this._arkPos);
+    if (!arks.length) {
+      this._note('ark-not-on-map');
+      this.log.debug('no ark row in 1461 building list, fail closed.');
+      return ARK_RETRY_MS;
+    }
+    this.arks = arks;
+    this._emitUI();
 
     var bt = this._safeCall(kvk, 'stage1', []);
     var et = this._safeCall(kvk, 'stageLast', []);
@@ -520,12 +592,14 @@ export class ArkFightEngine {
     }
     var probe = null;
     try {
-      probe = await march.list({ probe: true });
+      // 快照读（10007/10019 边沿实时维护 + 8s TTL 兑底）：不再每拍打权威 856
+      // （实证 2026-12-26 封号录制：169 次 1.0s 零抖动 856 轮询即此路）
+      probe = await march.list({ cache: true, probe: true });
     } catch (err) {
       probe = null;
       this.log.warn('856 list threw. %s', err && err.message ? err.message : String(err));
     }
-    if (!this.isAlive()) return ARK_TICK_MS;
+    if (!this.isAlive()) return arkTickDelay();
     if (!probe || probe.ok !== true || !Array.isArray(probe.list)) {
       this._note('march-unreadable');
       this.log.warn('856 list unreadable, fail closed.');
@@ -538,9 +612,9 @@ export class ArkFightEngine {
     // 每场轮换：争夺间隙（peace）/活动结束态主动 904；等投影确认回城后才重新派兵
     if (this.cfg.rotation === 'perRound') {
       var pendingRecall = false;
-      var presets = Object.keys(this.out);
-      for (var pi = 0; pi < presets.length; pi++) {
-        var e = this.out[presets[pi]];
+      var outKeys = Object.keys(this.out);
+      for (var pi = 0; pi < outKeys.length; pi++) {
+        var e = this.out[outKeys[pi]];
         if (!e || !e.marchId) continue;
         var arkR = logic.arkByNo(arks, e.arkNo);
         var winR = arkR ? windowOf(arkR) : null;
@@ -560,7 +634,7 @@ export class ArkFightEngine {
             err && err.message ? err.message : String(err),
           );
         }
-        if (!this.isAlive()) return ARK_TICK_MS;
+        if (!this.isAlive()) return arkTickDelay();
         if (rr && rr.ok) {
           this.log.info('recall ok. marchId=%s;ark=#%d', e.marchId, e.arkNo);
         } else {
@@ -575,7 +649,7 @@ export class ArkFightEngine {
       if (pendingRecall) {
         this._note('recalling');
         this._emitUI();
-        return ARK_TICK_MS;
+        return arkTickDelay();
       }
     }
 
@@ -591,9 +665,9 @@ export class ArkFightEngine {
       return !!(net && typeof net.isSending === 'function' && net.isSending(CMD_MARCH_WORLD_POINT));
     };
     var occupiedKeys = new Set(occ.keys());
-    var presetsOut = Object.keys(this.out);
-    for (var oi = 0; oi < presetsOut.length; oi++) {
-      var oe = this.out[presetsOut[oi]];
+    var outKeys2 = Object.keys(this.out);
+    for (var oi = 0; oi < outKeys2.length; oi++) {
+      var oe = this.out[outKeys2[oi]];
       var oa = oe ? logic.arkByNo(arks, oe.arkNo) : null;
       if (oa) occupiedKeys.add(logic.arkKey(oa));
     }
@@ -606,14 +680,14 @@ export class ArkFightEngine {
 
     for (var ri = 0; ri < this.cfg.rows.length; ri++) {
       var rowCfg = this.cfg.rows[ri];
-      if (rowCfg.preset in this.out) continue;
+      if (ri in this.out) continue;
       if (!rowCfg.arks.length) continue;
       var picked = logic.pickArk(
         rowCfg,
         arks,
         occupiedKeys,
         reserved,
-        this.lastArk[rowCfg.preset] || 0,
+        this.lastArk[ri] || 0,
         windowOf,
       );
       if (!picked) {
@@ -628,7 +702,7 @@ export class ArkFightEngine {
       if (!this.isAlive() || !this.isLiveReady()) {
         this._note('not-alive');
         this._emitUI();
-        return ARK_TICK_MS;
+        return arkTickDelay();
       }
       if (this._freeSlots(march) <= 0) {
         if (this.cfg.recallFarm) {
@@ -646,7 +720,7 @@ export class ArkFightEngine {
             } catch (err) {
               fr = null;
             }
-            if (!this.isAlive()) return ARK_TICK_MS;
+            if (!this.isAlive()) return arkTickDelay();
             this.log.info(
               'slots short, recall 1 farm march. marchId=%s;ok=%s',
               farmId,
@@ -677,7 +751,7 @@ export class ArkFightEngine {
         if (!this.isAlive() || !this.isLiveReady()) {
           this._note('not-alive');
           this._emitUI();
-          return ARK_TICK_MS;
+          return arkTickDelay();
         }
       }
       var target = picked.ark;
@@ -698,11 +772,17 @@ export class ArkFightEngine {
           err && err.message ? err.message : String(err),
         );
       }
-      if (!this.isAlive()) return ARK_TICK_MS;
+      if (!this.isAlive()) return arkTickDelay();
       if (ret && ret.ok) {
         var marchId = logic.marchIdOf(parseData(ret.data));
-        this.out[rowCfg.preset] = { marchId: marchId, arkNo: target.no, at: this.now(), miss: 0 };
-        this.lastArk[rowCfg.preset] = target.no;
+        this.out[ri] = {
+          preset: rowCfg.preset,
+          marchId: marchId,
+          arkNo: target.no,
+          at: this.now(),
+          miss: 0,
+        };
+        this.lastArk[ri] = target.no;
         occupiedKeys.add(logic.arkKey(target));
         reserved.add(target.no);
         dispatched++;
@@ -741,15 +821,15 @@ export class ArkFightEngine {
       else this._note('');
     }
     this._emitUI();
-    if (dispatched > 0) return ARK_TICK_MS;
+    if (dispatched > 0) return arkTickDelay();
 
-    // 下一拍：最近一场的开战前 advanceSec（或当前争夺中 1s 心跳）
+    // 下一拍：最近一场的开战前 advanceSec（或当前争夺中的随机快节拍）
     var next = this._nextDelay(arks, windowOf);
     if (this.reason === 'wait-window' && next > ARK_TICK_MS) this._note('wait-window');
     return next;
   }
 
-  /** 计算下一拍间隔：有场次可派 → 1s；否则睡到最近一场进入提前量窗口（分段上限 60s） */
+  /** 计算下一拍间隔：有场次可派 → 随机快节拍；否则睡到最近一场进入提前量窗口（分段上限 60s） */
   _nextDelay(arks, windowOf) {
     var min = null;
     for (var i = 0; i < arks.length; i++) {
@@ -760,7 +840,7 @@ export class ArkFightEngine {
         win = null;
       }
       if (!win) continue;
-      if (win.canDispatch) return ARK_TICK_MS;
+      if (win.canDispatch) return arkTickDelay();
       if (win.phase === 'ended') continue;
       var ms = Math.max(0, (win.remain - ARK_ADVANCE_SEC) * 1000);
       if (min == null || ms < min) min = ms;
