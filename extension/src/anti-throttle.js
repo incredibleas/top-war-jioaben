@@ -19,9 +19,11 @@
 // 策略入口：registry 的 internal 功能 keepAlive 经 applyPolicy 决定常驻还是彻底交还（面板可关）；
 //   boot.js 在主城就绪闸门先 downshift 兜底（授权挂起/配置未读到也不留满速驱动），
 //   该闸门迟迟不来时由 startupGuard 到点自行降档；
-// 熔断：心跳在本环境不可用（CSP 拦 blob:、worker 被杀、构造成功却一个节拍都不来）时不再重建，并连带撤掉
-//   可见性伪装整体回到原生行为——留着「伪装成前台却没人喂帧」比不伪装更糟：引擎以为在前景却拿不到帧，
-//   又因为读不到 hidden 而不走它自己的前台恢复分支，反而彻底僵死。
+// 熔断：心跳在本环境不可用（CSP 拦 blob:、worker 被杀、构造成功却一个节拍都不来）时，先重建一次链路
+//   复看，两轮观察窗仍无拍才熔断不再重建，并连带撤掉可见性伪装整体回到原生行为——留着「伪装成前台
+//   却没人喂帧」比不伪装更糟：引擎以为在前景却拿不到帧，又因为读不到 hidden 而不走它自己的前台
+//   恢复分支，反而彻底僵死。驱动期由看门狗长窗持续巡检 beat 推进，worker 中途被静默杀掉（不触发
+//   onerror，安卓内存压力下并不罕见）同样走「重建一次 → 熔断」阶梯。
 // 约束：必须保持零 import（document_start 时任何 core 模块都尚未就绪，IIFE 独立成包）；
 //   包装层常驻不摘（clear* 需按 id 路由回我们代管的条目，摘掉就会漏清），非驱动态一律直转原生。
 (() => {
@@ -60,9 +62,19 @@
   /** @type {number} 加载期满速保险（毫秒）：armed 起到此截止仍未见就绪降档，startupGuard 自行收为 HZ_IDLE，
    *  防主城就绪闸门失灵导致后台按加载期 60Hz 永跑 */
   const STARTUP_GUARD_MS = 5 * 60 * 1000;
-  /** @type {number} 首拍看门狗留量（毫秒）：worker「构造成功但跑不起来」不会同步抛错，靠它兜底熔断。
-   *  隐藏页原生定时器最少 1s 粒度，故实际留量在秒级——真机里首拍只需 ~20ms，不会误判 */
+  /** @type {number} 首拍看门狗留量（毫秒）：worker「构造成功但跑不起来」不会同步抛错，靠它兜底。
+   *  隐藏页/安卓 WebView 后台的原生定时器至少 1s 粒度，故实际留量在秒级。安卓后台 renderer 钳拍
+   *  可能连 worker 定时器一起钳到 1s 档，首拍天然落在 ~1s+、与看门狗同期形成竞态——故首窗无拍不
+   *  直接熔断，先重建一次并放宽复查（见 armBeatWatchdog）；桌面 Chrome worker 不受 tab 隐藏节流，
+   *  首拍 ~20ms，仍远在此窗内 */
   const BEAT_TIMEOUT_MS = 800;
+  /** @type {number} 首拍复查窗（毫秒）：首窗无拍时先重建一次心跳再按此窗复看，仍无拍才熔断。
+   *  同样受 1s 粒度钳制，实际 ~3s 触发，足以覆盖被钳 worker 的 ~1.1s 首拍 */
+  const BEAT_RETRY_MS = 2500;
+  /** @type {number} 存活巡检窗（毫秒）：首拍确认在跑后转入此长窗持续盯 beat 推进，兜底「worker
+   *  中途被静默杀掉」的失效形态。窗长刻意 ≥2× 隐藏页定时器最恶劣钳拍档（1/min）：worker 即使被
+   *  同档钳成 1 拍/分钟，窗内也至少有一拍可见，不会把慢拍误判成死亡 */
+  const BEAT_PATROL_MS = 120 * 1000;
   /** @type {number} shim 帧 id 起始基数：远高于原生 id 空间，避免 cancelAnimationFrame 误清原生请求 */
   const RAF_ID_BASE = 0x52414600;
   /** @type {number} shim 定时器 id 起始基数：与帧 id 段、原生 id 段都错开 */
@@ -217,8 +229,11 @@
   let tickerBroken = false;
   /** @type {number|undefined} 首拍看门狗的原生定时器句柄；undefined=未挂 */
   let beatWatchdog;
-  /** @type {number} 挂看门狗时的 beat 快照，用于判断「首拍到底来过没有」 */
+  /** @type {number} 挂看门狗时的 beat 快照，用于判断「观察窗内节拍是否推进过」 */
   let beatAtStart = 0;
+  /** @type {number} 本轮驱动已动用的心跳重建次数：满 1 次仍无拍才熔断（startDriving 时复位——
+   *  一次假熔断的代价是刷新前保活永久失效，一次多余重试只是多等几秒，代价不对称故每轮重给额度） */
+  let beatRetry = 0;
 
   /** 摘掉首拍看门狗（幂等） */
   function clearBeatWatchdog() {
@@ -263,23 +278,43 @@
   }
 
   /**
-   * 挂首拍看门狗。针对的失效形态：CSP 对 blob: worker 通常是**异步**拒绝（构造 成功、脚本取回失败），
-   * 于是 worker 非 null，driving() 判真，可 onBeat 永远不来——代管条目会一直冻到下次状态切换。
-   * 故用原生定时器留一个观察窗：窗口内一个节拍都没收到就熔断并整体撤防。  
+   * 挂心跳看门狗（自续式）。针对的失效形态：CSP 对 blob: worker 通常是**异步**拒绝（构造成功、
+   * 脚本取回失败），于是 worker 非 null、driving() 判真，可 onBeat 永远不来——代管条目会一直冻到
+   * 下次状态切换；以及 worker 中途被静默杀掉（不触发 onerror，安卓内存压力下并不罕见）。
+   * 到点复查 beat 是否推进：有拍即转长窗（BEAT_PATROL_MS）持续巡检；无拍不直接熔断——先重建一次
+   * 心跳链路并放宽复查（对「被杀」可救、对安卓钳拍导致的「首拍来晚」靠更长的复查窗兜住），两轮
+   * 观察都没拍才判本环境心跳不可用并整体撤防。
    * 必须用原生句柄而非代管句柄：要防的正是「代管侧没人拍」，不能再依赖它自己。
+   * @param {number} waitMs 本轮观察窗（毫秒）；隐藏页/安卓后台至少 1s 粒度，实际触发不早于此
+   * @param {string} why 本窗无拍且重建额度耗尽时的熔断上报缘由（区分首拍与巡检）
    */
-  function armBeatWatchdog() {
+  function armBeatWatchdog(waitMs, why) {
     clearBeatWatchdog();
     beatAtStart = beat;
     beatWatchdog = nativeSetTimeout(function () {
       beatWatchdog = undefined;
-      if (beat !== beatAtStart) return; // 首拍已到，心跳确实在跑
-      tickerBroken = true;
-      reportBroken('first-beat timeout');
+      if (beat !== beatAtStart) {
+        // 观察窗内有拍：心跳确实在跑，转入长窗巡检（兜底中途静默死亡）
+        if (driving()) armBeatWatchdog(BEAT_PATROL_MS, 'beat stalled');
+        return;
+      }
+      if (!driving() || tickerBroken) return; // 期间已停驱/撤防/熔断：不由本看门狗判定
+      if (beatRetry < 1) {
+        beatRetry++;
+        retireTicker();
+        ensureTicker();
+        if (worker) {
+          applyTick();
+          armBeatWatchdog(BEAT_RETRY_MS, why);
+          return;
+        }
+      }
+      tickerBroken = true; // 两轮观察都没拍，判心跳不可用
+      reportBroken(why);
       stopDriving();
       retireTicker();
       disarm();
-    }, BEAT_TIMEOUT_MS);
+    }, waitMs);
   }
 
   /** 懒建「worker + MessageChannel」链路：port 消息是渲染任务宏任务，不需要用户手势也不受节流 */
@@ -640,7 +675,8 @@
     // 定时器不收回则可见期已排的心跳会一直接原生跑（到背后面被节流），故一并 claim。
     claimTimersForShim();
     claimFramesForShim();
-    armBeatWatchdog();
+    beatRetry = 0;
+    armBeatWatchdog(BEAT_TIMEOUT_MS, 'first-beat timeout');
   }
 
   /** 停止心跳驱动：帧回调交还原生、代管定时器全数原生重排（可见后立即续上，语义不丢） */
@@ -759,7 +795,8 @@
     /**
      * 自检快照（DevTools 观察用）：在位/驱动态、真实隐藏态、帧率与节拍、空闲低档、代管数量、心跳是否已熔断。
      * @returns {{armed: boolean, driving: boolean, hidden: boolean, hz: number, tickMs: number,
-     *   frameDiv: number, lowGear: boolean, guardPending: boolean, frames: number, timers: number, broken: boolean}}
+     *   frameDiv: number, lowGear: boolean, guardPending: boolean, frames: number, timers: number,
+     *   broken: boolean, beatRetry: number}}
      */
     status: function () {
       return {
@@ -774,6 +811,7 @@
         frames: pendingFrames.size,
         timers: timers.size,
         broken: tickerBroken,
+        beatRetry: beatRetry,
       };
     },
   };
