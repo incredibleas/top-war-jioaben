@@ -1367,13 +1367,23 @@ reactor.register({
     },
     {
       key: 'buffEffects',
-      type: 'multiopts',
+      type: 'picklist',
       label: '增益选项',
       section: '增益井 buff',
-      stack: true,
-      maxSelect: BUFF_SLOT_MAX,
-      options: buildBuffOptions,
-      hint: '空=六类全要；三槽不装同类、更强自动替换，每轮最多装一枚。仅队长生效。',
+      max: BUFF_SLOT_MAX,
+      all: function () {
+        return buildBuffOptions().map(function (o) {
+          return o.value;
+        });
+      },
+      resolve: function (v) {
+        var opts = buildBuffOptions();
+        for (var i = 0; i < opts.length; i++) {
+          if (String(opts[i].value) === String(v)) return [{ name: opts[i].label }];
+        }
+        return null;
+      },
+      hint: '空=六类全要；最多选 3 类，三槽不装同类、更强自动替换，每轮最多装一枚。仅队长生效。',
     },
     {
       key: 'driveEnabled',

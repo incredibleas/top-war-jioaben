@@ -220,24 +220,31 @@ function luckyFieldKey(sceneKey) {
 
 /**
  * 幸运池面板字段（用户口径 2026-10-17）：幸运降临只在「这次我最大」(rollDice) 场景使用，
- *   故只渲染 rollDice 一组奖励清单（不再折叠、不再列其余场景）。勾选道具 = 掷骰中奖奖励命中时先 7551 用幸运 ×2；
- *   一个都不勾 = 本局不用幸运。背包剩余幸运的溢出兜底由「科技使用策略·末回合清空」无脑用掉，不在本面板范围。
+ *   故只渲染 rollDice 一组奖励清单（不再折叠、不再列其余场景）。清单内道具 = 掷骰中奖奖励命中时先 7551 用幸运 ×2；
+ *   清单为空 = 本局不用幸运。背包剩余幸运的溢出兜底由「科技使用策略·末回合清空」无脑用掉，不在本面板范围。
+ *   交互同雪原列车「关注物品」（type:'picklist'：＋添加物品 / × 移除，cfg 即 id 数组）。
  * @type {Array<object>}
  */
 var LUCKY_ROLL = EVENT_TYPE.ROLL_DICE;
 var luckyFields = [
   {
     key: luckyFieldKey(LUCKY_ROLL),
-    type: 'multiopts',
+    type: 'picklist',
     label: '这次我最大',
     section: '幸运触发物品',
-    stack: true,
-    options: function () {
+    all: function () {
       return poolForScene(LUCKY_ROLL).map(function (x) {
-        return { value: x.id, label: x.name };
+        return x.id;
       });
     },
-    hint: '只在「这次我最大」场景：掷骰中奖命中已勾道具且有幸运时先用幸运×2；全不勾=本局不用（剩余幸运末回合自动用掉）。',
+    resolve: function (id) {
+      var p = poolForScene(LUCKY_ROLL);
+      for (var i = 0; i < p.length; i++) {
+        if (String(p[i].id) === String(id)) return [{ name: p[i].name }];
+      }
+      return null;
+    },
+    hint: '只在「这次我最大」场景：中奖奖励命中清单道具且有幸运时先用幸运×2；清单为空=本局不用（剩余幸运末回合自动用掉）。',
   },
 ];
 
@@ -964,7 +971,7 @@ reactor.register({
     {
       type: 'note',
       section: '幸运触发物品',
-      text: '只在「这次我最大」场景：掷骰中奖命中已勾道具时先用幸运×2；剩余幸运末回合按科技策略自动用掉。',
+      text: '只在「这次我最大」场景：掷骰中奖命中清单内道具时先用幸运×2；剩余幸运末回合按科技策略自动用掉。',
     },
     // 幸运池只留 rollDice 一组奖励清单（不折叠）；见 luckyFields
     ...luckyFields,

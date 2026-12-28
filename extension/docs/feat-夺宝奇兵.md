@@ -276,7 +276,7 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 
 - 效果语义：`cs_treasure236='使用后，下一次您所获得的奖励将会变成2倍。神器除外'`——"翻倍"是该科技**效果**，科技本名为 **幸运降临**（`cs_treasure222`）。
 - **幸运只服务 rollDice（用户口径 2026-10-17 定稿，推翻此前「四场景」模型）**：幸运降临只在「这次我最大」(rollDice) 场景主动使用，其余有奖场景（pickReward/codeBox/defPVE）**不再触发幸运**：
-  - 面板 = **只渲染 rollDice 一组 `multiopts`（不再折叠、不再列其余场景）**，底层 `cfg.luckyRewards = {rollDice: itemId[]}`（normalize 只读 `luckyRollDice`，旧 `luckyPickReward/luckyCodeBox/luckyDefPVE` 即便存档残留也不读）。
+  - 面板 = **只渲染 rollDice 一组 `picklist`（＋添加物品清单，同雪原列车「关注物品」交互；不再折叠、不再列其余场景）**，底层 `cfg.luckyRewards = {rollDice: itemId[]}`（normalize 只读 `luckyRollDice`，旧 `luckyPickReward/luckyCodeBox/luckyDefPVE` 即便存档残留也不读）。
   - 引擎 `#tryLucky(treasureId, sceneKey, rewardResult, label)` 首行硬闸 `if (sceneKey !== EVENT_TYPE.ROLL_DICE) return false`（单一真相，独立于面板/场景接线）；rollDice 再按 `cfg.luckyRewards.rollDice` 为空即跳过、非空看掷骰中奖奖励 ∩ 勾选。
   - 场景侧：`roll-dice.js` 保留 `tryLucky('rollDice', rdi.winRewardResult, …)`；`pick-reward.js`/`code-box.js` 删除 tryLucky 调用，`def-pve.js` 退化为无动作占位（同 `nothing.js`）。
 - **溢出兜底分三层**：若一局里 rollDice 机会不足以消化背包累积的幸运（10 轮下来正好用光、甚至溢出），依次由 ① 有奖场景动作前的 `#tryLuckyOverflow`（2026-10-25）、② 非末回合 FIGHT 相位的族级溢出补烧 `DIGEST_OVERFLOW_SKILLS`（2026-11-22 纳入幸运 18，见 §23）、③ 末回合 `#flushCandidates` 无脑清空承接（幸运 18 不列入 `FLUSH_EXCLUDE`，主跑天然参与清空；陪跑三层均走 mode/HELPER_EXCLUDE 闸排除）。旧口径「例外只落在末回合清空这一条策略里」已被 §23 推翻——r9 持 2 张而 r9 不是有奖场景时，光靠末回合清不掉多余那张。
@@ -284,7 +284,7 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 - "神器除外"落地：`grail_reward`（神器 47002001..）仅 rollDice 行携带——可见奖励为神器则**不开幸运**（翻倍无效还白耗技能）。
 - **候选只取中奖奖励（win-only）**：面板 rollDice 组的候选 = 引擎喂给 `#tryLucky` 的 `eventRollDiceInfo.winRewardResult` 所能出现的 itemId。**`failRewardResult`（未中奖保底）与 `grail_reward`（神器）一律不作候选**：引擎只翻倍中奖奖励、幸运又「神器除外」，把保底/神器列进面板会是勾了永不命中的**死开关**（曾误把 rollDice 的 7 个 fail 保底项当候选，2026-10-17 报文逐字段复核后剔除）。
 - **候选枚举源**：`csHunt.readRewardPool()` 现返回 `{id,name,scenes}`，只解 `cross_treasure_event` 各行的 **win 列**（不读 fail/grail），`scenes` 由事件行主键推得（`Math.floor(eventSpecId/100)`：1001 pickReward/1002 rollDice/1003 codeBox/1005 defPVE；1004 pickSkill 发科技、1006 nothing 空过不入池）；实时表取不到行主键致 scenes 空时回退静态 `LUCKY_GIFTS.scenes`（报文实证 11 趟**中奖奖励**路径，win-only）。
-- **存档策略**：旧的全量 `luckyRewards`(order)/`luckyRewardsOff`、以及上一版按场景的 `luckyPickReward/luckyCodeBox/luckyDefPVE` 字段均已废弃、**不静默迁移**——`normalize` 只读 `luckyRollDice`。升级后 rollDice 组默认全不勾，用户按需重勾。
+- **存档策略**：旧的全量 `luckyRewards`(order)/`luckyRewardsOff`、以及上一版按场景的 `luckyPickReward/luckyCodeBox/luckyDefPVE` 字段均已废弃、**不静默迁移**——`normalize` 只读 `luckyRollDice`。升级后 rollDice 组清单默认为空，用户按需添加（multiopts 旧存档即 id 数组，形状兼容直接续用）。
 
 ### 5.4 玩家来袭保命（需求 5）
 
