@@ -16,7 +16,7 @@ import { gameData, l10n } from './game-api.js';
 
 /**
  * itemId → 中文道具名登记表（面板/日志展示用；getRewardsArrById().name 是未翻译 loc 键，不能直接展示，故静态登记）。
- * 缺登记项由 label() 回退 l10n.text(rawName) 或 '道具 <id>'，不致命。
+ * 缺登记项由 label() 回退 l10n.text(rawName) → ITEM 表译名 → '道具 <id>'，不致命。
  * @type {Object<number,string>}
  */
 const ITEM_NAMES = {
@@ -62,7 +62,26 @@ function amount(itemId) {
 }
 
 /**
- * itemId → 中文展示名：登记表 → l10n.text(rawName 未翻译 loc 键) → '道具 <id>' 三级回退，永不抛异常。
+ * 道具 id → ITEM 配置表译名（行 name 是未译 loc 键，过 l10n.text；与 itemIcon 同源表）。
+ * 登记表与奖池预览名都覆盖不到时的通用兜底；表未加载/无行/译文原样回空串。
+ * @param {number} id 道具 id
+ * @returns {string}
+ */
+function fromItemTable(id) {
+  try {
+    var row = l10n.tableRow('item', id);
+    if (!row) row = l10n.tableRowByKey('item', 'id', id); // 主键另有其列时 tableRow 恒 null（l10n 头注实证口径）
+    var raw = row && row.name ? String(row.name) : '';
+    if (!raw) return '';
+    var t = l10n.text(raw);
+    return t && t !== raw ? t : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * itemId → 中文展示名：登记表 → l10n.text(rawName 未翻译 loc 键) → ITEM 表译名 → '道具 <id>' 四级回退，永不抛异常。
  * @param {number|string} itemId 道具 id
  * @param {string} [rawName] 该道具的 rewardItems().name（未翻译 loc 键），缺登记时兜底翻译用
  * @returns {string}
@@ -74,6 +93,8 @@ function label(itemId, rawName) {
     var t = l10n.text(rawName);
     if (t && t !== String(rawName)) return t;
   }
+  var tbl = fromItemTable(id);
+  if (tbl) return tbl;
   return '道具 ' + id;
 }
 
@@ -93,13 +114,13 @@ function fromReward(rewardId) {
 }
 
 /**
- * sortlist 面板字段的 resolve 复用：itemId → [{id,name}]；登记表无此 id 回 null（面板据此不展示该选项）。
+ * sortlist 面板字段的 resolve 复用：itemId → [{id,name}]（登记表 → ITEM 表译名）；两处都无回 null（面板据此不展示该选项）。
  * @param {number|string} itemId 道具 id
  * @returns {Array<{id:number,name:string}>|null}
  */
 function sortResolve(itemId) {
   var id = Number(itemId);
-  var nm = ITEM_NAMES[id];
+  var nm = ITEM_NAMES[id] || fromItemTable(id);
   return nm ? [{ id: id, name: nm }] : null;
 }
 

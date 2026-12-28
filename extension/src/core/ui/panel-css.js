@@ -449,6 +449,13 @@ export const PANEL_CSS = `
     .pc-scheck{flex:0 0 auto;width:15px;height:15px;margin:0;cursor:pointer;accent-color:#4aa3ff;}
     .pc-srow.pc-srowoff .pc-sname{opacity:.42;}
     .pc-srow.pc-srowoff .pc-srank{opacity:.3;}
+    /* 物品挑选清单字段（type:'picklist'，雪原列车关键/关注物品）：已添加行（名称 + × 移除）+ 底部添加下拉。
+       无排序、无勾选；行名与 sortlist 同款胶囊，× 复用 .pc-rmv 小方块命中区口径。 */
+    .pc-pick{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;}
+    .pc-prow{display:flex;align-items:center;gap:6px;width:100%;}
+    .pc-pname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;
+      padding:3px 6px;border-radius:6px;border:1px solid rgba(var(--pc-w),.4);background:rgba(var(--pc-w),.05);color:var(--pc-fg);}
+    .pc-psel{width:100%;min-height:24px;}
     /* 槽位网格字段（type:'slotgrid'，快捷战斗触屏条的按钮布局）：左侧金色九宫格 = 已装配，
        右侧中性九宫格 = 未装配（无文字标签，全靠边框颜色区分）。项只能拖拽（pointer 绑定在
        type module 里，见 slotgrid.js）：右格拖进左格即启用、左格换位、左格拖回右侧即移除；
