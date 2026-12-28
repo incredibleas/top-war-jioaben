@@ -2184,23 +2184,6 @@ export const gameData = {
     return { ctrl: p.ctrl, td: p.ctrl.transportData };
   },
   /**
-   * 专列塔是否已激活（游戏侧 isTowerActivated 口径：预热阶段看 status===COMPLETED，
-   * 否则看 progressPercent>=100）。未激活时列车面板入口本身进不去，2365/2367 属无谓请求，
-   * 供 feat 作前置闸门；控制器不可用回 false（fail-closed，宁可不发也不撞未知态）。
-   * @param {number} [towerId] 塔 id，缺省 4（专列塔）
-   * @returns {boolean}
-   */
-  cq26TransportTowerReady(towerId) {
-    var p = this._cq26Transport();
-    if (!p || !p.ctrl.isTowerActivated) return false;
-    var id = towerId == null ? 4 : Number(towerId) || 4;
-    try {
-      return !!p.ctrl.isTowerActivated(id);
-    } catch (_) {
-      return false;
-    }
-  },
-  /**
    * 游戏侧缓存的 2365 快照**投影**（transportData.mainData；列车面板从未打开过时为 null）。
    * 返回新造的标量对象而非游戏对象图：把「只能同帧读」的池化约束变成结构性保证，
    *   避免调用方顺手 await 或把它存进模块态后读到被池复用后的错值（与 feat 侧 readSnapshot 同一口径）。
