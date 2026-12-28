@@ -33,8 +33,16 @@ async function makeEnv() {
   const warns = [];
 
   // MessageChannel 桩：port2.postMessage 直投 port1.onmessage（真实链路 worker→主线程 port 的宏任务）
-  const p1 = { postMessage(m) { if (p2.onmessage) p2.onmessage({ data: m }); } };
-  const p2 = { postMessage(m) { if (p1.onmessage) p1.onmessage({ data: m }); } };
+  const p1 = {
+    postMessage(m) {
+      if (p2.onmessage) p2.onmessage({ data: m });
+    },
+  };
+  const p2 = {
+    postMessage(m) {
+      if (p1.onmessage) p1.onmessage({ data: m });
+    },
+  };
 
   class FakeWorker {
     constructor() {
@@ -192,7 +200,10 @@ test('首拍迟到（安卓后台钳拍）：首窗无拍先重建一次，复�
     assert.equal(env.workers.length, 2);
     assert.equal(env.workers[0].terminated, true, '旧链路应退役');
     assert.equal(env.workers[1].terminated, false);
-    assert.ok(env.workers[1].messages.some((m) => m && m.cmd === 'start'), '新链路应重新起拍');
+    assert.ok(
+      env.workers[1].messages.some((m) => m && m.cmd === 'start'),
+      '新链路应重新起拍',
+    );
     assert.ok(env.pendingMs().includes(RETRY_MS), '复查窗应放宽为 RETRY_MS');
     assert.equal(env.api.status().broken, false);
     assert.equal(env.api.status().beatRetry, 1);
@@ -219,7 +230,10 @@ test('两轮无拍：熔断上报 first-beat timeout 并整体撤防，此后不
     assert.equal(st.driving, false);
     assert.equal(st.armed, false);
     assert.equal(env.window.requestAnimationFrame, env.origRaf, '撤防应按原始身份交还 rAF');
-    assert.ok(env.workers.every((w) => w.terminated), '链路应全数退役');
+    assert.ok(
+      env.workers.every((w) => w.terminated),
+      '链路应全数退役',
+    );
     assert.equal(env.timers.size, 0, '熔断后不应残留观察窗');
     // 熔断粘住：再触发隐藏也不会重新装架子
     env.document.hidden = true;

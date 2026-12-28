@@ -229,7 +229,10 @@ test('gatherPreset.applyLocal：按索引合并，不截断服务器列表、nul
   assert.equal(list[1]._Armys[0].ArmyId, 202, '托管槽位按索引覆盖');
   assert.equal(list[1]._HeroIds[0], 11);
   assert.equal(list[7]._Armys[0].ArmyId, 900007, '未托管槽位原样保留');
-  assert.ok(list.every((it) => it && typeof it === 'object'), '列表不得出现 null');
+  assert.ok(
+    list.every((it) => it && typeof it === 'object'),
+    '列表不得出现 null',
+  );
 });
 
 test('gatherPreset.applyLocal：托管槽位超出当前列表长度时补空槽再写入', () => {
