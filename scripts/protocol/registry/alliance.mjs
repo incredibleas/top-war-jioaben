@@ -3,6 +3,20 @@
 // 条目键 = 协议号；名字是 feat 局部别名（同名异号是局部命名，非漂移）。src 为人工标注的出处说明，渐进补充。
 export default [
   {
+    cmd: 1005,
+    dir: 'C2S',
+    note: '世界点驻军/防守查询（GET_WORLD_POINT_MARCH，req {pointId}；resp.defenseMarchList[].armyInfoList[].armyNum 为驻军兵力）',
+    src: '',
+    fields: 'pointId',
+    usages: [
+      {
+        name: 'CMD_GET_WORLD_POINT_MARCH',
+        feat: 'alliance-build',
+        file: 'feats/alliance/alliance-build/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 1067,
     dir: 'C2S',
     note: '捐赠遗迹/要塞（WORLDSITE_DONATE，{id,type}，无批量字段）',
@@ -55,6 +69,20 @@ export default [
         name: 'CMD_DONATE',
         feat: 'alliance-science',
         file: 'feats/alliance/alliance-science/constants.js',
+      },
+    ],
+  },
+  {
+    cmd: 1154,
+    dir: 'C2S',
+    note: '联盟领地列表（ALLIANCE_GET_TERRITORY，req {}；resp.infos[].st=2 在建/3 已建、id=建筑配置 101-109、info.point 为领地坐标，在建条目带 sid）',
+    src: '',
+    fields: 'infos[].st, infos[].id, infos[].sid, infos[].info.point',
+    usages: [
+      {
+        name: 'CMD_ALLIANCE_GET_TERRITORY',
+        feat: 'alliance-build',
+        file: 'feats/alliance/alliance-build/constants.js',
       },
     ],
   },

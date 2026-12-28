@@ -148,6 +148,9 @@ export const SYM = {
     // 同盟增援（quick-attack 城市场景：本盟/同盟玩家城 → 1205 ALLIANCE_Defend 的 marchType）。
     // 数值实证 dashcam 20261108T180936-普通无双 seq=2702：1205 body 里 marchType=6、应答 s=0。
     allianceReinforce: 'ALLIANCE_REINFORCE', // 6 同盟增援（城市/盟友基地，走 1205 而非 902）
+    // 联盟领地建筑：在建参与建造 / 已建采集（荣誉助手联盟采集同枚举名；数值运行时取 MarchType）
+    allianceMine: 'Alliance_Mine',
+    allianceMineBuild: 'Alliance_Mine_Build',
     // 塔（NWorldTowerPopup：友方塔增援 TOWER_ASSISTANCE / 资源塔采集 TOWER_COLLECT，两路同走 902
     // RealNBattleModel.start_ATTACK_TOWER，只以此号发）。数值=WorldMapCommon.MarchType 枚举实证。
     attackTower: 'ATTACK_TOWER', // 26 塔（增援/采集）

@@ -194,6 +194,8 @@ export class BossEngine {
   #seen21 = {};
   /** @type {number} 两枪之间的最小间隔 / 被拒退避到期时刻（Date.now）：成功写 ATTACK_COOLDOWN_MS，任一 `s≠0` 写 tuning.rejectBackoffMs（141 写 planeRefreshMs、142 写 bossAreaDemoteMs） */
   #cooldownUntil = 0;
+  // 成行应答可能早于行军状态推送；只有成功出击的短窗保留行军权，拒绝退避不占用。
+  #departingUntil = 0;
   /** @type {number} 攻打一枪发出后的最小冷却（毫秒，内置不调面板） */
   static ATTACK_COOLDOWN_MS = 1000;
   /** @type {boolean} 是否有攻打包在飞（只用于四段式对账日志与轮数记账，防并发靠 marchState + 每 cmd 单在途闸） */
@@ -231,7 +233,7 @@ export class BossEngine {
     this.#sleep = 0;
     this.#didSend = false;
     const b = env.cfg().boss;
-    if (b && b.enabled) this.#attackTick(b);
+    if (!this.#gates.edge('attack-disabled', !b?.enabled, 'boss.enabled')) this.#attackTick(b);
     else if (!b || !b.stone) return tuning.bossScanMs;
     if (b && b.stone && !this.#didSend) this.#stoneTick();
     if (this.#didSend) return 0;
@@ -254,6 +256,7 @@ export class BossEngine {
     const reviveNum = Number(base && base.reviveNum != null ? base.reviveNum : 0);
     if (this.#reviveSeen >= 0 && reviveNum > this.#reviveSeen) {
       this.#cooldownUntil = 0;
+      this.#departingUntil = 0;
       this.#marchInFlight = false;
       env.log.info(
         'boss attack: revive detected (reviveNum=%d), drop attack locks. reason=revive_reset',
@@ -282,7 +285,7 @@ export class BossEngine {
       return;
     // 只有「当前所在点是 176 平台」才允许发下一次（四段式里在飞两段的 pt 分别是旧平台与 BOSS 本体）
     if (Number(base.pointType) !== PAB_BOSS_PLANE) return;
-    if (!env.secret.teamIsMooring()) return;
+    if (g.edge('not-moored', !env.secret.teamIsMooring(), 'platform not moored')) return;
     // 队长闸（见文件头 §③「队长闸」）：UI 不查队长，但 8521 驱动的是全队那一条行军，成员侧不发
     if (g.edge('not-leader', !env.secret.isTeamLeader(), 'team march is leader-driven')) return;
     // 自动驾驶让闸：drive.enabled 时「开往平台/巡航/逃袭」的行军权归 drive 统一方向盘，本引擎只在队伍
@@ -333,14 +336,20 @@ export class BossEngine {
       )
     )
       return;
-    if (env.secret.isSecretSending(CMD_MARCH_MOVE) || this.#marchInFlight) {
+    if (
+      g.edge(
+        'march-inflight',
+        env.secret.isSecretSending(CMD_MARCH_MOVE) || this.#marchInFlight,
+        '8521 pending',
+      )
+    ) {
       this.#sleep = 200;
       return;
     }
     const busy = this.#captureBusy();
     if (g.edge('busy-capturing', !!busy, 'busy capturing ' + busy)) return;
     const target = this.#pickTarget(b);
-    if (!target) {
+    if (g.edge('no-target', !target, 'no eligible BOSS on this platform')) {
       // 有 state21 的 BOSS 但被区域闸拦下 → 在「同区域平台」上干等没意义，只在开关打开时试一次挪台
       if (b && b.relocate && this.#blockedNow.length) this.#tryRelocate();
       return;
@@ -354,7 +363,23 @@ export class BossEngine {
     const { boss, drive } = env.cfg();
     if (!this.#active || !boss?.enabled || drive?.goal === 'low' || env.endgameActive?.())
       return false;
-    if (this.#marchInFlight || env.secret.isSecretSending(CMD_MARCH_MOVE)) return true;
+    const base = env.secret.getRoomBaseInfo();
+    if (
+      !env.alive() ||
+      !env.realmActive() ||
+      !base?.startPoint ||
+      Number(base.pointType) !== PAB_BOSS_PLANE ||
+      Number(base.marchState) !== Number(env.secret.getNMarchState()?.ARRIVED ?? 2) ||
+      !env.secret.teamIsMooring() ||
+      !env.secret.isTeamLeader()
+    )
+      return false;
+    if (
+      Date.now() < this.#departingUntil ||
+      this.#marchInFlight ||
+      env.secret.isSecretSending(CMD_MARCH_MOVE)
+    )
+      return true;
     return Date.now() >= this.#cooldownUntil && !this.#captureBusy() && !!this.#pickTarget(boss);
   }
 
@@ -517,6 +542,11 @@ export class BossEngine {
     const env = this.#env;
     this.#blockedNow = [];
     const list = env.secret.getBossBaseInfo();
+    this.#gates.edge(
+      'boss-not-open',
+      !Array.isArray(list) || !list.some((s) => Number(s?.state) === ST_BOSS_FIGHTING),
+      'waiting for state 21',
+    );
     if (!Array.isArray(list) || !list.length) return null;
     const ob = env.secret.getRoomBaseInfo();
     const orig = ob && (ob.startPoint || ob.targetPoint);
@@ -528,6 +558,7 @@ export class BossEngine {
     const pickMap = this.#smallPickMap(list);
     if (mode === 2) smallBossStage(list, progress, Date.now(), pickMap);
     const cand = [];
+    let conflict = '';
     for (let i = 0; i < list.length; i++) {
       const s = list[i];
       if (!s || s.pos == null) continue;
@@ -554,7 +585,7 @@ export class BossEngine {
       // 现场瓦片闸（文件头 §④-b）：10018 已证明该点不是 state21（进投喂窗/点消失）→ 不发这一枪
       const live = this.#liveTileBlock(k);
       if (live) {
-        env.log.debug('boss attack: boss%d @(%s) skipped by live tile (%s).', bid, k, live);
+        conflict = k + ': ' + live;
         continue;
       }
       const exp = this.#targetBlack[k] || 0;
@@ -573,6 +604,11 @@ export class BossEngine {
         d: orig ? dist(x, y, orig.x, orig.y) : Infinity,
       });
     }
+    this.#gates.edge(
+      'tile-conflict',
+      !cand.length && !!conflict,
+      'skipped by live tile ' + conflict,
+    );
     if (!cand.length) return null;
     // 区域闸前置：先剔除本平台够不着的 BOSS，再进 order 闸——否则错区目标会占住排序位、
     //   饿死本区可打目标（21:23 实录），排序后还会占住首位把本区可打目标全部挡在循环后面。
@@ -588,7 +624,7 @@ export class BossEngine {
         cand.splice(i, 1);
       }
     }
-    if (!cand.length) {
+    if (this.#gates.edge('wrong-area', !cand.length, 'platform esrId=' + platEsr)) {
       this.#noteNoArea(platEsr, areaBlocked);
       return null;
     }
@@ -1055,6 +1091,7 @@ export class BossEngine {
         // 一轮节奏：小BOSS 4.6~5.4s、大BOSS 8~11s，由 marchState 闸门本身把住 → 只留一个 1s 短冷却
         //   防「应答秒回就同拍补第二枪」，并把在飞位交还给 marchState 闸（返航期间 pt 不是 176，自然拦住）
         self.#cooldownUntil = Date.now() + BossEngine.ATTACK_COOLDOWN_MS;
+        self.#departingUntil = self.#cooldownUntil;
         env.log.debug('boss attack: %s ok (march started).', self.#marchTag);
         return;
       }
@@ -1414,6 +1451,7 @@ export class BossEngine {
     this.#stoneInflight = '';
     this.#stoneGap = tuning.stoneGapMs;
     this.#cooldownUntil = 0;
+    this.#departingUntil = 0;
     this.#marchInFlight = false;
     this.#marchTag = '';
     this.#reviveSeen = -1;

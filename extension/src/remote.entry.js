@@ -61,6 +61,7 @@ import './feats/alliance/treasure-guild/index.js';
 import './feats/alliance/alliance-science/index.js';
 import './feats/alliance/alliance-behemoth/index.js';
 import './feats/alliance/alliance-defender/index.js';
+import './feats/alliance/alliance-build/index.js';
 import './feats/player/daily-supply/index.js';
 import './feats/player/mail-auto-read/index.js';
 import './feats/player/monthly-card/index.js';

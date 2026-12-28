@@ -936,6 +936,11 @@ export default [
     fields: '',
     usages: [
       {
+        name: 'CMD_PUSH_USER_MARCH_INFO',
+        feat: 'alliance-build',
+        file: 'feats/alliance/alliance-build/constants.js',
+      },
+      {
         name: 'CMD_USER_MARCH_INFO',
         feat: 'march',
         file: 'core/march.js',

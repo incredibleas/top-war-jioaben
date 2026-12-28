@@ -1305,6 +1305,12 @@ export class PilotEngine {
     const base = env.secret.getRoomBaseInfo();
     const pt = base ? Number(base.pointType) || 0 : 0;
     if (!isBossish(pt) && !isBossish(this.#workPt) && !isBossish(this.#holdPt)) return null;
+    if (
+      pt === PAB_BOSS_PLANE &&
+      base.startPoint &&
+      this.#yieldToAttack(tileKey(base.startPoint.x, base.startPoint.y))
+    )
+      return null;
     return {
       avoid: true,
       reason: this.#threatFromInbound ? 'inbound_threat' : 'threat',
@@ -4665,6 +4671,27 @@ export class PilotEngine {
         return tuning.driveScanMs;
       }
     }
+    // 手动改道可能未捕捉到发车事件。确认异地停靠后清旧任务，保留刚发车时的旧位置宽限。
+    if (
+      moored &&
+      curPt === PAB_BOSS_PLANE &&
+      curKey &&
+      this.#toXY &&
+      curKey !== this.#toXY &&
+      (this.#toKind ? now - this.#toAt > tuning.driveScanMs : this.#workMode) &&
+      !env.secret.isSecretSending(CMD_MARCH_MOVE)
+    ) {
+      env.log.info(
+        'pilot: arrived %s instead of %s, reset stale route. reason=arrived_elsewhere',
+        curKey,
+        this.#toXY,
+      );
+      this.#clearTo();
+      this.#clearWork();
+      this.#workPt = 0;
+      this.#returnPending = false;
+      this.#escapeFrom = null;
+    }
     // 强制位移识别（问题 7.1/7.3）：21521 在途目标为商店锚点且非本端下单 → 记 #forcedToShop（到店首拍回攻）
     this.#noteForcedToShop(base, now);
 
@@ -4824,7 +4851,7 @@ export class PilotEngine {
         const safeHere = stand || transitSafe || curPt === PAB_SHOP;
         const platform = curPt === PAB_BOSS_PLANE;
         const denied = platform ? this.#fleeDenied(curKey) : null;
-        if (platform && moored && !this.#toKind && !denied && env.bossAttackReady?.()) {
+        if (platform && moored && this.#yieldToAttack(curKey)) {
           this.#stage = 'hold';
           this.#heartbeat(now);
           return tuning.driveScanMs;
@@ -5052,7 +5079,15 @@ export class PilotEngine {
       this.#stage = 'work';
       // 采集驻留只消费推送和已落地的证据；不在期限判定前等待视口网络应答。
       // 平台临时撤离不是日常驻留，解除威胁即可重评，不等营帐或井的计时器。
-      const movingWindow = transferring && !this.#captureBusy() && this.#bossWindow(now, cur);
+      // 首只小 BOSS 和大 BOSS 也可中断普通驻留；商店、采集及捕获仍走各自的离点条件。
+      const ordinaryStop =
+        curPt === PAB_BOSS_PLANE || curPt === PAB_TENT || curPt === PAB_COMMON_PLANE;
+      const movingWindow =
+        (transferring || ordinaryStop) &&
+        moored &&
+        this.#fightLockKey !== curKey &&
+        !this.#captureBusy() &&
+        this.#bossWindow(now, cur);
       let movingPick = 0;
       if (movingWindow?.boss) {
         const bid = Number(movingWindow.boss.bossId) || 0;
@@ -5062,7 +5097,8 @@ export class PilotEngine {
       }
       const needsTransfer =
         movingWindow?.boss &&
-        movingPick === 2 &&
+        movingWindow.mode !== 'prepare' &&
+        (ordinaryStop || movingPick === 2) &&
         (curPt !== PAB_BOSS_PLANE || !this.#bossEngageableHere(curKey, movingWindow));
       const leaveShop = curPt === PAB_SHOP && this.shopYieldToBoss(cur, now);
       if (leaveShop)
@@ -5461,6 +5497,17 @@ export class PilotEngine {
       curKey,
       curPt,
       quiet ? null : this.#bossWindow(tickAt, cur, curPt === PAB_SHOP),
+    );
+  }
+
+  // 驾驶让行和攻击引擎读取的避战快照必须使用同一判据，避免双方同时等待。
+  #yieldToAttack(curKey) {
+    return (
+      !this.#toKind &&
+      !this.#manualPause &&
+      this.#fightLockKey !== curKey &&
+      !this.#fleeDenied(curKey) &&
+      this.#env.bossAttackReady?.()
     );
   }
 
