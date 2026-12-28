@@ -12,7 +12,7 @@
  * （confidence=estimated）：执行侧先每营地下 1 单探针，按回执 proLastTime 投影整批秒数，
  * 池不够覆盖就按可覆盖批次裁剪撤单，保证不会留下慢队列。
  */
-import { campsLeft, channel, emptyCost, paidTrial, trialCamps } from '../shared.js';
+import { campsLeft, channel, emptyCost, hasPlaceNote, paidTrial, trialCamps } from '../shared.js';
 import { parseCooldownPrice, speedItemNum } from '../../../../../../core/repair-math.js';
 
 export const KEY = 'trainLower';
@@ -145,9 +145,21 @@ export function evaluate(ctx) {
   var needTrain = Math.max(0, 2 * (ms.kMerge + want) - usable - inflight);
   var now = ctx.snap.serverTime;
   var spent = cloneSpent(ctx.spent);
+  // 落兵空间约束同样作用于下级练兵：按剩余额度裁剪并提示一次
+  if (
+    ctx.placeLeft != null &&
+    needTrain > ctx.placeLeft &&
+    ctx.placeLeft > 0 &&
+    ctx.notes &&
+    !hasPlaceNote(ctx.notes)
+  ) {
+    ctx.notes.push('主城落兵空间仅 ' + ctx.placeLeft + ' 格，下级训练量已按上限裁剪');
+  }
 
   // 第一段：免费立即完成 + 道具加速（trialCamps 内部先扣免费段资源再算付费段）；开关关闭整段不跑
-  var lt = offItem ? null : trialCamps(campsLeft(lowerCamps, spent), needTrain, now, budget);
+  var lt = offItem
+    ? null
+    : trialCamps(campsLeft(lowerCamps, spent), needTrain, now, budget, ctx.placeLeft);
   var tFree = lt && lt.instant ? lt.instant.take : 0;
   if (tFree > 0) {
     spent.coin += Number(lt.instant.coin) || 0;
@@ -177,11 +189,11 @@ export function evaluate(ctx) {
     spent.gold += Number(qGold.goldCost) || 0;
   }
 
-  // 时长未知时 trialCamps 不估算付费量；容量口径仍能回答「当前还能排多少兵」
-  var cap = capacityOf(
-    campsLeft(lowerCamps, spent),
-    Math.max(0, needTrain - tFree - tItem - tGold),
-  );
+  // 时长未知时 trialCamps 不估算付费量；容量口径仍能回答「当前还能排多少兵」（受落兵空间裁剪）
+  var placeRem = ctx.placeLeft == null ? null : Math.max(0, ctx.placeLeft - tFree - tItem - tGold);
+  var capLimit = Math.max(0, needTrain - tFree - tItem - tGold);
+  if (placeRem != null) capLimit = Math.min(capLimit, placeRem);
+  var cap = capacityOf(campsLeft(lowerCamps, spent), capLimit);
 
   var mergesOf = function (trainUnits) {
     return Math.min(want, Math.floor((usable + inflight + trainUnits) / 2) - ms.kMerge);
@@ -394,6 +406,11 @@ export function evaluate(ctx) {
   if (coveredNow > 0) {
     ctx.covered += coveredNow;
     bookMerge(coveredNow);
+  }
+  // 本链路实际下单兵数占用落兵空间：写回剩余额度给后续训练渠道
+  if (ctx.placeLeft != null) {
+    var usedPlace = tFree + tItem + tGold + (unknownMode && cap ? cap.take : 0);
+    ctx.placeLeft = Math.max(0, ctx.placeLeft - usedPlace);
   }
   // 已进入计划的训练消耗写回全局账本，后面的渠道（雷神等）只看剩余
   ctx.spent.coin = spent.coin;

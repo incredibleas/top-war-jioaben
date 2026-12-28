@@ -5,7 +5,7 @@
  * 单一加速道具类型能整批即时覆盖」的最大兵数（溢出最少优先），剩余缺口留给后面的
  * 钻石渠道。覆盖不了全部可下单兵时，多出的部分只做 limited 展示，不参与汇总。
  */
-import { campsLeft, channel, emptyCost, trialCamps } from '../shared.js';
+import { campsLeft, channel, emptyCost, hasPlaceNote, trialCamps } from '../shared.js';
 
 export const ROUTE = 'trainItem';
 export const KEY = 'trainItem';
@@ -18,8 +18,15 @@ export function evaluate(ctx) {
   var out = [];
   var camps = campsLeft(ctx.snap.camps, ctx.spent);
   var budget = ctx.freeLeft == null ? (camps ? camps.freeBuild : null) : ctx.freeLeft;
-  var trial = trialCamps(camps, Math.max(0, ctx.need - ctx.covered), ctx.snap.serverTime, budget);
+  var want = Math.max(0, ctx.need - ctx.covered);
+  var trial = trialCamps(camps, want, ctx.snap.serverTime, budget, ctx.placeLeft);
   if (!trial) return [channel(KEY, 'skip', 'blocked', '营地数据未就绪')];
+  // 落兵空间小于缺口：试算已按可落格数裁剪，说明原因并把剩余额度传给后续训练渠道
+  var placeAt = ctx.placeLeft;
+  var placeHit = placeAt != null && want > placeAt;
+  if (placeHit && placeAt > 0 && ctx.notes && !hasPlaceNote(ctx.notes)) {
+    ctx.notes.push('主城落兵空间仅 ' + placeAt + ' 格，训练量已按上限裁剪');
+  }
 
   if (trial.instant && trial.instant.take > 0) {
     var fch = channel('trainFree', 'use', 'exact', '');
@@ -30,6 +37,7 @@ export function evaluate(ctx) {
     if (trial.instant.oil > 0) fch.cost.res['oil'] = trial.instant.oil;
     fch.exec = { train: { mode: 'free', byCamp: trial.instant.byCamp || [] } };
     ctx.covered += fch.take;
+    if (ctx.placeLeft != null) ctx.placeLeft = Math.max(0, ctx.placeLeft - fch.take);
     if (budget != null && Number(budget) >= 0)
       ctx.freeLeft = Math.max(0, Number(budget) - fch.take);
     ctx.spent.coin += Number(trial.instant.coin) || 0;
@@ -73,6 +81,7 @@ export function evaluate(ctx) {
       train: { mode: 'item', byCamp: q.byCamp, itemId: q.itemId, itemCount: q.itemCount },
     };
     ctx.covered += qTake;
+    if (ctx.placeLeft != null) ctx.placeLeft = Math.max(0, ctx.placeLeft - qTake);
     ctx.spent.coin += Number(q.coin) || 0;
     ctx.spent.oil += Number(q.oil) || 0;
     ctx.spent.items[q.itemId] = (ctx.spent.items[q.itemId] || 0) + q.itemCount;

@@ -2333,3 +2333,84 @@ test('plan：雷神特训 —— 钻石按批量上限逐批计价，余额只�
   assert.equal(byKey(poor, 'thorGold').take, 10);
   assert.equal(byKey(poor, 'thorGold').cost.gold, 10);
 });
+
+test('plan：主城落兵空间不足 → 训练量按 placeCap 裁剪并提示一次', () => {
+  const campRow = {
+    id: 'b1',
+    prodArmyId: 101001,
+    queueIds: [],
+    produceCoin: 100,
+    produceOil: 0,
+    cur: 0,
+    max: 20,
+    totalTime: 60,
+    productTime: 0,
+  };
+  const camps = {
+    ready: true,
+    list: [campRow],
+    coin: 100000,
+    oil: 0,
+    freeBuild: 0,
+    gold: 1000,
+    speedItem: { itemId: 5, amount: 100, secPerUse: 30, useMax: 500000 },
+    cooldownPriceRaw: '10|5|2',
+  };
+  const plan = buildPlan(
+    slot(110),
+    snap({
+      counters: { combat: 100, hurt: 0, hospital: 0, producing: 0, recast: 0, boxed: 0 },
+      routes: ['trainItem', 'trainCoin'],
+      placeCap: 1,
+      camps: camps,
+      ready: Object.assign(snap({}).ready, { camps: true }),
+    }),
+  );
+  const ch = byKey(plan, 'trainItem');
+  assert.equal(ch.status, 'use');
+  assert.equal(ch.take, 1);
+  const gold = byKey(plan, 'trainGold');
+  assert.equal(gold.take, 0);
+  assert.ok(gold.status !== 'use');
+  assert.equal(plan.summary.covered, 1);
+  assert.equal(plan.notes.filter((n) => n.indexOf('主城落兵空间仅 1 格') === 0).length, 1);
+});
+
+test('plan：placeCap=0 → 训练渠道 skip，原因落在落兵空间', () => {
+  const plan = buildPlan(
+    slot(110),
+    snap({
+      counters: { combat: 100, hurt: 0, hospital: 0, producing: 0, recast: 0, boxed: 0 },
+      routes: ['trainItem'],
+      placeCap: 0,
+      camps: {
+        ready: true,
+        list: [
+          {
+            id: 'b1',
+            prodArmyId: 101001,
+            queueIds: [],
+            produceCoin: 100,
+            produceOil: 0,
+            cur: 0,
+            max: 20,
+            totalTime: 60,
+            productTime: 0,
+          },
+        ],
+        coin: 100000,
+        oil: 0,
+        freeBuild: 5,
+        gold: 1000,
+        speedItem: { itemId: 5, amount: 100, secPerUse: 30, useMax: 500000 },
+        cooldownPriceRaw: '10|5|2',
+      },
+      ready: Object.assign(snap({}).ready, { camps: true }),
+    }),
+  );
+  const ch = byKey(plan, 'trainItem');
+  assert.equal(ch.status, 'skip');
+  assert.equal(ch.take, 0);
+  assert.match(ch.reason, /主城落兵空间不足/);
+  assert.equal(byKey(plan, 'trainFree'), undefined);
+});

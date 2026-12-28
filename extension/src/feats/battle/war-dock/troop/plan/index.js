@@ -253,6 +253,8 @@ export function buildPlan(slot, snap) {
     mergeState: null,
     // 全局免费立即训练额度：多个训练渠道共享，首轮从营地表初始化，用掉后递减
     freeLeft: null,
+    // 主城落兵空间剩余：多个训练渠道共享（snap.placeCap=null 表示未知/足够，不设限）
+    placeLeft: snap.placeCap == null ? null : Math.max(0, Math.floor(Number(snap.placeCap) || 0)),
     // 训练落点可不可算（false=下级训练链路也不下单）
     homeSpot: !noHomeSpot,
     // 训练渠道共享资源账本：金币/油/钻石/道具被前序渠道占用后，后续渠道只看剩余
