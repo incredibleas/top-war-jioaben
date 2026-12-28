@@ -221,10 +221,22 @@ function showKvkText() {
 
 /**
  * 派生当前形态的 KVK 目录（带缓存）。
+ * 赛季位前置闸：非 KVK 形态（含登录窗口的不可判定态）直接回空目录，不再探测
+ * KVKTools/CrossUtils/SeasonMatch 整条子包链（非赛季恒缺失，逐拍空探只刷日志）；
+ * 进入 KVK 形态后符号可读，catalogSig 变化会重建行集，无需额外唤醒。
  * 缓存键含形态/赛季/130137/auto_hunt 行数：任一项变化（切形态、跨季、表就绪）都会重派生。
- * @returns {Array<object>} 目录行（空数组 = 表未就绪或无可见怪，调用方只留本服行）
+ * @returns {Array<object>} 目录行（空数组 = 非 KVK 形态、表未就绪或无可见怪，调用方只留本服行）
  */
 function kvkRows() {
+  var inKvk = false;
+  try {
+    inKvk = kvk.isKVK();
+  } catch (e) {}
+  if (!inKvk) {
+    if (kvkCatalogCache && kvkCatalogCache.key === '') return kvkCatalogCache.rows;
+    kvkCatalogCache = { key: '', rows: [] };
+    return kvkCatalogCache.rows;
+  }
   var ahRows = [];
   try {
     ahRows = l10n.tableRows('auto_hunt') || [];

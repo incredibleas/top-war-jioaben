@@ -2,7 +2,8 @@
 // 每取必抛 ReferenceError，再被 probe 报成「symbol drift」，把加载时序误导成改版符号漂移）。
 // Node 环境天然没有 `__require`，正好当这个「加载早窗」的仿真，钉住两条不变量：
 //   ① game.ready()=false 时 game.get 不调 `__require`（不抛错）直接回 null；
-//   ② probe 在该窗口只回 null、不打符号漂移警报；警报只留给「bundle 已就位却解析不到」= 真漂移（同键仍只提一次）。
+//   ② probe 在该窗口只回 null、不打符号漂移警报；「bundle 就位但业务模块（哨兵=DataCenter）未注册」
+//      的登录窗口同走推迟档；警报只留给「bundle 与业务都已就位却解析不到」= 真漂移（同键仍只提一次）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { game } from '../../extension/src/core/game.js';
@@ -45,9 +46,33 @@ test('probe：bundle 未就位时回 null 且不发「symbol drift」警报（�
   assert.equal(probeStatus().deferred.indexOf('unit.bundle-not-loaded'), -1);
 });
 
+test('probe：bundle 就位但业务模块未注册（登录窗口）同样走推迟档，不发漂移警报', () => {
+  const origReady = game.ready;
+  const origBiz = game.bizReady;
+  game.ready = () => true;
+  game.bizReady = () => false; // Node 无 DataCenter，真实现本就回 false，显式钉住语义
+  try {
+    const got = captureWarn(() => {
+      assert.equal(
+        probe('unit.biz-not-ready', () => null),
+        null,
+      );
+    });
+    assert.deepEqual(got.lines, [], '业务未注册属加载时序，不是漂移');
+    assert.ok(probeStatus().deferred.indexOf('unit.biz-not-ready') >= 0, '推迟的键应可查');
+    assert.ok(probeStatus().cooling.indexOf('unit.biz-not-ready') === -1, '推迟不得入失败冷却');
+    reprobe('unit.biz-not-ready');
+  } finally {
+    game.ready = origReady;
+    game.bizReady = origBiz;
+  }
+});
+
 test('probe：bundle 已就位但解析不到时照旧警报一次，且同键不重复', () => {
   const origReady = game.ready;
+  const origBiz = game.bizReady;
   game.ready = () => true;
+  game.bizReady = () => true;
   try {
     const first = captureWarn(() => {
       assert.equal(
@@ -66,5 +91,6 @@ test('probe：bundle 已就位但解析不到时照旧警报一次，且同键�
     assert.deepEqual(second.lines, [], '同一探测键只警报一次');
   } finally {
     game.ready = origReady;
+    game.bizReady = origBiz;
   }
 });

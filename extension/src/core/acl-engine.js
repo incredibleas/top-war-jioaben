@@ -280,17 +280,26 @@ export const SYM = {
 /** @type {Map<string, *>} 惰性探测的成功缓存（页面生命周期与游戏版本一致，缓存后无需重探） */
 const probes = new Map();
 
-/** @type {Set<string>} 已记过 warn 的探测键：失败不缓存（下次自愈重探），但只警报一次 */
+/** @type {Set<string>} 已记过 warn 的探测键：失败只进冷却窗（出窗自愈重探），但只警报一次 */
 const probeWarned = new Set();
 
 /** @type {Set<string>} 已记过「bundle 未就位」debug 的探测键（同键只提一次，不刷屏） */
 const probeDeferred = new Set();
 
+/** @type {Map<string, number>} 失败冷却表：键 → 上次失败时刻（毫秒）。窗口内直接静默回 null，不再 resolve/打栈 */
+const probeFailedAt = new Map();
+
+/** @type {number} 失败重探冷却（毫秒）：兜住「子包整季不在场」（非 KVK 期逐拍空探刷屏）与「登录前模块未注册」两类恒失败 */
+const PROBE_RETRY_MS = 30000;
+
 /**
- * 惰性探测：首次解析并缓存，失败记一条 warn（符号漂移警报）。
- * 失败不落缓存：这些符号都在世界地图子包，核心就绪时可能尚未注册，
- * 缓存 null 会把一次早探测钉死整个页面生命周期（自愈不了）。
- * 警报口径：`__require` 未定义（游戏 bundle 未加载）时只回 null 不 warn，
+ * 惰性探测：首次解析并缓存，失败记一条 warn（符号漂移警报）并进入 30s 重探冷却。
+ * 失败只冷却不钉死：这些符号多在子包里，核心就绪时可能尚未注册，
+ * 缓存 null 会把一次早探测钉死整个页面生命周期（自愈不了）；逐拍重试又会在
+ * 「整季不在场」的符号上刷满 require 失败栈，故取冷却窗延迟自愈。
+ * 警报口径：`__require` 未定义（bundle 未加载）或核心业务模块未注册（`game.bizReady()`=false，
+ *   实证登录/进主城的窗口里 bundle 先就位、DataCenter/GameTools 等后注册）时只回 null、
+ *   不 warn 也不入冷却（加载时序不是漂移，就绪瞬间须立刻自愈），
  *   调用方要区分「还没就绪」与「真读不到」用 l10n.tableReady() 一类能力。
  * @param {string} key 缓存键（符号语义名）
  * @param {Function} resolve 解析函数，返回目标对象或 null/报错
@@ -298,6 +307,11 @@ const probeDeferred = new Set();
  */
 export function probe(key, resolve) {
   if (probes.has(key)) return probes.get(key);
+  var failedAt = probeFailedAt.get(key);
+  if (failedAt != null) {
+    if (Date.now() - failedAt < PROBE_RETRY_MS) return null;
+    probeFailedAt.delete(key);
+  }
   var v = null;
   try {
     v = resolve() || null;
@@ -306,17 +320,19 @@ export function probe(key, resolve) {
     probes.set(key, v);
     return v;
   }
-  // 游戏 bundle 还没把 `__require` 挂上全局（内容脚本求值/面板求值期）：此窗里任何符号都解析不到，
-  // 属加载时序而不属符号漂移，不打警报（否则每次刷页都误报一排「symbol drift」）；失败也不入缓存，下一拍自愈重探。
-  // 完全静默会反过来掉进「真漂移了但没人说」的坑（若 `__require` 永不出现），故留一条可 grep 的 debug 轨迹；
+  // bundle 未就位/业务模块未注册属加载时序，不入冷却、不打警报（就绪瞬间须能立刻自愈）：
+  //   此窗里任何符号都解析不到，`game.get` 已把 require 失败栈按模块去重成一次性 debug。
+  // resolve 仍先行执行：窗口早期就在场的模块（纯工具类）照常成功缓存，只有失败才走推迟档。
+  // 完全静默会反过来掉进「真漂移了但没人说」的坑（若业务模块永不注册），故留一条可 grep 的 debug 轨迹；
   //   长期未就绪的最终业务结论仍由各 feat 的 install 报（missing 清单 / engine idle 是 warn 级）。
-  if (!game.ready()) {
+  if (!game.ready() || !game.bizReady()) {
     if (!probeDeferred.has(key)) {
       probeDeferred.add(key);
-      log.debug('probe deferred: game bundle not loaded yet. key=%s', key);
+      log.debug('probe deferred: game bundle/biz modules not loaded yet. key=%s', key);
     }
     return null;
   }
+  probeFailedAt.set(key, Date.now());
   if (!probeWarned.has(key)) {
     probeWarned.add(key);
     log.warn(
@@ -329,16 +345,17 @@ export function probe(key, resolve) {
 
 /**
  * 探测面状态（调试口径，业务路径不得调用）：ok=已解析并缓存的键，warned=解析失败且已警报过的键，
- *   deferred=因游戏 bundle 未就位而推迟的键（加载时序，不是漂移）。
+ *   deferred=因游戏 bundle/业务模块未就位而推迟的键（加载时序，不是漂移），cooling=处于失败重探冷却窗内的键。
  * 用于判定一条「probe failed」告警究竟是**加载时序**（warned 里出现过、现在 ok 里也有 → 已自愈）
  *   还是**改版符号漂移**（留在 warned、且控制台复现不了原对象）——同 pocketcc.net.secondaryStatus() 的定位。
- * @returns {{ok:string[], warned:string[], deferred:string[]}} ok=成功缓存键，warned=失败并警报过的键，deferred=推迟过的键
+ * @returns {{ok:string[], warned:string[], deferred:string[], cooling:string[]}} ok=成功缓存键，warned=失败并警报过的键，deferred=推迟过的键，cooling=冷却中的键
  */
 export function probeStatus() {
   return {
     ok: Array.from(probes.keys()),
     warned: Array.from(probeWarned),
     deferred: Array.from(probeDeferred),
+    cooling: Array.from(probeFailedAt.keys()),
   };
 }
 
@@ -353,22 +370,27 @@ export function reprobe(key) {
     probes.delete(key);
     probeWarned.delete(key);
     probeDeferred.delete(key);
+    probeFailedAt.delete(key);
     return [key];
   }
   var out = [];
   var seen = {};
-  [Array.from(probes.keys()), Array.from(probeWarned), Array.from(probeDeferred)].forEach(
-    function (ks) {
-      ks.forEach(function (k) {
-        if (seen[k]) return;
-        seen[k] = 1;
-        out.push(k);
-      });
-    },
-  );
+  [
+    Array.from(probes.keys()),
+    Array.from(probeWarned),
+    Array.from(probeDeferred),
+    Array.from(probeFailedAt.keys()),
+  ].forEach(function (ks) {
+    ks.forEach(function (k) {
+      if (seen[k]) return;
+      seen[k] = 1;
+      out.push(k);
+    });
+  });
   probes.clear();
   probeWarned.clear();
   probeDeferred.clear();
+  probeFailedAt.clear();
   return out;
 }
 
