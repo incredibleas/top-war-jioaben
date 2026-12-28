@@ -432,19 +432,42 @@ export const TILE_KEY_ESR_ID = 'esrId';
  */
 export const TILE_KEY_SET = 'sET';
 /**
- * 异能秘境三个 BOSS 的区域锚点（**活动固定坐标/类型，跨场实测不换**；保留作参考记录，当前 pilot 不 import）：
- *   实测 esrId 在 lead 窗内已缓存进 #tiles，#bossEsrId() 决策时恒非 null，几何判区已删。
- *   • 大BOSS (203,203)（型别 177）：三场实录（boss9×2、boss8）同位；
- *   • 小BOSS-B (230,234)（型别 178）：两场实录（boss12 esr22）同位；
- *   • 小BOSS-A (175,177)（型别 178）：boss11（esr21）单场报文证据 + 用户跨场确认。
- * 实测时间轴参考（**仅诊断对照用，决策链不消费**——进房首帧 21535 即带全量权威 stateEndTime，
- *   硬编码排期会造出会过期的第二真值源）：以本场实录起点计，两小BOSS 同刻 +1137s 开打（21 窗约 7min），
- *   大BOSS +2157s 开打（21 窗排定 10min）；历史场次大BOSS 21 时刻≈+2159s，两场差 2s（入场偏移量级）。
- * 区域形状（实录实测，901 应答去重 260 个平台格）：176 平台散布在自家锚点周围 1.4~21.2 格的圆环内，
- *   三区互不重叠；「取最近锚点」判区与服务器 esrId 归属 **0/260 不一致** → 几何判区可完全替代 esr 对照
- *   （连 esr 编号都不依赖，服务端改编号也不影响）。
- * 当前用途：面板「小BOSS 位置」的坐标锚点——小BOSS 位置固定（左上 A / 右下 B），玩家按位置勾选、
- *   引擎用本体 pos 与锚点逐格比对归属（`pabSmallBossPick`），不依赖每场轮换的 bossId。
+ * 小BOSS 位置代号映射（面板「小BOSS 攻打」档位的位置身份，与每场轮换的 bossId 解耦）：
+ *   **不依赖任何写死坐标**——印石之乱等变体图的小BOSS/大BOSS 坐标与常规图不同，按锚点比对会整场误判。
+ *   身份由本场 21535 全量 BOSS 列表内**相对排序**得出：小BOSS 按 `x+y` 升序依次编 1、2（左上=1），
+ *   大BOSS（`enigma_realm_boss.region===BOSS_REGION_CONQUEROR`）与缺坐标者一律 0。
+ *   同一场内 BOSS 本体坐标是服务器权威值且不变 → 排序结果稳定，进度账（soloPick/leftHits）跨拍可对上。
+ *   常规图实测：小BOSS-A (175,177) → 1、小BOSS-B (230,234) → 2，与旧锚点判据同值（报文实证 dashcam-rec-20261226T205801）。
+ * @param {Array<{id:number|string, x:number|string, y:number|string, big?:boolean}>} bosses BOSS 条目（id=bossId，big=征服者大BOSS）
+ * @returns {Object<number, number>} bossId → 位置代号（1|2=小BOSS，0=大BOSS/无效）
+ */
+export function pabSmallBossPickMap(bosses) {
+  /** @type {Object<number, number>} */
+  const out = {};
+  if (!Array.isArray(bosses)) return out;
+  const smalls = [];
+  for (let i = 0; i < bosses.length; i++) {
+    const e = bosses[i];
+    if (!e) continue;
+    const id = Number(e.id);
+    if (!id) continue;
+    out[id] = 0;
+    if (e.big) continue;
+    const x = Number(e.x);
+    const y = Number(e.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    smalls.push({ id: id, s: x + y });
+  }
+  smalls.sort(function (a, b) {
+    return a.s - b.s || a.id - b.id;
+  });
+  for (let i = 0; i < smalls.length; i++) out[smalls[i].id] = i + 1;
+  return out;
+}
+
+/**
+ * 异能秘境三个 BOSS 的区域锚点（常规图固定坐标，保留供本地兜底与预判使用；决策主路径已优先用 pabSmallBossPickMap）：
+ *   • 大BOSS (203,203)；小BOSS-A (175,177)；小BOSS-B (230,234)。
  * @type {Array<{x:number,y:number,big:boolean,pick:number,label:string}>}
  */
 export const PAB_BOSS_ZONES = [
@@ -455,7 +478,7 @@ export const PAB_BOSS_ZONES = [
 /** @type {number} 判 BOSS 落在哪个区容差：本体 pos 就是锚点格本身，实测偏差 0，4 格防坐标取整/改版微动 */
 export const PAB_BOSS_ZONE_TOL = 4;
 /**
- * 小BOSS 位置代号（面板「小BOSS 位置」的取值）：1=左上（小BOSS-A），2=右下（小BOSS-B），0=非小BOSS 锚点。
+ * 小BOSS 位置代号（本地坐标锚点兜底）：1=左上（小BOSS-A），2=右下（小BOSS-B），0=非小BOSS 锚点。
  *   BOSS 本体坐标与锚点差 ≤ `PAB_BOSS_ZONE_TOL` 即归属该位置；大BOSS / 越界坐标一律 0。
  * @param {number|string} x BOSS 本体 x
  * @param {number|string} y BOSS 本体 y
@@ -772,20 +795,6 @@ export const ITEM_BUY_CURRENCY = 41009;
  * @type {number}
  */
 export const ITEM_REFRESH_CURRENCY = 41010;
-/**
- * 商店点位（一共 4 个；地图核对 = push 10018 里 `pointType===161` 的瓦片）。
- * 同一 `k=30911` 服务器上的四项：
- *   `(95,163) id=41776`、`(250,96) id=24702`、`(315,255) id=65438`、`(154,314) id=80462`；
- *   **id 跨 k 稳定、坐标随图而异** → 本常量只作默认候选，
- *   **主料源必须是运行时 10018 的 161 型瓦片快照**（不要把这四个坐标当硬码）。
- * @type {Array<{x:number,y:number}>}
- */
-export const SHOP_POINTS_SEED = [
-  { x: 95, y: 163 },
-  { x: 250, y: 96 },
-  { x: 315, y: 255 },
-  { x: 154, y: 314 },
-];
 
 // ─────────── 服务器拒绝原因键（pbAckV2.header.d，经 game-api sendSecret 的 Ret.reason 透传）───────────
 /**
@@ -820,6 +829,14 @@ export const REJ_HEAL_FULL = 'enigma_realm166';
 export const REJ_ALREADY_THERE = 'enigma_realm157';
 /** @type {string} 目标点不能行军 → 该点当日拉黑 */
 export const REJ_NO_MARCH_TARGET = 'enigma_realm163';
+/**
+ * 不是队长不能操作（字典文案；**服务器独占判据**：全仓客户端源码 0 引用，只会以 `s=3 d=enigma_realm164` 出现）。
+ * 秘境里 8521 行军由队长驱动（全队一条车），队员账号发到即吃此码；且游戏 `NetMgr.onMessage(s==3)`
+ *   无条件弹原生提示、扩展吞 Ret 拦不住 → 逐拍重试就是给玩家刷屏（12-27 陪跑反馈：大BOSS死后终局商店趟）。
+ * 命中即说明某条派发漏了队长闸 → pilot 本场停手（stopMatch），不做 5s 退避重试。
+ * @type {string}
+ */
+export const REJ_NOT_LEADER = 'enigma_realm164';
 /**
  * 只能攻击当前所在停泊平台对应区域内的极异能兽（**服务器独占判据**：全仓客户端源码 0 引用，
  *   只会以 `s=3 d=enigma_realm142` 的拒绝形态出现）→ 撞到即说明我所在平台的 esrId 与目标 BOSS 不同区域。

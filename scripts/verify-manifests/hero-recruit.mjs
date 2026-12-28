@@ -8,16 +8,18 @@
  *      npm run verify:hero-recruit
  *
  * 校验维度（真人录制对齐 feat 同一份协议字典）：
- *   D1 写请求载荷逐键形态（HARD）：862 req = {extractId,num:1,useDiamond:false,isFree:true,useHaveNum:false}
- *      且 extractId ∈ 支持池 {1,2,4}；逐键核对录制，杜绝误发钻石/连抽/非支持池。
+ *   D1 写请求载荷逐键形态（HARD）：862 req = {extractId,num:1,useDiamond:false,isFree,useHaveNum:false}，两形态皆合法——
+ *      免费单抽 isFree:true 且 extractId ∈ 支持池 {1,2,4}；券消耗单抽 isFree:false 且 extractId=2（高级池券补，
+ *      报文实证 rec/14179309129759/dashcam-rec-20261227T222810-…part.ndjson）。逐键核对录制，杜绝误发钻石/连抽/非支持池。
  *   D2 发送通道（HARD）：861/862 req 的 dir 恒 = 'req:send'（V1 旧 JSON 链路，对齐 feat net.send 直发）
- *   D3 861 免费态可读（HARD）：861 应答体直含 hero1FreeTodayNum / hero2FreeEndTime / heroSkillFreeEndTime
- *      三键（feat 判据的输入源）；缺全部即判负。
+ *   D3 861 免费态可读（HARD）：861 应答体直含 hero1FreeTodayNum / hero2FreeEndTime / heroSkillFreeEndTime /
+ *      hero2Today 四键（免费判据 + 券补日计判据的输入源）；缺任一即判负。
  *   D4 862 应答 rewards（观察）：每笔 862 应答体含 rewards 数组即「服务器已受理并回报奖励」，
  *      否则视作业务拒绝（如「今日无可领」）；录制里 3 笔全部成功→ rewards×3。（V1 应答无 header.s，不据此判负）
  *   D5 池覆盖（观察）：本录制实领到的 extractId 集，验证普通(1)/高级(2)/技能研究(4) 三池均被覆盖（用户诉求）。
- *   D6 领取时机复核（观察·SOFT）：对 extractId∈{1,2}，回溯「该笔之前最近一次 861 快照」，
- *      用与 feat 同构的可领判据（now≈请求 ts/1000）复核是否确有免费；技能(4) 的每日上限来自 DATACONFIG(20009)、
+ *   D6 领取时机复核（观察·SOFT）：对免费形态且 extractId∈{1,2}，回溯「该笔之前最近一次 861 快照」，
+ *      用与 feat 同构的可领判据（now≈请求 ts/1000）复核是否确有免费；券消耗抽不受免费冷却约束，单独计数跳过；
+ *      技能(4) 的每日上限来自 DATACONFIG(20009)、
  *      录制不含→无法判定。只报量级不判负（客户端 ms 与服务端秒有漂移，且真人可能在同快照上多点一次）。
  *
  * 判据分级纪律（对齐 replay-conformance 技能）：退出码只对 HARD 严格；时机/应答/覆盖是 feat 策略或采样局限，
@@ -179,19 +181,24 @@ export default {
           );
           continue;
         }
-        if (w.num !== 1 || w.useDiamond !== false || w.isFree !== true || w.useHaveNum !== false) {
-          fail++;
-          samples.push(
-            `ts=${w.t} extractId=${w.extractId} 非「免费单抽」形态 num=${w.num} useDiamond=${w.useDiamond} isFree=${w.isFree} useHaveNum=${w.useHaveNum}`,
-          );
+        const singleNoExtra = w.num === 1 && w.useDiamond === false && w.useHaveNum === false;
+        if (w.isFree === true && singleNoExtra) {
+          pass++;
           continue;
         }
-        pass++;
+        if (w.isFree === false && singleNoExtra && w.extractId === EXTRACT_ADVANCED) {
+          pass++; // 券消耗单抽：仅高级池合法（feat topUpAdvanced 唯一券路径）
+          continue;
+        }
+        fail++;
+        samples.push(
+          `ts=${w.t} extractId=${w.extractId} 非「免费单抽/高级券单抽」形态 num=${w.num} useDiamond=${w.useDiamond} isFree=${w.isFree} useHaveNum=${w.useHaveNum}`,
+        );
       }
       if (!S.claims.length) rep.check('本场无 862 写样本，不判定载荷形态', D1, 0, 0, 1, []);
       else
         rep.check(
-          '862 req={extractId,num:1,useDiamond:false,isFree:true,useHaveNum:false} 且 extractId∈{1,2,4}',
+          '862 req={extractId,num:1,useDiamond:false,isFree,useHaveNum:false}：isFree:true 任意支持池 / isFree:false 仅 extractId=2（券补）',
           D1,
           pass,
           fail,
@@ -221,7 +228,7 @@ export default {
       else rep.check('本族 req 通道恒为 req:send（V1 旧 JSON）', D2, pass, fail, 0, samples);
     }
 
-    // D3 861 应答免费态键齐全（HARD）
+    // D3 861 应答免费态/日计键齐全（HARD）
     {
       if (!S.reads861.length) {
         rep.check('本场无 861 读样本，免费态不可判定', D3, 0, 1, 0, [
@@ -229,11 +236,16 @@ export default {
         ]);
       } else {
         const last = S.reads861[S.reads861.length - 1].snap || {};
-        const need = ['hero1FreeTodayNum', 'hero2FreeEndTime', 'heroSkillFreeEndTime'];
+        const need = [
+          'hero1FreeTodayNum',
+          'hero2FreeEndTime',
+          'heroSkillFreeEndTime',
+          'hero2Today',
+        ];
         const missing = need.filter((k) => !(k in last));
         const ok = missing.length === 0;
         rep.check(
-          `861 应答含判据三键${ok ? '' : '，缺：' + missing.join(',')}（末次读：剩余普通 ${last.hero1FreeTodayNum}｜高级到点 ${last.hero2FreeEndTime}｜技能已用 ${last.heroSkillFreeTodayNum}）`,
+          `861 应答含判据四键${ok ? '' : '，缺：' + missing.join(',')}（末次读：剩余普通 ${last.hero1FreeTodayNum}｜高级到点 ${last.hero2FreeEndTime}｜技能已用 ${last.heroSkillFreeTodayNum}｜高级今日 ${last.hero2Today}）`,
           D3,
           ok ? 1 : 0,
           ok ? 0 : 1,
@@ -280,10 +292,15 @@ export default {
       let judged = 0;
       let mismatch = 0;
       let unknown = 0;
+      let ticket = 0;
       const samples = [];
       for (const w of S.claims) {
         if (w.extractId === EXTRACT_SKILL) {
           unknown++;
+          continue;
+        }
+        if (w.isFree !== true) {
+          ticket++; // 券消耗抽不占免费冷却，免费时机复核不适用
           continue;
         }
         const nowSec = Math.floor(w.t / 1000);
@@ -302,10 +319,17 @@ export default {
         }
       }
       if (!judged && !unknown) {
-        rep.check('无可判时机的 862 写样本', D6, 0, 0, 1, []);
+        rep.check(
+          ticket ? `本场仅券抽 ${ticket} 笔，免费时机复核不适用` : '无可判时机的 862 写样本',
+          D6,
+          0,
+          0,
+          ticket || 1,
+          [],
+        );
       } else {
         rep.check(
-          `可复核时机 ${judged} 笔，时机不符 ${mismatch}、无法判定(技能缺上限/无前置 861) ${unknown}`,
+          `可复核时机 ${judged} 笔，时机不符 ${mismatch}、无法判定(技能缺上限/无前置 861) ${unknown}、券抽跳过 ${ticket}`,
           D6,
           0,
           0,

@@ -96,6 +96,8 @@ globalThis.setInterval = (fn, ms, ...rest) => {
 const SK_EXPORTS = [
   'SKILL_BOOK_FAMILIES',
   'COLLECT_BOOK_PREFIXES',
+  'EXCLUSIVE_COLLECT_PREFIXES',
+  'EXCLUSIVE_MIN_LEVEL',
   'bookPrefix',
   'itemIdForSkill',
   'skillFamilyPrefix',

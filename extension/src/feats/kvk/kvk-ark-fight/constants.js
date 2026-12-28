@@ -11,6 +11,11 @@
 export const CMD_MARCH_WORLD_POINT = 902;
 /** @type {number} 904 撤回行军（{marchId}） */
 export const CMD_RECALL_MARCH = 904;
+/** @type {number} 1461 KVK 小地图信息（游戏 HUD 小地图同源只读查询；building.x/y = 服务器权威 tile） */
+export const CMD_KVK_SMALL_MAP_INFO = 1461;
+
+/** @type {number} 1461 方舟位缓存 TTL（ms）：方舟 tile 一季固定，仅防跨季/换图后陈旧 */
+export const ARK_POS_TTL_MS = 10 * 60 * 1000;
 
 /** @type {number} TO_KVK_WORLD_BUILD（新 SG 方舟/世界建筑出征类型） */
 export const MARCH_TYPE_TO_KVK_WORLD_BUILD = 41;
@@ -18,8 +23,11 @@ export const MARCH_TYPE_TO_KVK_WORLD_BUILD = 41;
 /** @type {number} 争夺窗口提前量（秒）：以 902 后 MARCH_INFO 实际到达时间校准，缺省不硬编码 15s */
 export const ARK_ADVANCE_SEC = 30;
 
-/** @type {number} 节拍（1s：倒计时/回城边沿/驻守校验） */
+/** @type {number} 节拍基线（1s：倒计时/回城边沿/驻守校验的下限与 cycle fallback）；实际快节拍走 ARK_TICK_JITTER 随机化 */
 export const ARK_TICK_MS = 1000;
+/** @type {[number, number]} 快节拍随机区间（ms）：拍本身零发包（856 走快照，TTL 兑底 ≤1/8s），
+ *  抖动消的是唤醒/事件包（902/904）与日志的定频机振指纹（实证 2026-12-26 封号录制：1.0s 零抖动轮询） */
+export const ARK_TICK_JITTER = [2500, 5000];
 /** @type {number} 同拍多条 902 之间的串行间隔 */
 export const ARK_FOLLOWUP_MS = 1500;
 /** @type {number} 只读表/行军读不到时的退避 */

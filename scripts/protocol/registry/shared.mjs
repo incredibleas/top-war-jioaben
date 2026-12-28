@@ -217,6 +217,11 @@ export default [
         file: 'feats/alliance/treasure-guild/constants.js',
       },
       {
+        name: 'CMD_MAP_POINTS',
+        feat: 'wl-beast',
+        file: 'feats/cq26/wl-beast/constants.js',
+      },
+      {
         name: 'CMD_WORLD_INFO',
         feat: 'wl-chest',
         file: 'feats/cq26/wl-chest/constants.js',
@@ -910,6 +915,11 @@ export default [
         name: 'PUSH_TILEINFO',
         feat: 'treasure-guild',
         file: 'feats/alliance/treasure-guild/constants.js',
+      },
+      {
+        name: 'PUSH_TILE',
+        feat: 'wl-beast',
+        file: 'feats/cq26/wl-beast/constants.js',
       },
       {
         name: 'PUSH_TILE',

@@ -201,15 +201,22 @@ test('pickBundle：通道未配置时短路保持不动（dev 包零出网）', 
   assert.equal(r.action, 'stay');
 });
 
-test('fuseState/bumpFuse：成功清零，连续三次失败熔断', () => {
-  assert.deepEqual(U.fuseState(0), { fails: 0, tripped: false });
-  assert.deepEqual(U.fuseState(2), { fails: 2, tripped: false });
-  assert.deepEqual(U.fuseState(3), { fails: 3, tripped: true });
-  assert.equal(U.fuseState(null).fails, 0);
-  assert.equal(U.fuseState(-7).fails, 0);
-  assert.equal(U.bumpFuse(1, false), 2);
-  assert.equal(U.bumpFuse(2, true), 0);
-  assert.equal(U.bumpFuse(undefined, false), 1);
+test('rejectKeyOf：ver|sha256|sig 三元组，仅正文/签名/版本任一变化才换键', () => {
+  const k = U.rejectKeyOf('1.4.0', 'AABB', 'sig==');
+  assert.equal(k, '1.4.0|aabb|sig==', '摘要归一为小写，签名大小写敏感原样保留');
+  assert.equal(U.rejectKeyOf('1.4.0', 'aabb', 'sig=='), k);
+  assert.notEqual(U.rejectKeyOf('1.4.1', 'aabb', 'sig=='), k, '升号即重试');
+  assert.notEqual(U.rejectKeyOf('1.4.0', 'aabb', 'sig='), k, '仅重新签名即重试');
+  assert.notEqual(U.rejectKeyOf('1.4.0', 'aacc', 'sig=='), k, '换正文即重试');
+});
+
+test('shouldRememberReject：签名类才记账，摘要不符留给下轮重试', () => {
+  for (const r of ['sig-mismatch', 'no-sig', 'no-key', 'no-crypto']) {
+    assert.equal(U.shouldRememberReject(r), true, r);
+  }
+  for (const r of ['sha-mismatch', 'no-tag', 'timeout', 'network', '']) {
+    assert.equal(U.shouldRememberReject(r), false, r);
+  }
 });
 
 test('pickBundle：被隔离身份不重复下发（刷新即崩循环的护栏）', () => {
@@ -365,7 +372,7 @@ test('isIntegrityReason：完整性失败单独归一类（含新签名字口径
   for (const r of ['sha-mismatch', 'sig-mismatch', 'no-sig', 'no-key', 'no-tag', 'hmac-mismatch']) {
     assert.equal(U.isIntegrityReason(r), true, r);
   }
-  for (const r of ['network', 'timeout', 'fused', 'no-manifest', 'no-crypto', '']) {
+  for (const r of ['network', 'timeout', 'no-manifest', 'no-crypto', '']) {
     assert.equal(U.isIntegrityReason(r), false, r);
   }
 });

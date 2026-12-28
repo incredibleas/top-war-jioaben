@@ -224,6 +224,18 @@ const QUICK_ATTACK_TARGETS = [
     field: '_tileInfo',
     marchTypes: { attack: 5 },
   }, // ATTACK_MONSTER
+  // CQ26 征服者白须怪（「Lv.N 捣乱的白须」面板 CQ26CBWorldEnemyPop，subpack）：原生 sureAttack 走
+  // MarchType.ATTACK_MONSTER（与本服野怪同号 5），坐标就在 tileInfo.tileX/tileY，902 载荷与普通野怪同形。
+  // 寒霜抗性不足只是软确认（-10% 伤害照样能打），不设闸；攻击消耗行动能量（onShow 已把
+  // enemyInfo.costEnegy 写进 costLabel「-N」），不足时游戏弹 BuyEnergyPanel 不发——这条由 gate 复刻。
+  {
+    key: 'cq26Monster',
+    label: 'CQ26白须怪',
+    cls: 'CQ26CBWorldEnemyPop',
+    field: 'tileInfo',
+    marchTypes: { attack: 5 },
+    gate: cq26MonsterGate,
+  }, // ATTACK_MONSTER
   {
     key: 'mine',
     label: '矿点',
@@ -618,6 +630,27 @@ function csShipGate(comp) {
   if (limit && (info.fightNum | 0) >= limit) {
     return 'daily-limit ' + (info.fightNum | 0) + '/' + limit;
   }
+  return null;
+}
+
+/** @type {number} EnergyType.Action（UserData.getEnergy(1)）：打野/采集消耗的行动能量池 */
+const ENERGY_TYPE_ACTION = 1;
+
+/**
+ * CQ26 白须怪面板前置闸（只读）：复刻原生 sureAttack 的能量预检——消耗数直接读面板 onShow 写好的
+ * costLabel（「-N」，源值 enemyInfo.costEnegy），行动能量不足时游戏弹 BuyEnergyPanel 且不发。
+ * 面板数字未落地（costLabel 缺失/读不出正数）或能量池读不到时一律放行，交服务器裁决——与其余闸同口径。
+ * 寒霜抗性不足不拦：原生只弹一次确认框（伤害 -10%），确认照样能打。
+ * @param {object} comp CQ26CBWorldEnemyPop 组件实例
+ * @returns {string|null} 拒绝原因；null=可发
+ */
+function cq26MonsterGate(comp) {
+  var text = comp.costLabel && comp.costLabel.string;
+  var cost = Number(String(text == null ? '' : text).replace(/[^0-9.]/g, ''));
+  if (!(cost > 0)) return null;
+  var e = gameData.energy(ENERGY_TYPE_ACTION);
+  if (!e) return null;
+  if (e.point < cost) return 'no-energy ' + e.point + '/' + cost;
   return null;
 }
 
@@ -3445,9 +3478,10 @@ reactor.register({
     'marchStorage',
   ],
   // B 档（可行性报告 §7.2）：本服/无双峡谷/天梯战场图（KVK 三形态与 CSB 跨服天梯）/盟决（adp_war，换服重连敌对战区）都要能快捷攻击；
-  // 秘境由 world 门 kind===pab 隔离、征服者球体（place=sphere）不在本表放行范围。
+  // cnc25（CQ25/CQ26 征服者大地图，含白须怪）放行；秘境由 world 门 kind===pab 隔离、征服者球体场景
+  // （place=sphere，与 CQ26 大地图的 place=world 不同判据）仍不在 places 白名单内。
   // base 放行：基地内卡片不置灰，基地里打开目标面板时同样可用（世界地图面板类晚加载由 retryHooks 惰性补齐）。
-  kinds: ['homeland', 'wushuang', 'kvk', 'csb', 'adp_war'],
+  kinds: ['homeland', 'wushuang', 'kvk', 'csb', 'adp_war', 'cnc25'],
   places: ['base', 'world'],
   // 战斗设置类：不声明 offInCombat，战斗模式下依然生效（快捷战斗本就是战斗时的手动辅）
   defaults: {

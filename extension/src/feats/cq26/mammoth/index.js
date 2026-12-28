@@ -17,21 +17,27 @@
  *
  * 协议清单（NRequestIdV2 / NResponseIdV2，载荷形态逐键抄自实录报文，标注见各常量注释）：
  *   2171 SERIES_FROST_MONSTER_STRIKE_DEF_INFO_OPEN  req `{}`（实证 req 段就是空对象）
+ *       **无场次期（turnStatus=0）服务器按 s=3/common_159995 硬拒，拒绝体仍带 `{turnStatus:0}`**
+ *       （实证 12-25 录制 20:58 起逐 20s 如此）⇒ readStrikeInfo 把它当权威空快照收下，不当瞬时失败重巡。
  *       resp `{turnStatus, prevTurnInfo, thisTurnInfo, energyProgress, selfServerScopeServerRankMap}`
  *       thisTurnInfo 关键字段（本地时刻 11-07 00:25 与 11-08 21:52 两条全字段 dump）：
  *         `round/turn/specId`、`timeTurnStart/timeTurnEnd/timeStrikeStart`（Int64 **毫秒**裸 Long，
  *         源码 CQ26DefenseBossData 逐字 `timeStrikeStart.toNumber()/1e3` 折秒）、
  *         `selfServerDefWave`（本服守住波数 = 奖励门槛比的分）、`selfDefTroopJoin`（参与位）、
  *         `selfGainWaveRewardSpecIdList`（已领 id 列表）、`selfServerDefFailureCount/selfServerDefFailureWaveList`。
- *       **唯一权威真相源**：本 feat 每拍读它一次（游戏侧只在开面板时读，频率由我们的档位兜住）。
+ *       **写动作判据的唯一权威真相源**：本 feat 每拍读它一次（游戏侧只在开面板时读，频率由我们的档位兜住）；
+ *       「有没有场次」本身另有零发包权威态（见下方闸门 2），无场次期直接跳过本读。
  *   2178 SERIES_FROST_MONSTER_STRIKE_WAVE_REWARD_GAIN req `{round,turn,waveRewardSpecIdList:[3001..3007]}`
  *       resp `{round,turn,gainWaveRewardSpecIdList,rewardResult}`（实证一次领 7 档，逐键同录制 11-08 21:52:11）
  *   22031 push SERIES_FROST_MONSTER_STRIKE_INFO_CHANGE `{turnStatus, turnInfo:{round,turn,specId,time*,...}, strikeInfo:{wave,waveWeakenCount,time*}}`
- *       录制内 117 条（阶段跃迁 + 逐波广播）。**只作唤醒不作判据**：turnInfo 不带 selfServerDefWave/
- *       selfDefTroopJoin（实证 Preview 那条只有时刻类字段），资格与波数一律回到 2171。
+ *       录制内 117 条（阶段跃迁 + 逐波广播）。对**本 feat 的快照**只作唤醒不作判据：turnInfo 不带
+ *       selfServerDefWave/selfDefTroopJoin（实证 Preview 那条只有时刻类字段），资格与波数一律回到 2171；
+ *       但游戏网络层同步把它写进 `defenseBossData.turnStatus` 内存镜像——闸门 2 读的正是这份镜像（零发包）。
  *   22002 / 22003 / 22008 push SERIES_FROST_INIT / _INFO / _INFO_CHANGE：都带 `towerInfoList`
  *       （实证 22002 push 内 `{cfg,roundCfg,info:{towerInfoList:[{towerId:2,sfBid:1002,pos:{x:378,y:478}},…]}}`），
  *       是 BOSS 坐标的**纯报文回落副本**（ACL 内存投影 `cq26DbTowerPos()` 不可用时用）。
+ *       条目还带 `status`（PBEnumSeriesFrostTowerStatus，实证 12-25 无场次期 `status:1` NOT_OPEN、
+ *       `settlementTimeSec` 指向 3 天后）：`onFrostInfoPush` 取其非ready→ready 边沿作闸门 2 的第二唤醒源。
  *   902 MARCH_WORLD_POINT `marchType=308`（CQ26_DB_DEFEND）驻防派兵 —— 走 `core/march.attack()` 组 canonical body，
  *       与录制逐键一致：`{marchType,x,y,armyList,armyListNew,heroList,trapList,break:0,formation:0,formationV2,extraArmy}`
  *       （实证 11-08 三条 308 请求：目标 378,478、9 支部队 pos 1/2/3/11/12/13/21/22/23、heroList 3 个、extraArmy 带满编）。
@@ -39,11 +45,16 @@
  *
  * 闸门判据（按序短路，见 cyclePass）：
  *   1 活动闸 `gameData.cq26IsOpen()`；
- *   2 快照闸 2171 读达（读不到只短巡自愈，绝不用旧快照发写请求）；
- *   3 派兵腿：`turnStatus ∈ {1,2,3}` && `selfDefTroopJoin===0`（达标即收手，不再多占队列）&&
+ *   2 场次预闸（零发包，判据与游戏世界图 BOSS 节点显隐 CQ26DBWorldNode.updateUI 逐字同源）：
+ *      `gameData.cq26DbTurnState()` = { defenseBossData.turnStatus（22031 镜像）,
+ *      info.towerInfoList[2].status（22002/22003/22008 镜像）}；两路都指向无场次（turnStatus∉1..4 且
+ *      塔 status∉{OPENING,COMPLETED}）⇒ **不发 2171**（实证 12-25：无场次期服务器按 s=3/common_159995
+ *      硬拒，游戏也是先见节点才发），farMs 长睡等 22031 阶段推送 / 塔状态边沿唤醒；镜像不可用降级直读；
+ *   3 快照闸 2171 读达（读不到只短巡自愈，绝不用旧快照发写请求）；
+ *   4 派兵腿：`turnStatus ∈ {1,2,3}` && `selfDefTroopJoin===0`（达标即收手，不再多占队列）&&
  *      `now ≥ timeStrikeStart − leadMin` && `now < timeTurnEnd` && 本轮重试未封顶 &&
  *      无本人 308 行军在场（`march.list({cache:true})`）&& `march.canMarch(1)` 队列闸 && 坐标可读 && 预设能出兵；
- *   4 领奖腿：`turnStatus===4`（Settlement，实证 11-08 21:52 就在此刻领）&& `selfDefTroopJoin>0` &&
+ *   5 领奖腿：`turnStatus===4`（Settlement，实证 11-08 21:52 就在此刻领）&& `selfDefTroopJoin>0` &&
  *      奖励表可读（不可读 fail-closed）&& 存在 `wave ≤ selfServerDefWave 且未领` 的行。
  *
  * 触发源：`createCycle` 档位择时（远窗长睡、窗内 20s 短巡、派兵后 30s 复核、领奖后 20s 补领复核）
@@ -86,6 +97,12 @@ const MARCH_TYPE_DEFEND = 308;
  *   稳定契约值；符号漂移时不至于全线读错阶段）
  */
 const ST = { NONE: 0, PREVIEW: 1, PREPARE: 2, FIGHT: 3, SETTLEMENT: 4, OVER: 5 };
+/**
+ * @type {Object<string,number>} PBEnumSeriesFrostTowerStatus 的本地副本（源码 PBMsgClient 枚举：
+ *   NONE0 / NOT_OPEN1 / OPENING2 / COMPLETED3 / FAILED4）。游戏世界图 BOSS 节点（CQ26DBWorldNode.updateUI）
+ *   只在 `status > NOT_OPEN` 时显示，节点是 2171 的唯一游戏侧入口。
+ */
+const TW = { NONE: 0, NOT_OPEN: 1, OPENING: 2, COMPLETED: 3, FAILED: 4 };
 
 /** @type {number} 同一 turn 内最多派几次（部队被波次打光后补派用；封顶防逐拍撞队列） */
 const MAX_DISPATCH_PER_TURN = 3;
@@ -139,6 +156,8 @@ var wakeAtSec = 0;
 var lastReadMs = 0;
 /** @type {boolean} 「坐标两路都取不到」的 warn 去重（恢复后复位） */
 var posWarned = false;
+/** @type {boolean} 印石推送里 BOSS 塔是否已处于可打状态（只做 非ready→ready 边沿唤醒，防 22008 分钟级刷屏 kick） */
+var towerWasReady = false;
 /** @type {boolean} 「奖励表不可读」的 warn 去重 */
 var rowsWarned = false;
 /** @type {function|null} march.onStateChange 退订句柄（模块级单挂，pause 不摘，回调自判 alive） */
@@ -198,6 +217,7 @@ function pause() {
   SNAP = null;
   posCache = null;
   lastReadMs = 0;
+  towerWasReady = false;
   justDispatched = false;
   justClaimed = false;
   pendingDispatch = false;
@@ -254,6 +274,30 @@ function onFrostInfoPush(ev) {
     posCache = pos;
     posWarned = false;
   }
+  // BOSS 塔进入可打态（非ready→ready）才 kick 一次：游戏若恰好错过 22031 的阶段推送，
+  //   这条纯报文边沿是「场次已开始」的第二唤醒源；ready 期间 22008 分钟级重推不再打扰睡眠。
+  var tw = pickTowerStatus(list);
+  var ready = tw === TW.OPENING || tw === TW.COMPLETED;
+  if (ready !== towerWasReady) {
+    towerWasReady = ready;
+    if (ready && aliveFn()) cycle.kick();
+  }
+}
+
+/**
+ * 从 towerInfoList 里取防守 BOSS 塔（towerId=2）的状态号。
+ * @param {*} list 报文里的 towerInfoList（形态不受控，非法即回 -1）
+ * @returns {number} PBEnumSeriesFrostTowerStatus；未见该塔条目回 **-1**（无从判定）
+ */
+function pickTowerStatus(list) {
+  if (!Array.isArray(list)) return -1;
+  for (var i = 0; i < list.length; i++) {
+    var t = list[i];
+    if (!t || Number(t.towerId) !== 2) continue;
+    var st = Number(t.status);
+    return st >= 0 && st <= 4 ? st : -1;
+  }
+  return -1;
 }
 
 /**
@@ -294,6 +338,23 @@ function onMarchEdge(m) {
  */
 function serverNow() {
   return Math.floor(gameData.serverTime() || 0);
+}
+
+/**
+ * 2171 发前「有没有场次」预闸（零发包，判据与游戏世界图 BOSS 节点显隐逐字同源，
+ *   见 ACL cq26DbTurnState 注释与 CQ26DBWorldNode.updateUI）：
+ *   `defenseBossData.turnStatus ∈ {Preview..Settlement}`（22031 push 镜像）或
+ *   `info.towerInfoList[2].status ∈ {OPENING, COMPLETED}`（22002/22003/22008 push 镜像）任一成立即 ready。
+ * 实证 12-25：无场次期两路镜像分别是 turnStatus=0 / tower.status=1(NOT_OPEN)，且服务器把 2171
+ *   按 s=3/common_159995 硬拒——游戏自己也是先见节点才点面板发 2171，我们没理由抢跑。
+ * @returns {'ready'|'closed'|'unknown'} closed=确认无场次（本拍不发 2171）；unknown=镜像不可用（降级直读）
+ */
+function turnGate() {
+  var q = gameData.cq26DbTurnState();
+  if (!q) return 'unknown';
+  if (q.turnStatus >= ST.PREVIEW && q.turnStatus <= ST.SETTLEMENT) return 'ready';
+  if (q.towerStatus === TW.OPENING || q.towerStatus === TW.COMPLETED) return 'ready';
+  return q.towerStatus === -1 ? 'unknown' : 'closed';
 }
 
 /**
@@ -338,6 +399,16 @@ async function readStrikeInfo() {
     return false;
   }
   if (!ret || !ret.ok) {
+    // 无场次硬拒（实证 12-25 录制 20:58 起）：turnStatus=0 期间服务器把 2171 按 s=3/common_159995 拒，
+    //   但拒绝体仍带 `{turnStatus:0}`（22031 推送同日也只有 turnStatus=0）——这是确定性状态，不是瞬时失败。
+    //   按权威空快照收下，cyclePass 末尾切远窗长睡；场次开启由 22031 阶段跃迁推送抢跑唤醒。
+    var rd = ret && parseData(ret.data);
+    if (rd && Number(rd.turnStatus) === 0 && !rd.thisTurnInfo) {
+      applyInfo(rd);
+      lastReadMs = Date.now();
+      log.info('2171 rejected with turnStatus=0 (no strike turn yet), sleep until phase push.');
+      return true;
+    }
     log.info('2171 rejected. code=%s reason=%s', ret ? ret.code : 'unknown', rejectText(ret));
     return false;
   }
@@ -634,6 +705,16 @@ async function cyclePass() {
     log.debug('CQ26 not open, idle.');
     return cfg.idleMs;
   }
+  // 场次预闸：确认无场次时绝不发 2171（服务器此状态按 param error 硬拒，实证 12-25 曾逐 20s 刷屏）；
+  //   唤醒靠 22031 阶段推送 + 22002/22008 塔状态边沿，轮询只作漏推兜底。镜像不可用则降级直读。
+  if (turnGate() === 'closed') {
+    if (SNAP) {
+      SNAP = null;
+      lastReadMs = 0;
+    }
+    log.debug('no strike turn (turnStatus/tower mirrors both closed), skip 2171.');
+    return cfg.farMs;
+  }
   var ok = await readStrikeInfo();
   if (!ok) return cfg.activeMs;
   var nowSec = serverNow();
@@ -664,6 +745,9 @@ async function cyclePass() {
     var cap = remSec > 10 * 60 ? cfg.farMs : cfg.idleMs;
     return Math.max(cfg.activeMs, Math.min(remSec * 1000 + 15 * 1000, cap));
   }
+  // 空场次/已结束：两条腿都无可为，NONE 可持续数日（实证 12-25 整日 turnStatus=0），
+  //   场次开启由 22031 推送抢跑，5min 短巡纯属白读权威 ⇒ 切远窗哨兵心跳
+  if (s.status === ST.NONE || s.status === ST.OVER) return cfg.farMs;
   return cfg.idleMs;
 }
 
@@ -708,7 +792,8 @@ function buildFields() {
       status: true,
       get: function () {
         var s = SNAP;
-        if (!s) return '—';
+        // 无场次预闸关闭时快照刻意不读（不发 2171），直接给「暂无场次」而不是横杠
+        if (!s) return turnGate() === 'closed' ? '暂无场次' : '—';
         // round=活动轮次（实证每天一轮、间隔数日），turn=本轮场次（实证恒 1，多场才补「第N场」）
         var head = '第' + s.round + '轮';
         if (s.turn > 1) head += ' 第' + s.turn + '场';

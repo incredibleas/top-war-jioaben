@@ -37,7 +37,7 @@ globalThis.setInterval = (fn, ms, ...rest) => {
 };
 
 const { BossEngine } = await import('../../extension/src/feats/activity/secret-realm/boss.js');
-const { bossPosAllowed, soloPickOk, leftFirstOk, smallBossStage } =
+const { bossPosAllowed, soloPickOk, leftFirstOk, smallTouchOk, smallBossStage } =
   await import('../../extension/src/feats/activity/secret-realm/util.js');
 await import('../../extension/src/feats/activity/secret-realm/index.js');
 const { reactor } = await import('../../extension/src/core/reactor.js');
@@ -204,6 +204,49 @@ test('pabSmallBossPick：本体坐标按锚点归属位置（容差内命中、�
   assert.equal(C.pabSmallBossPick(NaN, 1), 0);
 });
 
+test('pabSmallBossPickMap：相对排序归属（x+y 升序 1/2；大BOSS/缺坐标/无效=0）', () => {
+  // 常规图实测：A(175,177) sum352 → 1，B(230,234) sum464 → 2，大BOSS(203,203) → 0
+  const std = C.pabSmallBossPickMap([
+    { id: 9, x: 203, y: 203, big: true },
+    { id: 11, x: 175, y: 177 },
+    { id: 12, x: 230, y: 234 },
+  ]);
+  assert.deepEqual(std, { 9: 0, 11: 1, 12: 2 });
+  // 印石之乱变体图（坐标不同也成立）：更靠左上的是 (180,220) sum400 < (300,120) sum420
+  const alt = C.pabSmallBossPickMap([
+    { id: 21, x: 300, y: 120 },
+    { id: 22, x: 180, y: 220 },
+  ]);
+  assert.deepEqual(alt, { 21: 2, 22: 1 });
+  // 单只小BOSS → 1；无小BOSS/非数组 → 空表
+  assert.deepEqual(C.pabSmallBossPickMap([{ id: 5, x: 300, y: 300 }]), { 5: 1 });
+  assert.deepEqual(C.pabSmallBossPickMap([]), {});
+  assert.deepEqual(C.pabSmallBossPickMap(null), {});
+  // 无效条目不参与编号但仍记 0：缺坐标/NaN/无 id/空位；大BOSS 恒 0
+  const bad = C.pabSmallBossPickMap([
+    null,
+    { id: 0, x: 1, y: 1 },
+    { id: 7, x: NaN, y: 2 },
+    { id: 8 },
+    { id: 9, x: 100, y: 100, big: true },
+    { id: 10, x: 120, y: 120 },
+  ]);
+  assert.deepEqual(bad, { 7: 0, 8: 0, 9: 0, 10: 1 });
+});
+
+test('pabSmallBossPickMap：散场不换位（同一列表乱序重排仍按坐标定序，不按出现顺序）', () => {
+  const a = C.pabSmallBossPickMap([
+    { id: 11, x: 175, y: 177 },
+    { id: 12, x: 230, y: 234 },
+  ]);
+  const b = C.pabSmallBossPickMap([
+    { id: 12, x: 230, y: 234 },
+    { id: 11, x: 175, y: 177 },
+  ]);
+  assert.deepEqual(a, { 11: 1, 12: 2 });
+  assert.deepEqual(b, { 11: 1, 12: 2 });
+});
+
 test('bossPosAllowed：0=不打小BOSS 全拦；1/2 按锚点放行；非锚点 0 不放行', () => {
   assert.equal(bossPosAllowed(0, 1, { region: 2 }, CONQ), false, '不打：左上拦');
   assert.equal(bossPosAllowed(0, 2, { region: 2 }, CONQ), false, '不打：右下拦');
@@ -259,6 +302,16 @@ test('leftFirstOk：左上已死（leftOpen=false）→ 右下接力；左上仍
   assert.equal(leftFirstOk(2, 2, 0, true), false, '左上仍可打：右下仍拦');
   assert.equal(leftFirstOk(2, 0, 0, false), true, '大BOSS/未知位置不受 leftOpen 影响');
   assert.equal(leftFirstOk(1, 2, 0, false), true, '只打一只不受 leftOpen 影响');
+});
+
+test('smallTouchOk：上游触碰闸保留导出（每只满 1 刀即不再碰，两侧独立）', () => {
+  assert.equal(smallTouchOk(2, 1, 0, 0), true, '未摸：位置1放行');
+  assert.equal(smallTouchOk(2, 2, 0, 0), true, '未摸：位置2放行');
+  assert.equal(smallTouchOk(2, 1, 1, 0), false, '位置1满 1 刀：不再碰');
+  assert.equal(smallTouchOk(2, 2, 1, 0), true, '另一侧计数不拦位置2');
+  assert.equal(smallTouchOk(2, 2, 0, 1), false, '位置2满 1 刀：不再碰');
+  assert.equal(smallTouchOk(2, 0, 1, 1), true, '大BOSS/未知位置不受触碰闸');
+  assert.equal(smallTouchOk(1, 2, 0, 1), true, '只打一只档不受触碰闸');
 });
 
 test('toModuleCfg：smallBossMode 收敛 0/1/2（缺省/非法=0，数字串归一）', () => {

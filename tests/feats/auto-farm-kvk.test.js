@@ -128,7 +128,7 @@ test('farmrules KVK 图：只灰遗迹，机械/普通可选 + 说明', () => {
     presetOptions: [{ value: 1, label: '战斗1' }],
   };
   const html = farmrulesType.render([{ preset: 1, families: [7], kinds: [] }], fd);
-  assert.ok(html.includes('KVK 地图没有遗迹田'));
+  assert.ok(html.includes('KVK 图无遗迹田，遗迹不可选'));
   assert.match(html, /value="relic" disabled/);
   assert.ok(!/value="tower" disabled/.test(html));
   assert.ok(!/value="normal" disabled/.test(html));
@@ -141,7 +141,7 @@ test('farmrules KVK 图：只灰遗迹，机械/普通可选 + 说明', () => {
     kvkMap: false,
   });
   assert.ok(!/value="relic" disabled/.test(home));
-  assert.ok(!home.includes('KVK 地图没有遗迹田'));
+  assert.ok(!home.includes('KVK 图无遗迹田'));
 });
 
 test('neutralClaims：ownerOfPoint / releaseOwned 按 owner 安全释放', () => {

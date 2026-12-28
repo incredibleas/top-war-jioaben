@@ -581,7 +581,6 @@ export function updateSysBody(s, r, view = 'main') {
     : SOURCE_ZH.none;
   const ready = s.readyVer ? `v${identityOf(s.readyVer, s.readySha)}` : SOURCE_ZH.none;
   const pending = s.pendingId ? `v${s.pendingId}（刷新即生效）` : '无';
-  const fuse = s.fuseTripped ? '（连续失败已暂停，手动检查可恢复）' : '';
   // 正式用户不显示这一行（对他们是常量、是噪音）；非正式通道必须显形，免得把 dev 包当正式版排查问题
   const chan =
     CHANNEL_NAME === 'release'
@@ -629,7 +628,7 @@ export function updateSysBody(s, r, view = 'main') {
     hostRow +
     row(
       '最近检查',
-      `${fmtCheckedAt(s.checkedAt)}${s.lastErr ? ' · 失败：' + s.lastErr : ''}${fuse}`,
+      `${fmtCheckedAt(s.checkedAt)}${s.lastErr ? ' · 失败：' + s.lastErr : ''}`,
       s.lastErr || '',
     ) +
     `<label class="pc-row"><span>自动检查更新</span><input type="checkbox" class="pc-fchk pc-upd-auto"${
@@ -713,14 +712,15 @@ export function buildSettingsSys() {
     '<button class="pc-btn" id="pc-cfg-import" type="button">导入设置</button>' +
     '</div>' +
     '<input type="file" class="pc-cfg-file" accept="application/json,.json" aria-label="选择设置备份文件" hidden>' +
-    '<div class="pc-cfg-confirm" data-cfg-confirm="1" hidden></div>' +
+    '<dialog class="pc-cfg-confirm" data-cfg-confirm="1"></dialog>' +
     '<div class="pc-cfg-status" data-cfg-status="1" role="status" aria-live="polite"></div>' +
     '</div></div>'
   );
 }
 
 /**
- * 设置导入行内确认区 HTML（不再弹独立对话框）：文件信息 + 同名覆盖提示 + 跨账号危险提示 + 取消/确认。
+ * 设置导入确认弹窗内容 HTML（装进卡内的 dialog，见 buildSettingsSys）：
+ * 文件信息 + 同名覆盖提示 + 跨账号危险提示 + 取消/确认。
  * @param {{fileName?:string, exportedAt?:string, items?:number, crossUid?:string|number, curUid?:string|number}|null} pending 待确认备份
  * @returns {string}
  */

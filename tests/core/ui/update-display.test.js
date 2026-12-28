@@ -51,14 +51,12 @@ function snap(over) {
       readySha: '9f2c1b7ad4e80635f1cc07e2b83a4d6e5f70a9c1b2d3e4f506172839a0b1c2d3',
       pendingId: '1.4.0',
       checkedAt: TS,
-      failCount: 0,
       lastErr: '',
       notes: '',
       shellVer: '1.3.0',
       autoCheck: true,
       dismissedId: '',
       blockedId: '',
-      fuseTripped: false,
       revoked: false,
     },
     over || {},
@@ -138,7 +136,7 @@ test('系统 tab 升级区：快照与来源都缺失时照常摆事实，不抛
   assert.match(buildUpdateSys(snap({ autoCheck: false })), /pc-upd-auto"/);
 });
 
-test('系统 tab 升级区：来源口径中文化，熔断暂停与失败原因都要摆出来', () => {
+test('系统 tab 升级区：来源口径中文化，失败原因如实摆出且不出现停摆字样', () => {
   const src = { ver: '1.4.0', from: 'cache', degraded: false, shellVer: '1.3.0' };
   const ok = buildUpdateSys(snap(), src);
   assert.ok(ok.includes('v1.4.0（已下载的新版）'), ok);
@@ -146,18 +144,19 @@ test('系统 tab 升级区：来源口径中文化，熔断暂停与失败原因
   assert.ok(!ok.includes('就绪包摘要'), '身份串已含特征码，不再单列 12 位摘要行');
   assert.ok(!ok.includes('v1.4.0@'), '正式通道的身份串不带摘要');
   assert.ok(ok.includes('2026-04-18 09:30'), '检查时刻到分钟');
-  const fused = buildUpdateSys(
+  const failed = buildUpdateSys(
     snap({
+      state: 'failed',
+      reason: 'timeout',
       readyVer: '1.3.0',
       pendingId: '',
-      fuseTripped: true,
-      lastErr: 'latest.json 请求超时（1500ms）',
+      lastErr: 'latest timeout after 4000ms',
     }),
     src,
   );
-  assert.ok(fused.includes('连续失败已暂停'), fused);
-  assert.ok(fused.includes('请求超时'), fused);
-  assert.match(fused, /待生效<\/span><span class="pc-uv"[^>]*>无</);
+  assert.ok(failed.includes('latest timeout after 4000ms'), failed);
+  assert.ok(!failed.includes('连续失败已暂停'), '检查不再因连续失败停摆，面板不得出现这类字样');
+  assert.match(failed, /待生效<\/span><span class="pc-uv"[^>]*>无</);
 });
 
 test('fmtCheckedAt：0/非法值一律「从未」，有效值走绝对时间到分钟', () => {

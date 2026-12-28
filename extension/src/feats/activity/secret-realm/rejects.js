@@ -30,6 +30,7 @@ import {
   REJ_NEED_PLANE,
   REJ_BOSS_AREA,
   REJ_PLANE_TAKEN,
+  REJ_NOT_LEADER,
   REJ_PARAM_ERROR,
   REJ_RETRY,
 } from './constants.js';
@@ -70,6 +71,25 @@ export const REJECT_RULES = {
           'pilot: realm entered closing phase (server returned ' +
           REJ_BATTLEFIELD_CLOSING +
           ' "battlefield closing soon"), all marches rejected, this match stops driving. reason=realm_closed',
+      },
+    },
+  },
+  [REJ_NOT_LEADER]: {
+    code: REJ_NOT_LEADER,
+    name: 'not-leader',
+    match: 'exact',
+    // 8521 队长专属：队员账号撞上即派发链漏了队长闸，重试每 5s 弹一次游戏原生提示（s=3 拦不住）
+    //   → 本场停手，与 17 同闸；boss 链本有队长闸，不登记（真撞上走兜底退避）。
+    pilot: {
+      stopMatch: true,
+      clearTo: true,
+      log: {
+        lvl: 'note',
+        key: 'not-leader',
+        tpl:
+          'pilot: march rejected by server as non-captain (server returned ' +
+          REJ_NOT_LEADER +
+          ' "not team leader"), this account does not drive the team march — stop driving this match. reason=not_leader',
       },
     },
   },

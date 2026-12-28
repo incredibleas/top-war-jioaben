@@ -172,10 +172,12 @@ var levelCache = {};
 var rejectCount = {};
 /** @type {Object<string,number>} (shopId:cfg) → 冷却到期时刻（Date.now() 基准） */
 var coolUntil = {};
-/** @type {string} rejectCount/coolUntil 所属服务器日（换日清空，使「当日拉黑」真止于当日） */
+/** @type {string} rejectCount/coolUntil/redPackReject 所属服务器日（换日清空，使「当日拉黑」真止于当日） */
 var rejectDay = '';
 /** @type {Object<string,boolean>} shopIdStr → 红包已处理（本地置灰，不重复发 2441） */
 var redPackDone = {};
+/** @type {Object<string,number>} shopIdStr → 2441 连续被拒次数（连 3 拒当日拉黑，口径同 rejectCount；成功或换日清零） */
+var redPackReject = {};
 /** @type {boolean} burst 互斥（同刻至多一轮开市下单） */
 var bursting = false;
 /** @type {boolean} burst 在飞时又收到新触发（开市 push 撞上轮询 burst）：置位，由当前轮 finally 末尾合并补扫一轮，不整轮丢弃 */
@@ -1033,19 +1035,21 @@ function noteReject(c, ret) {
   );
 }
 
-/** 日界滚清：拉黑/冷却计数只属当日（口径同 excav.rolloverReject） */
+/** 日界滚清：拉黑/冷却计数只属当日（口径同 excav.rolloverReject；红包线 redPackReject 同表同龄） */
 function rolloverReject(nowSec) {
   var d = todayStr(nowSec);
   if (d === rejectDay) return;
   rejectDay = d;
   rejectCount = {};
   coolUntil = {};
+  redPackReject = {};
 }
 
 // ── 红包线 ────────────────────────────────────────────────────────────
 /**
  * 领红包：2441 {id, get:true}（源码 openShopEnvelopList(id, !!canRevRedPack) 同式）。
  * 判重：应答 record[].uid 含本人（StrUid）则在日志里标 mine，且无论如何本地置灰不再发（每所每会话一次）。
+ * 被拒处置：清本地 mirror 的 canRevRedPack 位 + 连拒计数（同 2444 noteReject 口径），连 3 拒当日停发（含 push 权威触发），日界由 rolloverReject 复位。
  * @param {string} shopIdStr 密所 id
  * @param {boolean} force 权威触发（push type=2）：mirror 里的 canRevRedPack 可能早于红包产生那次轮询，
  *   陈旧为 false 不能反过来否掉 push（否则 type=2 永远不领）
@@ -1054,6 +1058,8 @@ function rolloverReject(nowSec) {
 async function claimRedPack(shopIdStr, force) {
   if (!gameData.cq26IsOpen()) return; // 同上：活动闸不只拦轮询拍
   if (!net || !shopIdStr || redPackDone[shopIdStr]) return;
+  // 2441 连 3 拒当日拉黑（模式同 2444 的 rej>=MAX_REJECT 闸）：确定性拒绝场景下 push/sweep 都不再白撞，换日自愈
+  if ((redPackReject[shopIdStr] || 0) >= MAX_REJECT) return;
   if (!force) {
     var sh = findShop(shopIdStr);
     if (!sh || sh.canRevRedPack !== true) return; // 非权威路径只按已知为 true 才领（undefined=未补查、false=无红包，均不领）
@@ -1077,11 +1083,18 @@ async function claimRedPack(shopIdStr, force) {
     return;
   }
   if (!ret || !ret.ok) {
+    var n = (redPackReject[shopIdStr] = (redPackReject[shopIdStr] || 0) + 1);
+    // 被拒不回置位 ⇒ 只有权威数据能重新点亮：清掉 mirror 的陈旧 true（否则兜底 sweep 每 60s 白撞一条 2441），
+    //   重新点亮只认 2443 应答的 canRevRedPack===true（requestSingle 原式赋值）或 push type=2 两条既有权威通道。
+    var rsh = findShop(shopIdStr);
+    if (rsh) rsh.canRevRedPack = false;
     log.info(
-      '2441 rejected. shop=%s code=%s reason=%s',
+      '2441 rejected. shop=%s code=%s reason=%s streak=%d%s',
       shopIdStr,
       ret ? ret.code : 'unknown',
       rejectText(ret),
+      n,
+      n >= MAX_REJECT ? ' (blacklisted today)' : '',
     );
     return;
   }
@@ -1098,6 +1111,7 @@ async function claimRedPack(shopIdStr, force) {
       })
     : false;
   redPackDone[shopIdStr] = true;
+  delete redPackReject[shopIdStr]; // 成交即清零连拒计数（同 settleBuy 的 rejectCount 复位；置灰后本所本场不再发）
   log.info(
     'red packet claimed. shop=%s record=%d mine=%s',
     shopIdStr,

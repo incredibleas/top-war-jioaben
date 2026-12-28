@@ -179,6 +179,7 @@ autoSolveCodeBox : true              // 密码大爆炸自动求解+广播
 1. 无队 → 轮询 TEAM_LIST(7526)/SEARCH_TEAM_LIST(7530) 找「池内 prefer=leader/both 且未满」的队长队
 2. sendTeamApply(teamId,1) [7522] 申请；等 21373 加入成功
 3. 加入后按 needRewardAsMember：若要奖励且 huntCount>0 → TEAM_USE_ITEM(7520){op:1}；若要奖励但次数不足且 `useBeaconWhenShort` 勾选 → 先走信标补次数链路（同 §3.1 步骤 1），补失败则降级陪跑{op:2}加入（不浪费加入时机）；其余保持陪跑{op:2}（默认）
+   - **自动陪跑跳过（2026-12-27 实证）**：`hunt count=0` 时申请入队，服务器在 21373 入队推送里直接把本人成员项标 `help=true`（uid 14179309129759 04:07/04:22 两场，当日 4 场主跑耗尽次数后）；此时再发 7520{op:2} 属重复无效变更，必被回 `common_159995`（join-as-helper rejected×2，整局仍以陪跑正常跑完）。引擎口径：仅「陪跑 + `#count===0` + 快照 `team.selfHelp===true`」三条件齐备才视为已表态跳过；count>0 的主动陪跑仍必须发（12-26 实证入队 `help=false`，13/13 表态全 ok，不发服务器不知道）。`normalizeTeam` 新增透传 `selfHelp`。
 4. 收 21372 READY_CHANGE（队长召集）→ MARCH_START(7527){op:1} 同意（配置可自动，或按面板开关）
 5. 满编出征入队 7519（见 §3.3）
 ```
@@ -201,9 +202,9 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 
 > **selfMarchId 零值守卫**（报头实证实录报文）：`bits.int64Str(Long(0,0))` 返回字符串 `'0'` 是 JS truthy，旧版误判为「已在行军」导致跳过 7519。修复后加 `&& t.selfMarchId !== '0'` 排除零值。仅非零 marchId 才代表游戏侧有在途行军。
 
-> **队长召集出发的硬条件（用户口径）**：7527 由队长主动发起需**同时**满足①等待人数到齐（`memberCount >= targetMemberNum`）②全员完成出兵（每个成员 `marchId` 非零，即都派兵到集结点）；任一角色收到 21372 召集（或已在 ready 名单）后表态同意。旧「队长自己派完兵即召集、人数交服务端裁决」的口径已作废——它会在人未齐/队员未出兵时过早发 7527。凑人超时（面板 `waitMin`）只打等待留痕，不再放宽人数发起：1 人队发 7527 会被服务器回 `system_131840`（游戏侧误显「次数不足」，实为人数低于 `min_ppl_num=2`）。
+> **队长召集出发的硬条件（用户口径）**：7527 由队长主动发起需满足：①人数到齐（`memberCount >= targetMemberNum`）**或**凑人超时发车（**仅手动模式**，等满面板 `waitMin` 分钟且 `memberCount >= 2`；群聊协商缺员到点走 7525 解散重投，不发车，§35）；②全员完成出兵（每个成员 `marchId` 非零，即都派兵到集结点）；任一角色收到 21372 召集（或已在 ready 名单）后表态同意。旧「队长自己派完兵即召集、人数交服务端裁决」的口径已作废——它会在人未齐/队员未出兵时过早发 7527。凑人超时（面板 `waitMin`）自 2026-12-25 起为「超时发车」：到点按现有成员发起，但 1 人队仍不发（发 7527 会被服务器回 `system_131840`，游戏侧误显「次数不足」，实为人数低于 `min_ppl_num=2`），只留等待日志；`waitMin=0` 关闭超时发车、静默等人齐。
 >
-> **服务器实证（实录报文）**：真人队长在**自己尚未发 7519 派兵**时过早发 7527，被回 `code=3 d=common_159995`（约 +38.5s 失败）；直到 +133s 补发 7519 派兵后，+154.9s 再发 7527 才 `code=0` 受理。即 **7527 须待本队（含队长自身）7519 派兵落地后方可成功**——引擎 `tick` 步 4 的 `allMarched`（`marchedCount === memberCount`，其值来自 7519 经 21373/21371 回填的 marchId）闸天然满足此前置，规避了真人这个过早召集被拒。
+> **服务器实证（实录报文）**：真人队长在**自己尚未发 7519 派兵**时过早发 7527，被回 `code=3 d=common_159995`（约 +38.5s 失败）；直到 +133s 补发 7519 派兵后，+154.9s 再发 7527 才 `code=0` 受理。即 **7527 须待本队（含队长自身）7519 派兵落地后方可成功**——引擎 `tick` 步 4 的 `allMarched`（`marchedCount === memberCount`，其值来自 7519 经 21373/21371 回填的 marchId）闸天然满足此前置，规避了真人这个过早召集被拒。2026-12-27 起 `called` 表态路径同受此前置闸（原只拦队长主动召集，成员收 21372 直发表态会被回 `common_159995`，实证 20261227 03:23 连拒两次后第 3 拍才成功）：快照任一成员未落地即扣住、交下拍重试，并在扣住时强拉一次 7501 刷新快照防陈旧误拦（非队长视角可读全员 marchId，实证 15975022924082 录制）。
 
 > 与领域/海上夺宝的零部队 902 完全不同；机甲双条件、可派遣英雄、军阵在途判定沿用 `battle.js` 既有约定（同 auto-hunt 的多预设池语义）。预设选取属编队意图，存 per-UID；若队长已召集（21372）而本方无兵可派，受行军时间窗约束，错过即由服务器判定，不做本地倒计时猜测。
 
@@ -448,7 +449,7 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 - **7501 应答也可带整队**（主跑趟 seq88）与 21371 同形，故引擎统一在 `ctx.on.resp(7501)` 里走同一套 `csHunt.readTeam` 归一；
 - 录制里还出现过 §未登记的 cmd：`7503 / 7572(crossTreasureRewardInfo) / 7575(纯头) / 7577(crossTreasureGetFightInfos) / 7579 / 7554(crossTreasureEnvy)`，归入 P3/P4 需求时再定用途；
 - **7527 一 cmd 两用**：队长凑够人发起即触发服务端 21372 召集，成员收 21372 后发同一包表态同意；且**先 7519 满编出征、后 7527 表态**（陪跑趟实测）。
-- **7525 CROSS_TREASURE_TEAM_DISMISS（队长主动解散队伍，报文实证用户实抓 20261017、ts=1792181246）**：req 逐键 `{header:{}, crossTreasureTeamDismiss:{uid:<Int64 Long {_low,_high}>}}`（体内只一个 uid、无 teamId）；resp `{header:{ts, s:0}}`（s=0 即成功）。注：本 feat 当前未接入主动解散（解散仍走游戏 UI，插件不发此包），此处仅留档备用；req 内 `uid` 的确切语义（发起队长自身 vs 被解散目标）未实测，启用前需补报头核对。
+- **7525 CROSS_TREASURE_TEAM_DISMISS（队长主动解散队伍，报文实证用户实抓 20261017、ts=1792181246）**：req 逐键 `{header:{}, crossTreasureTeamDismiss:{uid:<Int64 Long {_low,_high}>}}`（体内只一个 uid、无 teamId）；resp `{header:{ts, s:0}}`（s=0 即成功）。注：req 内 `uid` 语义存在「发起队长自身 vs 被解散队队长」两种解读，但 7525 体内无 teamId、服务器只能按 uid 定位其担任队长的队——本 feat 仅在**队长解散自己队**（群协商凑人超时，§35 规则 3）场景发该包，两种解读归一为 self，歧义不再暴露；其它场景（如踢人 7524）启用前仍需补报头核对。
 - **7530 CROSS_TREASURE_SEARCH_TEAM（按玩家 uid 精确定位其所在队，报文实证用户实抓 20261017、ts=1792181365）**：req 逐键 `{header:{}, crossTreasureSearchTeam:{uid:<Int64 Long {_low,_high}>}}`（字段名是 `crossTreasureSearchTeam`，非 `searchTeam`）；应答 `header.ack=7530` 回指请求 cmd（故 dashcam 里这条应答的 cmd 字段不记 7530、要靠 `ack`/`reqTime` 配对——之前陪跑报文只 grep 到 7526 req、无 resp 即此因），`header.s=0` 即成功，队伍挂在 **`crossTreasureTeamList.team[]`**（与 7526 应答同名字段、**同 team 行结构**：`id / uid(队长) / cfg / status / members(人数) / maxMembers / applied / round / member[](成员详情 {uid,playerInfo,power,level,aTag,help,marchId}) / readyMember[] / treasureId`），**无 page/total/offset 字段** → 印证它是按 uid 命中单队、非分页列表接口。**语义（用户纠正）**：req.uid 可以是被搜玩家的 **队员 uid**（实证搜队员 `12432843882247` → 返回其所在队、队长 `uid=14179309129759`、`members=1/maxMembers=5/applied=false`），不是「只能按队长搜」。用途：陪跑指定要进某人（哪怕目标是队里的队员）时，可用 7530 按该 uid 精确定位其所在队再 7522 申请，绕开 7526 列表可能不含目标队的漏找问题；但当前 `#joinTeam` 未接入（仍只发 7526 `{header:{}}`）。
 
 **本期刻意不做（阻塞项未解，按 §8 “勿提前”执行）**：
@@ -538,7 +539,7 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 
 **UI 精简**：删布尔/文本开关 `autoEvent/useProphet/useLucky/luckyItemWhitelist/skillPriority/pickRewardPos/useDefense/flushLastRound/roundMax/useCopy/copyPreferProphet`（`autoEvent` 语义并入「feat 运行即全自动」，P4 三项默认开、无开关）；仅留两个 `sortlist` 用户可选项：
 
-- `skillPool`（`checkable` + `offKey=skillPoolOff`，`all=SKILL_IDS` 全量 28、`resolve=skillName`）→ 生效值 = order 剔 off（`activeSortlist`）→ `cfg.skillPool`（勾选 + 拖拽优先级，pickSkill 选位 / COPY 择目标共用）；`defaults.skillPool=SKILL_IDS.slice()` 保证面板未开过时引擎也有全池。
+- `skillPool`（`checkable` + `offKey=skillPoolOff`，`all=SKILL_IDS` 全量 28、`resolve=skillName`）→ 生效值 = order 剔 off（`activeSortlist`）→ `cfg.skillPool`（勾选 + 拖拽优先级，pickSkill 选位 / COPY 择目标共用）；`defaults.skillPool=SKILL_DEFAULT_POOL`（`skills.js` 出厂族代表序：幸运降临>预料先知>完美镜像>动态隐形>毫发难伤>铜墙铁壁>自由闪现>数据转换>全量刷新>安全锁定>百战不倒>诱敌来袭>固定增强>战场变换>火线急救>天外守护，仅新账号生效、旧存档保序）保证面板未开过时引擎也有全池。
 - `luckyRewards`（`checkable` + `offKey=luckyRewardsOff`，`all=csHunt.readRewardPool()` 道具 id、`resolve` 出道具名）→ `cfg.luckyRewards`（幸运判定白名单）；池取自 `cross_treasure_pool`，经本轮新增 ACL 只读符号 `csHunt.readRewardPool()`（feat 不裸 `game.get`）。
 - `normalize` 幂等（reactor 双调 `toModuleCfg`+`configure` 不变）；`run` 日志相应精简。
 
@@ -767,7 +768,7 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 
 ### 22.3 引擎注入：单点 #cfg() + 按局锁存
 
-- `TeamEngine.#cfg()` 是有效 mode 的**唯一注入点**：base=resolveMode；有队时按 team.id 锁存（`#modeTeamId/#modeVal`，首次见队解析一次），队伍清空解锁、无队期每拍实时解析；`#helperForced`（自动转陪跑）再叠其上。返回浅拷贝不改面板引用。
+- `TeamEngine.#cfg()` 是有效 mode 的**唯一注入点**：base=resolveMode；有队时按 team.id 锁存（`#modeTeamId/#modeVal`，首次见队解析一次），队伍清空解锁、无队期每拍实时解析；`#helperForced`（自动转陪跑）再叠其上。返回浅拷贝不改面板引用。**时段表未落地（`#slots==null`）不锁存**——「未知」≠「场外」，否则跑中刷新时控制器先回填队伍、7501 应答晚一拍才到，会把场内局误锁到面板默认档（实证 20261227 03:37 重载锁 helper → 第 4 轮「这次我最大」不发 7535 漏掷骰）；落地后首拍经 `#wake` 重入正式锁存，`#slots` 已落地但场外的首见队仍按原口径锁一次兜底档。
 - **按局锁存的必要性**：一局可跨场次边界（如 12:55 开跑 13:10 结束）、跑中改面板也不得漂移——否则 flow 的 isMain/7534-7535 闸会在局中翻转。stop() 复位 `#modeTeamId`。
 - **自动转陪跑（用户口径 2026-11-28）**：面板勾选「自动转陪跑」（位于「次数不足用信标补」下方）后，主跑次数已明确耗尽（`#count===0`；null=未知不切）且无法信标补次数（未勾 `useBeaconWhenShort` 或信标库存为 0）→ 无队期置 `#helperForced` 转陪跑找队；次数恢复（21375 >0）/信标可补/开关关/本场模式本就是陪跑 → tick 顶自动复位回主跑。旧「每日局数上限」配置与计数（`csHunt.daily`）已删除。
 - 下游零改动：`#noTeam` 建队/找队分叉、7520 op:1/op:2 表态、自动转陪跑闸、`engine-flow.js`（isMain/护奖/幸运/末回合陪跑排除项）全经 `#cfg()`（flow 经 `#flowHost().cfg()`）自动跟随。
@@ -799,22 +800,22 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 
 **日志**：`overflow-burn: burned 幸运降临(18). round=9 held 2 + 9 > 10 (family window cannot digest the rest in remaining rounds)`，sendPB 标签 `overflow-burn`；真机按 `overflow-burn` 关键字即可核对是否补烧成功。
 
-## 24. 陪跑找队退避：整池空转一圈升一档 5→10→15→20s 封顶（用户口径，2026-11-22）
+## 24. 陪跑找队退避：整池空转一圈升一档 5→10s 封顶（用户口径，2026-11-22 定档 / 2026-12-24 收顶）
 
 **旧行为**：`#joinTeam` 每拍固定 5s（`JOIN_POLL_MS`），游标走完全池自然回卷，**没有圈数计数也没有降频** —— 空场期（池里没人开车）会以 5s 一发 7530 无限持续，8 人池约每 40s 重扫一遍整池。
 
-**新口径**：以「整池走完一圈仍无可加之队」为一个升档单位，每圈 +一个 `JOIN_POLL_MS`，封顶 `JOIN_POLL_CAP_MS=20000` → **5s → 10s → 15s → 20s（此后不再增长）**。升档只在真打过 7530 且无果的链路上发生（池空 / 全无效 uid 的分支本拍不发搜索，按当前档重排、不计圈）。
+**新口径**：以「整池走完一圈仍无可加之队」为一个升档单位，每圈 +一个 `JOIN_POLL_MS`，封顶 `JOIN_POLL_CAP_MS=10000` → **5s → 10s（此后不再增长）**。升档只在真打过 7530 且无果的链路上发生（池空 / 全无效 uid 的分支本拍不发搜索，按当前档重排、不计圈）。封顶由 20s 收到 10s 的原因：名单放到 15/20+ 人后，一圈耗时 = 档位 × 人数，20s 封顶下 20 人一圈要 400s，新开的队最坏要 6~7 分钟才被轮到；收顶后减半。
 
 **实现要点**（`engine-team.js`）：
 
 - `#joinGap() = min(JOIN_POLL_MS × (#joinIdleRounds + 1), JOIN_POLL_CAP_MS)`，即档位 = 空转圈数 + 1；
 - `#joinIdleRounds`（空转圈数）+ `#joinRoundMark`（本圈锚点下标）：游标单调前移，故「本拍搜到的下标 ≤ 锚点」等价于刚走完一圈（尾部无效项被跳过而直接回绕也能命中，不依赖 `cursor===0`）；池被编辑变短（`mark >= n`）即重新锚定，不误升档；
-- **归零三处**：发出 7522 申请（已锁定目标队）、散队/换队 `#clearTeam`（新一局找队重回首档，不沿用上一局的 20s）、`stop()`；
-- 顶部的节流闸改为按当前档判定，且被推送 `#wake` 早醒时返回「本档剩余」（下限 `JOIN_GAP_FLOOR_MS=300ms` 防紧循环），不再退回 `IDLE_TICK_MS=60s` 长睡 —— 否则 20s 封顶会被 60s 兜底冲淡、升档形同虚设。
+- **归零三处**：发出 7522 申请（已锁定目标队）、散队/换队 `#clearTeam`（新一局找队重回首档，不沿用上一局的封顶档）、`stop()`；
+- 顶部的节流闸改为按当前档判定，且被推送 `#wake` 早醒时返回「本档剩余」（下限 `JOIN_GAP_FLOOR_MS=300ms` 防紧循环），不再退回 `IDLE_TICK_MS=60s` 长睡 —— 否则 10s 封顶会被 60s 兜底冲淡、升档形同虚设。
 
-**收益账**：稳态下 8 人池一圈 = 8 × 20s = 160s（旧为 40s），7530 频率降到首档的 1/4；同时保留逐成员轮转，新开车队伍最迟 160s 内会被搜到（另受 21371/21373 推送即时 `#wake` 补扫加速）。
+**收益账**：稳态下 8 人池一圈 = 8 × 10s = 80s（旧为 40s），7530 频率降到首档的 1/2；大名单下 20 人一圈 = 200s，新开车队伍最迟 200s 内会被搜到（另受 21371/21373 推送即时 `#wake` 补扫加速）。
 
-**日志**：升档时 info 一行 `join-team: pool swept N round(s) with no joinable team, back off next search to Xs (cap 20s)`；真机按 `pool swept` 关键字即可核对退避是否按档上行。
+**日志**：升档时 info 一行 `join-team: pool swept N round(s) with no joinable team, back off next search to Xs (cap 10s)`；真机按 `pool swept` 关键字即可核对退避是否按档上行。
 
 ## 25. 队伍失联自愈与启动时序（真机事故修复，2026-11-27）
 
@@ -929,12 +930,12 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 
 **报文与协议**（录制 `dashcam/store/rec/11819197501063/dashcam-rec-20261214T1812xx-夺宝材料运输.ndjson` 三份 + 18:18 长录制）：
 
-| 协议                                                | 形态与语义                                                                                                                                                  | 实证                                                              |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| 7989 GET_SNATCH_TREASURE_SHIP_INFO                  | V1 send，req `{}`；resp 直接是信息体 `{x,y,canMarch,myScore,myServerScore,receiveList,overReceive,…}`。x/y=飞船地块；myScore=个人交付材料累计；receiveList=已领个人档 specId；overReceive=已领无限宝箱次数 | 多份录制逐条                                                      |
-| 902 MARCH_WORLD_POINT（marchType=160）              | `{marchType:160,x,y,armyList:[],armyListNew:[],heroList:[],trapList:[],ext:{treasureShipNum:N}}`；N=本次运往飞船的材料数（客户端运输滑条默认全量）           | 三份录制 N=1/1/14/33；运 14/33 后 myScore 4→18→51                 |
-| 7991 RECEIVE_SNATCH_TREASURE_SHIP_REWARD            | V1 send，req `{specId}`；specId=treasure_build_personal_reward 行 id，-1=无限个人宝箱。resp `{reward}`（客户端以 reward 存在判成功）                          | 公开客户端 CSHuntController.receiveSnatchPersonalReward 逐字       |
-| 21454 SNATCH_TREASURE_SHIP_RED_POINT                | push `{redCount}`；客户端 handler `updateRewardRed(redCount)`，红点=可领个人奖励数                                                                           | 长录制 18:31 运送 33 材料后推 `{"redCount":2}`                     |
+| 协议                                     | 形态与语义                                                                                                                                                                                                 | 实证                                                         |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| 7989 GET_SNATCH_TREASURE_SHIP_INFO       | V1 send，req `{}`；resp 直接是信息体 `{x,y,canMarch,myScore,myServerScore,receiveList,overReceive,…}`。x/y=飞船地块；myScore=个人交付材料累计；receiveList=已领个人档 specId；overReceive=已领无限宝箱次数 | 多份录制逐条                                                 |
+| 902 MARCH_WORLD_POINT（marchType=160）   | `{marchType:160,x,y,armyList:[],armyListNew:[],heroList:[],trapList:[],ext:{treasureShipNum:N}}`；N=本次运往飞船的材料数（客户端运输滑条默认全量）                                                         | 三份录制 N=1/1/14/33；运 14/33 后 myScore 4→18→51            |
+| 7991 RECEIVE_SNATCH_TREASURE_SHIP_REWARD | V1 send，req `{specId}`；specId=treasure_build_personal_reward 行 id，-1=无限个人宝箱。resp `{reward}`（客户端以 reward 存在判成功）                                                                       | 公开客户端 CSHuntController.receiveSnatchPersonalReward 逐字 |
+| 21454 SNATCH_TREASURE_SHIP_RED_POINT     | push `{redCount}`；客户端 handler `updateRewardRed(redCount)`，红点=可领个人奖励数                                                                                                                         | 长录制 18:31 运送 33 材料后推 `{"redCount":2}`               |
 
 **配置表**（公开客户端 SnatchTreasureRewardNode / WorldCrossServerShipPanel 读法逐字）：
 
@@ -982,3 +983,34 @@ net.send(RequestId.CROSS_TREASURE_TEAM_MARCH=7519, {
 - **末回合清空归因（Q4）**：完美镜像无复制目标记 `no-copy-target`，不再误标 `same-round-once`。
 - **战中策略写额（Q5）**：`#fightStrategies` 返回本拍是否发起 7551 写（急救/增益/垫盾成功或被拒均占写额），`tick` 传给 `#autoStrategies`；非末回合 FIGHT 的族级溢出提前烧在本拍已有战时策略写时略过、下一拍补烧，保命与末回合串行清空不受此闸。
 - **验证**：`tests/feats/cs-hunt-flow-strategies.test.js` 新增 21378 失效、相位/回合失效一次、战中急救让位溢出三例；全量 `node --test` 2208 通过，`eslint` / `prettier` / `arch` / `build` 通过；Replay-Kit `--manifest cs-hunt` 对最近两场主跑录制（`dashcam-rec-20261220T011507-…`、`dashcam-rec-20261220T175047-…`）全部关键不变量 PASS。
+
+## 35. 群聊协商组队（协议 V6，用户 2026-12-26 开工）
+
+- **来源**：《feat-夺宝奇兵-群聊组队协议.md》V5 草案——游戏群聊双指令 `R`（`<轮>,r,<票数>,<信标数>`）/`C`（`<轮>,c,<队长UID>,<陪跑UID>…`），120 秒一轮：偶数分钟 00:00–00:50 空闲号上报，奇数分钟 01:00–01:50 组长（本轮发言最小 UID）发组队命令；每队 2~5 人，`T = min(队长候选, ceil(K/5))` 满队优先。
+- **前置验证（双号 DevTools 探针 `tools/group-chat-probe.devtools.js`，2026-12-26 全项通过）**：CHANNELS.group=5 经流量实证；群发应答 `success===1`；自身回声 ~360ms；跨号实时到达 ±0.5s；**未进过群聊界面也收 chatpush**（无需 join，规避游戏 UI 依赖）；`historyRooms` 补收 ~76ms 可用；两端 ServerTime 钟差 −1s；连发 5×800ms 无频控。遗留：历史项文本字段名探针样例未带 `m`，回补解析按 `m→content→text→msg` 兜底。
+- **分层（只做规划器，不重写执行链）**：
+  - `round-protocol.js`——纯函数层（零 import）：轮次/归属、R/C 严格解析、UID BigInt 无符号比较、组长选举、§6 分组（含 K>5T 截断待命）、C 报文生成。单测 `tests/feats/cs-hunt-round-protocol.test.js`（12 例：文档示例 u1:5..u5:2→1 队 5 人、K=6→2×3/K=12→3×4/K=20→4×5、信标模式、去重拒形等）。
+  - `engine-round-chat.js`——`RoundChatEngine` 轮次状态机：chat 推送订阅（自持退订）+ 换轮历史补收（首拍前消息就地进轮不丢）；R 在 2~50s 窗发（忙/场次闸不过则 skip），组长在 63~110s 发 C；计划收敛按 §5/§8（本端组长校验优先，分脑时取最小发送者；每人只进一支队）。
+- **场次闸修复（真机 2026-12-26：休场时段仍在群聊互相选举）**：首版发 R 只判 `csHunt.openFlag()===1`，而 `open=1` 是**赛季旗标整天为真**（§15 实证），非「当前在场次」——每日 3 个 2h 时段之外的休场期照样上报/选组长/发 C。修复：R/C 发送统一走 `env.hunt = engine-team.inPlayWindow()`（`open===1 且落在 #slots 时段窗` 双闸，口径同组队引擎 `#gateActivity`；旗标/时段表任一未知回 false，宁漏报不误协商）。状态行场外追加 `[场外]` 标记。
+  - **cfg 桥接**：`index.js` 的 `buildEnv().cfg()` 在 `teamSource==='group'` 时经 `planCfg` 覆盖——队长→`{mode:'main', rolePool:C陪跑, rejectOutsidePool:true, targetMemberNum:队大小, waitMin:2, useBeaconWhenShort:true}`；陪跑→`{mode:'helper', rolePool:[队长UID]}`（复用 630→7530→7522→7520 op:2 链）；未点名→`helper` 空池=纯待命。忙时（引擎有队/等散队）不覆盖在跑计划，直到 `isIdle()`。
+- **陪跑身份（用户追加口径）**：面板「本号陪跑身份」开 → R 恒报 `0,0`（各节点自然排除其队长资格）、被异常点名为队长时拒绝执行回退待命。对称设计：每号自报，无中心名单。
+- **房间成队人数约定（用户口径 2026-12-26 二轮改严格）**：房间名尾缀 `#N`（N=2~5，如「夺宝小分队#3」）= 本房**恰好 N 人满编才成队**：`planTeams` 只组 N 人整队（K=7 #3 → 2×3+1 人待命；K=4 无名房 → 不产生 C，全员下一轮重投），不足 N 的余数不入任何队；`parseC` 段数上限同收紧；无标记/非法一律按 5 人满队（无名房间也必须 5 人——用户口径拍板 2026-12-26）。规则挂在房间名（全组共享状态）上，选了同一房间自动同规则、零账号侧配置；轮内改名不跳变（`#tmCache` 换轮重解析），非默认值打一行 `gc: room … team size … (exact)` 日志留痕。代价：他人改名会静默回落 5 人满队。初版「#N=每队上限、凑不满超时也发车」已废（见下条违规实证）。
+- **group 模式废「超时少人发车」→ 缺员到点即解散重投（2026-12-26，真机 uid 15975022924082 实证违反约定）**：「夺宝小分队#5」房 20:15 收 5 人名单 C（`captain→main (pool 4, target 5)`），实际只 4 人入队（第 5 人正是组长 self-join 缺陷未进自家名单，另号手动模式），等满 `waitMin` 后 20:17:07 走 `waitLaunch` 以 4 人发 7527 出发、全程 0 条 7525——12-25 的超时坐实口径把规则 3 的解散抢占掉了。修复：`waitLaunch` 加 `teamSource!=='group'` 闸（超时发车仅手动模式保留）；group 缺员等满 waitMin → 立即 7525 解散，全员回空闲下一轮重新投票。回归：`cs-hunt-group-dismiss.test.js` 新增「group 缺员但全员出兵 → 不发 7527 只发 7525」用例 + `cs-hunt-round-protocol.test.js` 严格满编三用例（K<5 不组 / #2 切队 / #3 余 1 待命）。收到 21372 召集仍表态（游戏内手动发车的人为意图不拦）。
+- **面板**：「组队方式」（手动名单/群聊协商）、「协商群聊」（chatHeads channel=5 动态下拉，只显群名不带房间号，存值不在列时显示「已存群聊（当前不在列表）」）、「是否陪跑」（用户口径：原名「本号陪跑身份」不直观）、「组队超时（分钟）」（number 3~15 步 1，默认 5：挂空计划超时回炉线，进过队即散队立释不受此限；用户口径 2026-12-26：原名「组队挂单上限」不直观）；两个下拉走 `fd.cls:'pc-fselw'` 值列定宽对齐（select 类型新增 cls 修饰类支持；用户口径 2026-12-26 收窄 150→110px，嫌 150 太长）；number/select 类型补齐 `fd.hint` 整行说明渲染（与 checkbox 同款 `.pc-hintwrap > .pc-rnghint`，此前这两类字段的 hint 写了也不显示）；group 方式下隐藏 mode/modeBySession/矩阵/targetMemberNum/waitMin/rolePool/rejectOutsidePool/useBeaconWhenShort/autoSwitchToHelper（全由本轮命令接管），preset 仍需自配（未指定=不派兵不发车，hint 已提示）。状态行只报当前状态一档（用户口径 2026-12-26 精简）：场外待命/匹配中/空闲等待/组队中·队长/组队中·陪跑。
+- **边界规则五条（用户口径 2026-12-26，全量落地）**：
+  1. **不具备出征条件不报名**——`presetPool` 未配置（7519 必发不出兵）时 `#sendR` 直接 skip，占坑报名只会拖垮全队；组长发令同理跳过（不做点名筛选，发言表天然无此号）。
+  2. **组队期间不再参与报名**——活跃计划（captain/helper）落地时记 `until = 服务器秒 + holdSec(groupHoldMin)`；面板「组队超时（分钟）」可配 3~15、默认 5（下限=队长 waitMin 2 + 解散传播，用户口径 2026-12-26 追加：时长交给玩家）。`round-protocol.maintainPlan` 每拍维护：忙时占用并记 `touched`、计划未释放前 `#resolvePlan` 不接新点名、`#sendCs` 不兼任新一轮组长。**换轮不再清零计划**（组队跨轮）。
+  3. **队伍没成行队长主动解散**——`engine-team` tick 召集段：`teamSource==='group'` 且等满 waitMin 且未收召集、未发起召集、非「满员全员派兵暂拒」时发 7525 `{uid: 本人}`（`#dismissedTeamId` 一队一次闸，换队/清队/stop 复位）；解散成功由 21371 清队收口，全员回空闲重新报名。**手动模式不自动解散**（可能在等人，维持留痕等待）。uid 语义：7525 体内无 teamId，「发起者自身」与「被解散队队长」两种解读在队长解散自己队场景归一为 self，仅在该场景发（§7525 条目）。
+  4. **被踢/散队重新匹配**——maintainPlan 的 touched 出口：进过队（`!idle` 任一拍）再回到空闲（解散/踢出/正常跑完同一出口）立即释放计划，下一轮重新报名；从未进队的挂空计划（建队始终没落地）靠面板「组队超时」兜底释放。
+  5. **队员一直进不去队不死磕**——`round-protocol.createJoinLedger` 失败台账：`engine-team` 经 `env.joinFail` 报同一队长的**确定性**进队失败（7522 业务拒因，`ava_team_tips_011` 瞬时态与 `CODE_NOT_SENT` 未真正发出不计；群模式整池 2 圈搜不到可加队 lap-empty 也计），两次即对该队长冷却 600s——期间 `#resolvePlan` 拒接其点名（照常自报 R 给别人用）、在跑的陪跑单立即释放回炉；真正进过队（tick 里 `!idle`）即 `ledger.touch` 清账，网络抖动不误黑。
+  - 单测：`round-protocol.maintainPlan / holdSec / createJoinLedger / parseTeamMax / planTeams·parseC 的 teamMax 收紧`（协议测试 6 例）+ `tests/feats/cs-hunt-group-dismiss.test.js`（4 例：解散触发与逐键形态、一队一次闸、清队复位重发、手动模式绝不发、满员全员派兵走发车不走解散）。
+- **排查可观测日志（2026-12-26 补，真机 uid 15974094573874 录制对拍暴露「协商是否生效无从判别」）**：
+  - 核心 `field commit` debug 行带值（`feature=…;key=…;value=…`，对象值 JSON 化截断 120 字）——此前只有 key，面板切换方向读不出；
+  - gc 每轮新增 info：`recv R`/`recv C`（入站点名此前完全静默，无法区分「被点名」与「手动自建」）、`plan: captain self…`/`plan: helper follow captain …`（计划建立）、`plan (… ) released: left team|plan team replaced|hold timeout`（计划释放，tick 与 planCfg 双入口的 maintainPlan 跃迁处）、`skip report: <原因>`（无 uid/场外/上一轮计划占用/无预设/过发言截止）、`leader skip C: …`/`leader: N report(s), no team to command`（组长不发令的三种静默路径）、`engine takeover: idle→standby|captain→main|helper→follow`（cfg 桥真的在跑的**正向证据**，换轮各重报一次）、group 开但房间/群底座缺席时每轮一条 warn `gc: group mode on but negotiation unavailable`。真机疑案按 `gc:` 与 `field commit` 关键字即可全链路对账。
+- **组长直发 C 自我收敛修复（2026-12-26，上述日志在真机 uid 14179309129759 当场坐实——「分配者不把自己分配进队」）**：日志链——`leader sent C "…,14179309129759,…"`（名单含本端）后无任何 `plan:` 日志、`idle→standby` 刷屏，组长点了名却永不执行自家名单。根因：自己发的 C 回声在 `#ingest` 走直发路径跳过（`uid === env.uid()` 直接 return），而 `#sendCs` 没把自己发的队入 `#cs` → 组长侧 `#resolvePlan` 的 C 表恒空、收敛恒 idle。修复：`#sendCs` 发送被收（`sendAccepted`）后同步 `#cs.push({sender: me, captain, helpers})`，与收他人 C 走同一收敛路径。回归：`tests/feats/cs-hunt-gc-leader-selfjoin.test.js`（全引擎仿真：R 上报→收他人 R→C 窗发令，断言状态行「组队中·陪跑」+ planCfg 接管为跟队长名单）。
+- **散队后回归报名修复（2026-12-26，真机 uid 15975941083442 实证；设计要求：组解散/被踢/主动退/本次跑完 一律回聊天重新报名、重新选举）**：日志链——20:45:26 `captain-dismiss-unlaunched ok (7525)`（#5 房 4 人缺员到点解散）→ 20:45:28 船到家，引擎立刻拿**旧点名**建了新房号 `7521`（`captain→main (pool 4, target 5)` 接管持续刷屏）→ 20:46:02 `skip report: captain plan still held`，此后再不报名。双重根因：① `maintainPlan` 只在 gc 自己的周期里跑，散队→重建只隔 2 秒，「等空闲采样」的释放出口永远抓不到；② 忙态保留完全无视 `until` 硬顶（超时线 20:42:04 早已越过仍占坑）。修复：`maintainPlan(plan, idle, nowSec, teamId)` 忙态也放行——计划队**换壳**（解散后引擎另建新房号，teamId 首见即绑定、变了即释放）或占用到「组队超时」硬顶到期即释放；`index.js` gc env 增 `teamId` 桥（读 `engine.snapshot().team.id`）；`planCfg`（桥在引擎每拍读 cfg 的同步链上）顶部也跑 `#maintain`，释放不赌周期错峰。另补**烧轮闸**：计划一旦释放记 `#burnedRound`，同轮 C 不再二次采用（否则回空闲首拍就借还在表里的旧点名原地重建幽灵队），下一轮重新报 R、重新选组长。回归：`cs-hunt-round-protocol.test.js` 新增「忙态换壳/超时硬顶放行」用例；`tests/feats/cs-hunt-gc-plan-release.test.js`（全引擎仿真：收组长 C 收敛→T1 绑号→T2 换壳 planCfg 当场待命→回空闲同轮不重收→挂空到期忙态释放）。
+- **周期压缩 V5→V6（2026-12-26，用户拍板「直接压缩周期」）**：`ROUND_SEC 120→60`——轮内前 30s 上报段（R 窗 sir 2~25，25~30 静默缓冲），后 30s 命令段（组长发令 `COMMAND_FIRE_SEC=33` 起、`ROUND_SEC−10=50` 收口）；`belongsTo` 由「偶/奇分钟」改为 **30 秒段奇偶** `floor(t/(ROUND_SEC/2))%2`，`SPEAK_DEADLINE_SEC=25`。动因（真机 dashcam 当晚实测）：空转大头是等偶数分钟对齐——四段干净的「上轮跑完→下轮发 R」空转 18/52/96/174s（均值 ~60s），而游戏执行周期实测 ~123-127s，120s 轮长逼着半数节拍干等；压缩后空转期望减半。代价已向用户提示并接受：群聊消息量翻倍（5 号每轮 ≈5 条 R + ≤2 条 C，即每分钟约 2 倍）；`CAPTAIN_WAIT_MIN=2`、`PLAN_HOLD_SEC=300`、holdSec 3~15 分钟钳位不动。**部署纪律：五个号必须同一窗口一起升远程体**——新旧版本轮号/段奇偶互不相认，混跑会把彼此的 R/C 全丢（`belongsTo` 拒收）导致永不组对。回归：`cs-hunt-round-protocol.test.js` roundOf/belongsTo 换 60s 窗；`cs-hunt-gc-leader-selfjoin.test.js` 与 `cs-hunt-gc-plan-release.test.js` 的 SEC_C 改轮内 33s、ROUND 改 /60（release 用例回空闲探针 tick 由 SEC_C+30 改 +12——+30 已跨轮，测不到烧轮闸）。
+- **刷新页面「失忆队长」双闸（2026-12-27，用户拍板 A+B，真机 uid 15977335099698 实证）**：日志链——04:34:32 收 C `plan: captain self` → 04:34:33 建队、04:34:34-35 四条 7523 恰为 C 名单四人（此前误判的「番薯粥云陪跑5」是 Int64 `_low` 负数未按无符号回绕的解码错账，重解即 15975941083442）→ **04:35:27 刷新页面**：gc 计划只存内存整体丢失，游戏里的队却还在——引擎收养孤儿队并 latch 成 helper（不掷骰、不发车、0×7525/7527 卡死），且 04:35:53 把不在任何名单的局外人（松松）7523 op=1 放进了队。两闸同根同修：
+  - **A 群聊空池一律拒批**：`#queueApplyDecision` 加 `teamSource==='group' && rolePool 空` → op=2。「空池=不限角色一律同意」只保留给纯手动名单；群聊模式空池即无点名依据（失忆/待命），任何申请都是局外人。
+  - **B 规则 6 孤儿队长就地解散**：`engine-team` tick 队长段，group + 队长本人 + 接管形态非 main（gc 无队长点名）且开跑前（status<MARCHING）→ 8s 稳定窗后发 7525（复用 `#dismissedTeamId` 一队一次闸），全员回聊天重新报名、重新选举——对齐「组解散/被踢/主动退/本次跑完都要回报名」设计口径，重启同属此列。**刻意不做计划持久化**：恢复失忆身份要跨轮号/段奇偶对账，混版窗口反成隐患；解散重来无状态、天然自愈。
+  - 回归：`cs-hunt-apply-blocked.test.js` 新增「群聊空池 op=2 拒 / 手动空池照旧 op=1」；`cs-hunt-group-dismiss.test.js` 新增「失忆队长 8s 后即散不等 waitMin」「手动 helper 自任队长绝不自动散」。

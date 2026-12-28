@@ -168,7 +168,7 @@ var localSpentAt = 0;
 var lastSnapRemain = null;
 /** @type {object|null} 22032 feastPhase 的同帧标量副本 */
 var phaseSnap = null;
-/** @type {Object<string,number>} 目标键（i:/c:/g:/s: 前缀）→ 连续被拒次数 */
+/** @type {Object<string,number>} 目标键（i:/c:/g:/s:/o: 前缀）→ 连续被拒次数 */
 var rejectCount = Object.create(null);
 /** @type {Object<string,number>} 目标键 → 冷却到期时刻（Date.now() 基准） */
 var coolUntil = Object.create(null);
@@ -1199,7 +1199,9 @@ function boxId(idStr) {
 
 // ── 腿 3：奖励宝箱 2104（BWL 线宝箱，与 wl-chest 共享额度）──────────────
 /**
- * 奖励宝箱腿：额度三态 → 2105 已开表（每日一读）→ 逐点闸 → 队头出网；地块过期以该箱坐标定向 901 重验。
+ * 奖励宝箱腿：阶段闸（phase∈{未开始,结束,null} 整腿跳过，2105 首刷确定性拒绝实录 12-25）→ 额度三态
+ *   → 2105 已开表（每日一读；被拒走 o:list 退避，冷却/停腿期间整段跳过）
+ *   → 逐点闸 → 队头出网；地块过期以该箱坐标定向 901 重验。
  * @param {number|null} originSid 老家服号
  * @param {number} nowSec 服务器秒
  * @returns {Promise<void>}
@@ -1207,6 +1209,13 @@ function boxId(idStr) {
 async function legChest(originSid, nowSec) {
   if (originSid == null) {
     log.debug('2104 skip: origin server id unknown.');
+    return;
+  }
+  // 阶段闸（实录 12-25 22:10 首刷）：BWL 未开轮（phase=NONE）或已结束时服务器对 2105 确定性回
+  //   `s=3/common_159995`（游戏侧同态根本不读已开表）。两路镜像都缺（null=尚未收到 22032）同样不撞。
+  var ph = currentPhase();
+  if (!ph || ph.state === 0 || ph.state === 4) {
+    log.debug('2105 skip: feast phase=%s (BWL line inactive).', ph ? String(ph.state) : 'unknown');
     return;
   }
   var info = gameData.cq26WlInfo();
@@ -1237,8 +1246,19 @@ async function legChest(originSid, nowSec) {
     log.warn('net unavailable, skip chest leg.');
     return;
   }
-  // 已开表每日读一发 2105（权威），乐观集盖「应答已到、表未刷」那一窗
+  // 已开表每日读一发 2105（权威），乐观集盖「应答已到、表未刷」那一窗；
+  //   被拒走通用逐键退避（o:list）：5min 冷却、连拒 3 次当日停腿（rolloverState 日界复位），
+  //   闸门生效期间宝箱腿整段跳过，不再逐拍出网（BWL 线未开时服务器确定性拒绝）。
   if (openedLoadedDay !== dayKey) {
+    var olk = 'o:list';
+    if ((coolUntil[olk] || 0) > Date.now()) {
+      log.debug('2105 cooling, chest leg blocked this pass.');
+      return;
+    }
+    if ((rejectCount[olk] || 0) >= MAX_REJECT) {
+      log.debug('2105 blacklisted today, chest leg halted until rollover.');
+      return;
+    }
     if (net.isSending && net.isSending(CMD_OPENED_LIST)) return;
     var sendErr = '';
     var ret = await net.sendGuarded(
@@ -1257,7 +1277,7 @@ async function legChest(originSid, nowSec) {
       return;
     }
     if (!ret || !ret.ok) {
-      log.debug('2105 read failed, retry next pass. code=%s', ret ? ret.code : 'unknown');
+      noteReject(olk, CMD_OPENED_LIST, ret, 'opened-list');
       return;
     }
     var posList = (ret.data && ret.data.posList) || [];
@@ -1266,6 +1286,8 @@ async function legChest(originSid, nowSec) {
         return (Number(r && r.x) | 0) + '_' + (Number(r && r.y) | 0);
       }),
     );
+    rejectCount[olk] = 0;
+    delete coolUntil[olk];
     openedLoadedDay = dayKey;
     log.debug('2105 opened list loaded. n=%d', openedAuth.size);
   }

@@ -46,13 +46,13 @@ export function dist(ax, ay, bx, by) {
 /**
  * 小BOSS 攻打闸（面板 smallBossMode 的单一判据，boss.js #pickTarget 与 pilot #bossWindow 共用）：
  *   `mode`：0=不打小BOSS / 1=只打一只（就近）/ 2=两只都打——mode 0 拦下所有小BOSS（大BOSS 不受限）。
- *   位置由本体坐标归属（constants.pabSmallBossPick），与每场轮换的 bossId 无关；
+ *   位置优先由本场 BOSS 列表相对排序归属（constants.pabSmallBossPickMap），无列表时回落本体坐标锚点（constants.pabSmallBossPick）；
  *   「哪一只/先后」再分别由 soloPickOk（mode 1 锁定就近一只）与 leftFirstOk（mode 2 左上首刀成行或结束转右下）筛选。
  *   两条豁免维持「大BOSS/缺证不误拦」：
  *     ① 表行 `region===conquerorRegion`（征服者=大BOSS）恒打——大BOSS 是必选环节，不受小BOSS 档位约束；
  *     ② 表行缺失（表未就绪/新 bossId 未上线）fail-open 照打，宁可多打一局也不因缺证漏打。
  * @param {number} mode 面板「小BOSS 攻打」档（0/1/2）
- * @param {number} pick 候选的位置代号（constants.pabSmallBossPick 产物，0=非小BOSS 锚点）
+ * @param {number} pick 候选的位置代号（constants.pabSmallBossPickMap 产物，0=大BOSS/无效）
  * @param {object|null|undefined} row enigma_realm_boss 行（取 .region）
  * @param {number} conquerorRegion region 的征服者代号（constants.BOSS_REGION_CONQUEROR）
  * @returns {boolean} true=本目标可用
@@ -83,14 +83,21 @@ export function soloPickOk(mode, soloPick, pick) {
 
 /**
  * 同场只进不退。右下也可同时开打，不能凭左上暂缺认定其结束；只有 21 的截止时间表示战斗截止。
+ * @param {Array} list 21535 BOSS 列表（可只含单条瓦片条目）
+ * @param {object} progress boss.progress 进度账
+ * @param {number} now 毫秒
+ * @param {Object<number, number>} [pickMap] 本场相对位置映射（缺省时按坐标锚点兜底）
  */
-export function smallBossStage(list, progress, now) {
+export function smallBossStage(list, progress, now, pickMap) {
   progress.leftEnded ??= false;
   progress.rightEnded ??= false;
   if (!Array.isArray(list)) return;
   for (const s of list) {
     if (!s?.pos) continue;
-    const pick = pabSmallBossPick(s.pos.x, s.pos.y);
+    const pick =
+      pickMap && s.bossId != null
+        ? Number(pickMap[Number(s.bossId)]) || 0
+        : pabSmallBossPick(s.pos.x, s.pos.y);
     if (!pick) continue;
     const state = Number(s.state);
     const end = bits.int64ToNum(s.stateEndTime);
@@ -111,4 +118,21 @@ export function leftFirstOk(mode, pick, leftHit, leftOpen = true, rightEnded = f
   if (Number(mode) !== 2) return true;
   if (pos === 1) return leftOpen && (!leftHit || rightEnded);
   return !rightEnded && (!leftOpen || !!leftHit);
+}
+
+/**
+ * 上游「摸下就跑」触碰闸（smallBossMode=2 时每只满 1 刀即不再碰）：
+ *   本地档位 2 采用方案 C（左上首刀后转右下、右下结束后可补左上），运行路径改由 leftFirstOk 筛选；
+ *   此函数保留导出以兼容上游调用方/测试，不参与本地面板档位决策。
+ * @param {number} mode 面板「小BOSS 攻打」档
+ * @param {number} pick 候选的位置代号
+ * @param {number} leftHits 位置1 已成行刀数
+ * @param {number} rightHits 位置2 已成行刀数
+ * @returns {boolean} true=本候选还可放行（未满 1 刀）
+ */
+export function smallTouchOk(mode, pick, leftHits, rightHits) {
+  const pos = Number(pick);
+  if (pos !== 1 && pos !== 2) return true;
+  if (Number(mode) !== 2) return true;
+  return Number(pos === 1 ? leftHits : rightHits) < 1;
 }
