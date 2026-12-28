@@ -18,6 +18,21 @@ export default [
     ],
   },
   {
+    cmd: 1461,
+    dir: 'C2S',
+    note: 'KVK 小地图信息（请求空体 {}；游戏 HUD 小地图同源只读查询；2026-12-27 C8S2 实机三探针校准：building.x/y = 服务器权威 tile，方舟 = kvk_building.coordinate y+14 = 1455 rpt，10/10 全中；ark-fight 派兵 902 目标以此为准，表 coordinate 仅锚点角不可直接当落点）',
+    src: '2026-12-27 C8S2 season2 实机 DevTools 探针（tools/ark-coord-probe*.devtools.js：1461 building 全量 + 1455 pt/rpt 对照 + kvk_building 表坐标三方对拍）',
+    fields:
+      'req {} → resp {alliance, fort, my:{uid,x,y}, mark, building:[{owner,x,y,id,uuid,sid}]}；building 含联盟建筑/堡垒/方舟等（按 id 区分，方舟 id ↔ kvk_ark_resource(type=1).target_id）；x/y 为 tile 坐标（方舟实体实际位 = 表 coordinate +(0,+14)）',
+    usages: [
+      {
+        name: 'CMD_KVK_SMALL_MAP_INFO',
+        feat: 'kvk-ark-fight',
+        file: 'feats/kvk/kvk-ark-fight/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 5131,
     dir: 'C2S',
     note: 'KVK 击败混乱之源面板详情（请求空体 {}；2026-12-24 C8S2 实机录制校准：响应 {boss[],kvkBossCanFight:number,rewards[]}，boss 为平铺行无 extData/坐标；boss.id ↔ kvk_boss_area.area_id 已由攻击帧确认）',

@@ -26,6 +26,7 @@ globalThis.chrome = globalThis.chrome || {
 };
 
 const { PilotEngine } = await import('../../extension/src/feats/activity/secret-realm/pilot.js');
+const { BossEngine } = await import('../../extension/src/feats/activity/secret-realm/boss.js');
 const C = await import('../../extension/src/feats/activity/secret-realm/constants.js');
 
 /** 微任务全 flush（setImmediate 不被 mock，落在所有 .then 之后）。 */
@@ -537,6 +538,148 @@ for (const policy of [0, 1, 2]) {
         [{ x: 75, y: 50 }],
       );
     } finally {
+      rig.eng.stop();
+    }
+  });
+}
+
+test('手动改道到另一座 BOSS 平台：实际停靠后清理旧驻留，不重发原订单', async (t) => {
+  const rig = await boot(t, {
+    boss: { enabled: true, smallBossMode: 0 },
+    drive: { goal: 'full', planeLeadSec: 60 },
+    base: { startPoint: { x: 191, y: 203 } },
+    bossList: [{ bossId: 7, pos: { x: 203, y: 203 }, state: 22, stateEndTime: FB + 150000 }],
+    tiles: [
+      tile(203, 203, C.PAB_BOSS, [], 22),
+      tile(196, 203, C.PAB_BOSS_PLANE, [], 22),
+      tile(192, 203, C.PAB_BOSS_PLANE, [], 22),
+    ],
+  });
+  t.after(() => rig.eng.stop());
+  await rig.wake();
+  rig.base.startPoint = { x: 196, y: 203 };
+  rig.base.pointType = C.PAB_BOSS_PLANE;
+  await rig.wake();
+  rig.base.startPoint = { x: 192, y: 203 };
+  await rig.wake();
+  assert.ok(
+    rig.logs.some((s) => s.includes('reason=arrived_elsewhere')),
+    rig.logs.join('\n'),
+  );
+  assert.equal(rig.eng.steerState(), null);
+  assert.deepEqual(
+    marches(rig.sent).map((s) => s.data),
+    [{ x: 196, y: 203 }],
+  );
+});
+
+for (const state of [22, 21]) {
+  test(`异区驻留中首只小 BOSS ${state === 22 ? '进入提前落位窗口' : '已开打'}，不等原平台驻留结束`, async (t) => {
+    const old = { bossId: 7, pos: { x: 203, y: 203 }, state: 22, stateEndTime: FB + 150000 };
+    const left = { bossId: 11, pos: { x: 175, y: 177 }, state, stateEndTime: FB + 140000 };
+    const other = [
+      tile(175, 177, C.PAB_BOSS_GUARD, [], state),
+      tile(170, 177, C.PAB_BOSS_PLANE, [], 22),
+    ];
+    for (const p of other) p.m.esrId = 22;
+    const rig = await boot(t, {
+      boss: { enabled: true, smallBossMode: 2 },
+      drive: { goal: 'full', planeLeadSec: 60 },
+      base: { startPoint: { x: 191, y: 203 } },
+      bossList: [old],
+      tiles: [
+        tile(203, 203, C.PAB_BOSS, [], 22),
+        tile(196, 203, C.PAB_BOSS_PLANE, [], 22),
+        ...other,
+      ],
+    });
+    t.after(() => rig.eng.stop());
+    await rig.wake();
+    assert.deepEqual(
+      marches(rig.sent).map((s) => s.data),
+      [{ x: 196, y: 203 }],
+      rig.logs.join('\n'),
+    );
+    rig.base.startPoint = { x: 196, y: 203 };
+    rig.base.pointType = C.PAB_BOSS_PLANE;
+    await rig.wake();
+    rig.bossList.unshift(left);
+    await rig.wake();
+    assert.deepEqual(
+      marches(rig.sent).map((s) => s.data),
+      [
+        { x: 196, y: 203 },
+        { x: 170, y: 177 },
+      ],
+      rig.logs.join('\n'),
+    );
+  });
+}
+
+for (const small of [true, false]) {
+  test(`双引擎：${small ? '首只小' : '大'} BOSS 平台遇袭仍出击，返航不插单`, async (t) => {
+    const pos = small ? { x: 175, y: 177 } : { x: 56, y: 50 };
+    const home = { x: pos.x - 5, y: pos.y };
+    const rig = await boot(t, {
+      drive: { bossEngage: 'evade' },
+      boss: { enabled: true, smallBossMode: small ? 1 : 0 },
+      base: { pointType: C.PAB_BOSS_PLANE, startPoint: home, fightEndTime: FB + 900000 },
+      tiles: [
+        tile(home.x, home.y, C.PAB_BOSS_PLANE, [{ uid: '222' }], 22),
+        tile(home.x - 1, home.y, C.PAB_TENT),
+        tile(pos.x, pos.y, small ? C.PAB_BOSS_GUARD : C.PAB_BOSS, [], 21),
+      ],
+      bossList: [{ pos, state: 21, stateEndTime: FB + 600000, bossId: small ? 11 : 9003 }],
+    });
+    const attack = new BossEngine(rig.env);
+    rig.env.pilotAvoid = () => rig.eng.avoidState();
+    rig.env.pilotSteer = () => rig.eng.steerState();
+    rig.env.bossAttackReady = () => attack.attackReady();
+    try {
+      rig.base.marchState = 1;
+      attack.start({ on: { push() {} } });
+      await flush();
+      attack.onTilePush({ data: { pointInfos: (await rig.env.secret.queryWorldView()).points } });
+      rig.base.marchState = 2;
+      rig.eng.onWarnPush({ data: { num: 1 } });
+      assert.equal(rig.eng.debugState().phase.threat, true);
+      attack.onSceneWake();
+      await flush();
+      await rig.wake();
+      assert.deepEqual(
+        marches(rig.sent).map((s) => s.data),
+        [pos],
+        rig.logs.join('\n'),
+      );
+      rig.base.marchState = 1;
+      await rig.step(6000);
+      assert.equal(marches(rig.sent).length, 1);
+      rig.base.marchState = 2;
+      attack.onSceneWake();
+      await flush();
+      assert.deepEqual(
+        marches(rig.sent).map((s) => s.data),
+        [pos, pos],
+        rig.logs.join('\n'),
+      );
+      rig.base.marchState = 1;
+      await rig.step(6000);
+      const send = rig.env.secret.sendMarch;
+      rig.env.secret.sendMarch = async (x, y) => {
+        await send(x, y);
+        return x === pos.x ? { ok: false, code: 142 } : { ok: true, code: 0 };
+      };
+      rig.base.marchState = 2;
+      attack.onSceneWake();
+      await flush();
+      await rig.wake();
+      assert.deepEqual(
+        marches(rig.sent).map((s) => s.data),
+        [pos, pos, pos, { x: home.x - 1, y: home.y }],
+        rig.logs.join('\n'),
+      );
+    } finally {
+      attack.stop();
       rig.eng.stop();
     }
   });

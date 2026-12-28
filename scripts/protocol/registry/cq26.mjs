@@ -632,6 +632,11 @@ export default [
       },
       {
         name: 'PUSH_WL_INFO',
+        feat: 'wl-beast',
+        file: 'feats/cq26/wl-beast/constants.js',
+      },
+      {
+        name: 'PUSH_WL_INFO',
         feat: 'wl-chest',
         file: 'feats/cq26/wl-chest/constants.js',
       },

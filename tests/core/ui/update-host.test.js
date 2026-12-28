@@ -54,7 +54,6 @@ function snap() {
     autoCheck: true,
     dismissedId: '',
     blockedId: '',
-    fuseTripped: false,
     revoked: false,
   };
 }

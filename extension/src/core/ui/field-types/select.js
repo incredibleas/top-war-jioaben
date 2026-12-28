@@ -10,8 +10,9 @@
  * 双轨守卫：dispatcher 内联路径仅接「顶层」type:'select' 字段；tripick.parts / ctrlrow.cells 的子下拉
  *   （.pc-fsel.pc-ftri，data-key 是 part/cell.key，反查到的子描述符非顶层）仍走旧绑定（T5 迁），不被本 module 误吞。
  *
- * 依赖面 = ctx；不反查 fields.js/wire.js。
+ * 依赖面 = dom.js（escAttr，仅 fd.hint 说明行）+ ctx；不反查 fields.js/wire.js。
  */
+import { escAttr } from '../dom.js';
 
 /**
  * 选项 HTML：现值选中、disabled 置灰（render 与 refresh 同口径）。
@@ -32,8 +33,9 @@ function optionsHTML(opts, cur) {
 
 /**
  * 行 HTML：label 接一枚 select.pc-fsel，选项现值 = String(c[fd.key])。
+ * 可选 fd.cls：追加到 select 上的修饰类（同 note 先例），供定宽等行级版式对齐（如 pc-fselw）。
  * @param {*} val 配置里的字段值（本类型直接读 c[fd.key]，val 仅占位对齐 module render 签名）
- * @param {object} fd 字段描述符（label / key / options）
+ * @param {object} fd 字段描述符（label / key / options / cls）
  * @param {object} c 该功能当前配置（透传给 fd.options 函数）
  * @param {string} fid 功能 id
  * @returns {string}
@@ -44,10 +46,13 @@ function renderSelect(val, fd, c, fid) {
   // fd.options 既可以是数组也可以是函数（开面板时现形现扫配置表）。
   //   不先判类型直接 .map 会在游戏表未就绪时抛「(fd.options || []).map is not a function」。
   const opts = (typeof fd.options === 'function' ? fd.options(c) : fd.options) || [];
-  return (
+  const row =
     `<label class="pc-row"><span>${fd.label}</span>` +
-    `<select class="pc-fsel" data-id="${fid}" data-key="${fd.key}">${optionsHTML(opts, cur)}</select></label>`
-  );
+    `<select class="pc-fsel${fd.cls ? ' ' + fd.cls : ''}" data-id="${fid}" data-key="${fd.key}">${optionsHTML(opts, cur)}</select></label>`;
+  // fd.hint（可选）：与 checkbox 同款整行说明（.pc-hintwrap > .pc-rnghint），长文案换行不省略
+  return fd.hint
+    ? `<div class="pc-hintwrap">${row}<div class="pc-rnghint">${escAttr(fd.hint)}</div></div>`
+    : row;
 }
 
 /** 单下拉类型（inline，change 按 option 原类型回写 + 存档热更；interface 形状见 index.js 头注释） */

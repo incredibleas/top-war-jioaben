@@ -28,7 +28,10 @@
  * 两链驱动：
  *   主链：13226 → 判本人/判同箱（坐标+endTime）/判拉黑 → 坐标现成，直接 902（不再发 9595）；入队即记台账。
  *   兜底链：hub 推送且 extra.hasRed → 单槽去重 + 冷却 → 入队 → 9595 查坐标 → 过台账闸 → 902。
- *     保留只为覆盖「脚本启动前联盟已有的箱」；activityId 从 hub 快照锁存（实录 81200400，9595 必需）。
+ *     保留只为覆盖「脚本启动前联盟已有的箱」与「断线刷新窗里丢掉的 13226 广播」（13226 不重放，
+ *     与花车空投 20261227 漏领同型事故）；activityId 从 hub 快照锁存（实录 81200400，9595 必需）。
+ *     快照首回调起「启动回捞」：逐只 9595 链式续查（间隔 FALLBACK_SCAN_COOLDOWN_MS）直到查空或达
+ *     STARTUP_DRAIN_MAX_BOXES 上限——旧版只捞一只，一簇 3 只全丢在断线窗里时会漏。
  *     主链近期（10s）收过 13226 时不查 9595：13226 与 10904 同簇同秒，箱已被主链派兵锁定，
  *     9595 必回空（code=3）并触发游戏「当前无可领取的奖励」提示（20261130 实录每簇弹一次）。
  *   台账口径：以「坐标 + endTime」判同一只箱（13226 无 uuid、13228 有 uuid 无坐标，两侧无法配对）。
@@ -100,6 +103,9 @@ const FALLBACK_SCAN_COOLDOWN_MS = 5000;
 /** @type {number} 主链近期活跃窗口毫秒：距最近一次 13226 入队在此窗内就不查 9595（同簇箱已被主链锁定，必回空并弹提示） */
 const GIFT_FRESH_WINDOW_MS = 10000;
 
+/** @type {number} 启动回捞的查箱上限（9595 一次一只）：断线刷新窗内可能错过的箱量级足够，兼作异常循环护栏 */
+const STARTUP_DRAIN_MAX_BOXES = 6;
+
 /**
  * 模块内部配置：{ consumeInterval:number(ms) }。消费间隔为内置常量，不在面板暴露。
  * @type {object}
@@ -158,10 +164,17 @@ var fallbackScanAt = 0;
 var lastGiftAt = 0;
 
 /**
- * @type {boolean} 兜底链启动种子是否已消费：周期 841 快照的通知只在启动后首次入队一次
- * （覆盖脚本启动前已有的箱）；之后新箱必有实时推送，重复入队只会白打 9595。
+ * @type {boolean} 兜底链启动种子是否已消费：周期 841 快照的通知只在启动后触发一次「启动回捞」
+ * （逐只 9595 查箱，链式续查见 pickUpFlow）；之后新箱必有实时推送，快照重复通知不再入队。
  */
 var fallbackSeedDone = false;
+
+/**
+ * 启动回捞剩余可查只数（run 时重置为 STARTUP_DRAIN_MAX_BOXES）：快照种子起链，每次实际发起 9595
+ * 查询消耗 1；查空（服务器权威无箱）即清零停止。覆盖断线刷新窗里丢失的 13226 广播。
+ * @type {number}
+ */
+var startupDrainLeft = 0;
 
 /**
  * 本期领取额度是否已触顶（由 10904 的 extra.left 驱动：<=0 置真、>0 复位）。
@@ -335,8 +348,8 @@ function clearByUuid(uuid) {
  * 分支：锁存 activityId；用 extra.left 刷新额度闸门（触顶清队列、只在 false→true 转变打一行日志）；
  * hasRed=false＝本人领取到账通知，忽略；hasRed=true 且额度未满 → 单槽 + 冷却后入队
  * （实录一簇推 3 条，不去重就白打 3 次 9595）。
- * 兜底链只由实时推送触发；周期 841 快照的通知只在启动后首次作种子（覆盖脚本启动前已有的箱），
- * 之后不再重复入队——新箱必有推送，重复入队只会白打 9595。
+ * 兜底链只由实时推送触发；周期 841 快照的通知只在启动后触发一次「启动回捞」首查（覆盖脚本启动前/断线窗里
+ * 已有的箱），后续续查由 pickUpFlow 链式驱动直到查空或达上限——新箱必有推送，快照重复通知不再入队。
  * @param {object} activity hub 合并后的活动对象
  * @param {string} reason 变化来源（scan/push-activity/push-extra/refresh/watch）
  */
@@ -550,6 +563,27 @@ function configure(partial) {
 }
 
 /**
+ * 启动回捞链式续查：上一条 activity 查询处理完（查得有箱）后，隔 FALLBACK_SCAN_COOLDOWN_MS
+ * 再入队下一只查询，直到查空/额度触顶/预算耗尽。推送若已自带待查种子（fallbackPending）则让位停链，
+ * 避免双头驱动 9595。
+ * @returns {void}
+ */
+function scheduleDrainNext() {
+  if (startupDrainLeft <= 0 || !aliveFn()) return;
+  ctxRef.setTimeout(function () {
+    if (!aliveFn() || claimLimitReached || startupDrainLeft <= 0) return;
+    if (fallbackPending) {
+      startupDrainLeft = 0;
+      log.debug('startup box drain stop. reason=push-seed-takes-over');
+      return;
+    }
+    fallbackPending = true;
+    queue.push({ src: 'activity' });
+    kick();
+  }, FALLBACK_SCAN_COOLDOWN_MS);
+}
+
+/**
  * 单条拾取流程（drain 的 process）：主链直接用坐标派兵；兜底链先 9595 查坐标再派。永不 reject
  * @param {object} ev 入队事件 {src:'gift'|'activity', x?, y?, endTime?}
  * @returns {Promise<void>}
@@ -586,7 +620,7 @@ async function pickUpFlow(ev) {
     fallbackScanAt = Date.now();
     // 主链近期（GIFT_FRESH_WINDOW_MS）刚收到 13226：本簇箱已被主链派兵锁定（13226 与 10904 同簇同秒），
     // 9595 只会查到被锁定的箱或空；空应答 code=3 会触发游戏「当前无可领取的奖励」提示 → 直接跳过。
-    // 13226 丢失时 lastGiftAt 自然过期，兜底能力保留（启动前已有的箱仍由快照种子覆盖）。
+    // 13226 丢失时 lastGiftAt 自然过期，兜底能力保留（启动前已有的箱仍由启动回捞逐只捞回）。
     if (Date.now() - lastGiftAt < GIFT_FRESH_WINDOW_MS) {
       log.debug('find box skip. reason=gift-fresh; since=%dms', Date.now() - lastGiftAt);
       return;
@@ -595,11 +629,25 @@ async function pickUpFlow(ev) {
       log.debug('find box skip. reason=no-activity-id');
       return;
     }
+    var drainedThisQuery = startupDrainLeft > 0;
+    if (drainedThisQuery) startupDrainLeft--;
     var pos = await queryBoxPosition();
-    if (!aliveFn() || !pos) return;
+    if (!aliveFn()) return;
+    if (!pos) {
+      // 查空＝服务器权威"现在没有可领箱"：回捞立即停（空应答的那次游戏提示每页至多一次）
+      if (drainedThisQuery) {
+        log.info(
+          'startup box drain done. reason=empty;queries=%d',
+          STARTUP_DRAIN_MAX_BOXES - startupDrainLeft,
+        );
+        startupDrainLeft = 0;
+      }
+      return;
+    }
     key = posKey(pos.x, pos.y);
     ev.x = pos.x;
     ev.y = pos.y;
+    scheduleDrainNext();
   }
 
   // 台账闸只拦兜底链（它无坐标、靠 9595 反查，可能查回主链已处理的箱）；
@@ -899,8 +947,9 @@ function install(ctx) {
 
 /**
  * 运行：attach hub（活动快照与推送合并归 core/activity-hub），挂 13226（主链）+ 13227/13228（到账日志与台账清理）监听。
- * 不做启动补查 9595：9595 需要 activityId，hub 快照首回调会锁存；联盟已有箱由快照种子/实时推送自动跑一次兜底链
- * ——所覆盖的正是「脚本启动前联盟已有的箱」。
+ * 不在 run 里直接查 9595：9595 需要 activityId，hub 快照首回调会锁存并起「启动回捞」链
+ * （逐只 9595 查到空或达 STARTUP_DRAIN_MAX_BOXES 上限）——覆盖脚本启动前已有、以及断线刷新窗里
+ * 错过 13226 广播的箱；实时推送照常驱动后续新箱。
  * reactor pause 会自动摘除此处登记的触发器，并在 spec.pause 里释放 hub 引用与 watch。
  * @param {object} ctx reactor 上下文
  */
@@ -916,6 +965,7 @@ function run(ctx) {
   fallbackScanAt = 0;
   lastGiftAt = 0;
   fallbackSeedDone = false;
+  startupDrainLeft = STARTUP_DRAIN_MAX_BOXES;
   claimLimitReached = false;
   periodLeft = null;
   periodTotalNum = null;

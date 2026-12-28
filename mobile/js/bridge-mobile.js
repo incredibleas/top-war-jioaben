@@ -19,9 +19,7 @@ import {
   STATE_KEY,
   WAKE_MIN_INTERVAL_MS,
   assertUrl,
-  bumpFuse,
   configured,
-  fuseState,
   identityOf,
   isIntegrityReason,
   isRevoked,
@@ -29,7 +27,9 @@ import {
   parseLatest,
   pendingIdentity,
   pickBundle,
+  rejectKeyOf,
   shouldCheck,
+  shouldRememberReject,
   tagsFor,
   verifyIntegrity,
 } from '../../extension/src/core/update.js';
@@ -67,8 +67,13 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
   }
   perf('bridge:init');
 
-  /** @type {{autoCheck:boolean, dismissedId:string, blockedId:string}} 升级偏好（全局，冷启动也要读得到） */
-  let pref = { autoCheck: true, dismissedId: '', blockedId: '' };
+  /** @type {{autoCheck:boolean, dismissedId:string, blockedId:string, rejected:{key:string, reason:string}}} 升级偏好；rejected 仅记「上次验签没过的那一条清单条目」 */
+  let pref = {
+    autoCheck: true,
+    dismissedId: '',
+    blockedId: '',
+    rejected: { key: '', reason: '' },
+  };
 
   /** @type {object} 对外快照（面板/角标/欢迎页共用；字段口径与桌面 background.snapshot() 一致） */
   let snap = {
@@ -81,7 +86,6 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
     readySha: '',
     pendingId: '',
     checkedAt: 0,
-    failCount: 0,
     lastErr: '',
     notes: '',
   };
@@ -517,16 +521,21 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
           autoCheck: p.autoCheck !== false,
           dismissedId: String(p.dismissedId || p.dismissedVer || ''),
           blockedId: String(p.blockedId || p.blockedVer || ''),
+          rejected:
+            p.rejected && typeof p.rejected === 'object'
+              ? { key: String(p.rejected.key || ''), reason: String(p.rejected.reason || '') }
+              : { key: '', reason: '' },
         };
       }
       const s = o[BODY_STATE_KEY];
       if (s && typeof s === 'object') {
         snap = Object.assign(snap, s, {
           checkedAt: Number(s.checkedAt) || 0,
-          failCount: Math.max(0, Number(s.failCount) || 0),
         });
         delete snap.pendingVer;
         delete snap.sha256;
+        // failCount 是旧版熔断计数：检查不再因历史失败停摆，读到即抹掉
+        delete snap.failCount;
       }
     } catch (e) {
       console.warn('[pocketcc mobile bridge] update state load failed', e);
@@ -549,7 +558,6 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
       autoCheck: pref.autoCheck,
       dismissedId: pref.dismissedId,
       blockedId: pref.blockedId,
-      fuseTripped: fuseState(snap.failCount).tripped,
       revoked: isRevoked(snap.reason),
     });
   }
@@ -655,11 +663,10 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
   }
 
   /**
-   * 记一轮成功：失败计数清零、检查时刻刷新，并按是否真下载了新版落到 ready/uptodate。
+   * 记一轮成功：检查时刻刷新，并按是否真下载了新版落到 ready/uptodate；成功即清「被拒条目」记忆。
    * @param {string} reason 决策原因
    */
   function roundOk(reason) {
-    snap.failCount = bumpFuse(snap.failCount, true);
     snap.checkedAt = Date.now();
     snap.reason = reason;
     snap.lastErr = '';
@@ -669,15 +676,18 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
         : isRevoked(reason)
           ? STATE.FAILED
           : STATE.UPTODATE;
+    if (pref.rejected.key) {
+      pref.rejected = { key: '', reason: '' };
+      void savePref();
+    }
   }
 
   /**
-   * 记一轮失败：推进熔断计数，达到阈值即停用远程通道（手动检查可复活）。
+   * 记一轮失败：只刷新检查时刻与失败原因，检查不设跨轮停摆闸门。
    * @param {Error} e 带 reason 的错误
    */
   function roundFail(e) {
     const reason = (e && e.reason) || 'network';
-    snap.failCount = bumpFuse(snap.failCount, false);
     snap.checkedAt = Date.now();
     snap.state = STATE.FAILED;
     snap.reason = reason;
@@ -690,17 +700,12 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
     } else {
       console.info(`[pocketcc mobile bridge] update check failed (${reason}): ${snap.lastErr}`);
     }
-    if (fuseState(snap.failCount).tripped) {
-      console.warn(
-        `[pocketcc mobile bridge] update channel fused after ${snap.failCount} consecutive failures`,
-      );
-      snap.reason = 'fused';
-    }
   }
 
   /**
    * 跑一轮检查：清单 → 决策 → 下载 → 验签 → 只写缓存（不碰正在运行的代码）。
-   * @param {{force?:boolean}} [opts] force：手动检查/启动补检，绕过熔断与自动开关
+   * force：启动补检/面板手动检查绕过最小间隔与自动开关；同一份验签未过的正文不自动重下。
+   * @param {{force?:boolean}} [opts]
    * @returns {Promise<object>} 新快照
    */
   function runCheck(opts) {
@@ -711,11 +716,6 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
       if (!configured()) {
         snap.state = STATE.UNCONFIGURED;
         snap.reason = 'unconfigured';
-        return publish();
-      }
-      if (fuseState(snap.failCount).tripped && !force) {
-        snap.state = STATE.FAILED;
-        snap.reason = 'fused';
         return publish();
       }
       if (
@@ -757,11 +757,25 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
           if (CUSTOM_BODY && d.file !== `pocketcc-remote-${d.ver}-${tags.sha256.slice(0, 8)}.js`) {
             throw fail(`bad bundle name: ${d.file}`, 'bad-path');
           }
+          const key = rejectKeyOf(d.ver, tags.sha256, tags.sig);
+          if (pref.rejected.key && pref.rejected.key === key) {
+            throw fail(
+              `same rejected bundle v${d.ver} not re-downloaded`,
+              pref.rejected.reason || 'no-sig',
+            );
+          }
           const text = await httpText(fileUrl, BUNDLE_TIMEOUT_MS).catch((e) => {
             throw e && e.reason ? e : fail(`bundle: ${why(e)}`, 'network');
           });
           const v = await verifyIntegrity(text, d.ver, tags);
-          if (!v.ok) throw fail(`verify ${v.reason}`, v.reason || 'no-crypto');
+          if (!v.ok) {
+            const reason = v.reason || 'no-crypto';
+            if (shouldRememberReject(reason)) {
+              pref.rejected = { key: key, reason: reason };
+              void savePref();
+            }
+            throw fail(`verify ${reason}`, reason);
+          }
           const candidate = { ver: d.ver, text: text, sha256: v.sha256, ts: Date.now() };
           if (CUSTOM_BODY) {
             candidate.sig = tags.sig;
@@ -781,9 +795,8 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
           snap.notes = String(latest.notes || '');
           roundOk(d.reason);
         } else {
-          // block-shell / block-unsupported：清单已停止支持本机，属人为吊销而非故障，不计入熔断
+          // block-shell / block-unsupported：清单已停止支持本机，属人为吊销而非故障，下轮照常重查直到发布端放宽
           snap.checkedAt = Date.now();
-          snap.failCount = 0;
           snap.state = STATE.FAILED;
           snap.reason = d.reason;
           snap.lastErr = '';
@@ -815,7 +828,13 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
     await loadOnce();
     const a = args || {};
     if (cmd === 'state') return snapshotOut();
-    if (cmd === 'refresh') return runCheck({ force: true });
+    if (cmd === 'refresh') {
+      if (pref.rejected.key) {
+        pref.rejected = { key: '', reason: '' };
+        await savePref();
+      }
+      return runCheck({ force: true });
+    }
     if (cmd === 'check') return runCheck({});
     if (cmd === 'clear') {
       await dropCache();
@@ -964,7 +983,7 @@ const BODY_PREF_KEY = bodyKey(PREF_KEY);
     .catch((e) => console.info(`[pocketcc mobile bridge] prefetch skipped: ${why(e)}`));
 
   // 页面常驻轮转：桌面靠 chrome.alarms（SW 会被回收），WebView 页面在就一直走 setInterval。
-  // 首轮检查由壳 exec 成功后的 update-cmd check 触发（受 WAKE_MIN_INTERVAL_MS 与熔断约束），这里只兜长尾。
+  // 首轮检查由壳 exec 成功后的 update-cmd check 触发（受 WAKE_MIN_INTERVAL_MS 约束），这里只兜长尾。
   setInterval(
     () => {
       runCheck({}).catch(() => {});

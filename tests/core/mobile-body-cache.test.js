@@ -167,7 +167,7 @@ test('杭州正文首次下载；通信用 release，状态与旧缓存分离，
   assert.match(page.urls[0].slice(BASE.length), /^latest\.json\?_t=\d+$/);
   assert.equal(page.urls[1], BASE + fileFor(v1));
   assert.equal(data.get(CUSTOM_CACHE).sig, v1.sig);
-  assert.equal(data.get(CUSTOM_STATE).failCount, 0);
+  assert.equal('failCount' in data.get(CUSTOM_STATE), false);
   const restarted = start(customCode, data);
   assert.equal((await bundle(restarted)).result.text, v1.text);
   await restarted.prefetch;

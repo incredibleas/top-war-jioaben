@@ -7,6 +7,7 @@
  *
  * 三腿互不共享开关（用户口径：一个总闸，三腿各自受自己的日额度约束）：
  *   · 采集腿 2114：本服空闲点，派兵占行军队列，`todayCanGatherTime` 16h 按 2h 安全期切 8 轮（march-loop）；
+ *     游戏侧发前提另有派系闸（`CQ26WLWorldGatherPop` 要求 `techData.getFaction()!==NONE`），本 feat 对齐之（仅闸采集腿）；
  *   · 盗采腿 2115：外服已过安全期的点，即时结算，`remainStealNum` ≤3/日；
  *   · 协助腿 2116：本服他人正在采的点，即时结算，`remainHelpNum` ≤3/日。
  *
@@ -160,6 +161,8 @@ var maxSeen = { gather: DAILY_GATHER_SEC, steal: STEAL_DAILY_MAX, help: HELP_DAI
 var noSnapshotWarned = false;
 /** @type {boolean} 「成熟秒不可读」warn 去重（恢复后复位） */
 var matureWarned = false;
+/** @type {boolean} 「未加入派系」warn 去重（派系就绪后复位） */
+var factionWarned = false;
 /** @type {number} 上次因嗅探补扫的本地毫秒 */
 var sniffKickAt = 0;
 /**
@@ -662,6 +665,23 @@ async function gatherTick() {
   //   否则阶段跳变时还在外面采的那一趟没人收，成熟产出裸奔给别人偷。
   var stageMs = stageHoldMs(g, D.instantIdleMs);
   if (stageMs) return stageMs;
+  // 派系闸（对齐游戏 CQ26WLWorldGatherPop）：`getFaction()===NONE` 时游戏不开采集弹层、2114 必被服务器拒。
+  //   只闸本条采集腿（含陈旧试探派兵走不到这里之前的认领/召回不受影响）；盗采/协助腿游戏无此闸，不能下沉到 commonGate。
+  var faction = gameData.cq26Faction();
+  if (faction === null) {
+    log.debug('faction symbol unreadable — gather leg holds this pass (unknown ≠ not joined).');
+    return D.gatherIdleMs;
+  }
+  if (faction === 0) {
+    if (!factionWarned) {
+      factionWarned = true;
+      log.warn(
+        'no tech faction yet — game blocks 2114 at the panel gate, gather leg sleeps until one is chosen.',
+      );
+    }
+    return D.gatherIdleMs;
+  }
+  factionWarned = false;
   var board = await ensureBoard(g);
   if (!board) return D.boardWaitMs;
   var zones = ownGatherZones(board);

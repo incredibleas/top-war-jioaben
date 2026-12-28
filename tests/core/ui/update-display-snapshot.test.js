@@ -66,7 +66,6 @@ function snap(over) {
       autoCheck: true,
       dismissedId: '',
       blockedId: '',
-      fuseTripped: false,
       revoked: false,
     },
     over || {},

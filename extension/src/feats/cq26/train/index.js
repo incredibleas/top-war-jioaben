@@ -10,7 +10,7 @@
  *     1793980800=11-07 00:00 窗开 → 1794045600=18:00 发车 → 1794061800=22:30 到站 → 1794110400=11-08 12:00 结算窗止。
  *
  * 协议（NRequestIdV2 实证，载荷形态逐键抄自实录报文，标注见各常量注释）：
- *   2365 SERIES_FROST_TRAIN_OPEN        req {}                resp {towerId,sfBid,allLootNum,lootNum,towerEnergy,energyProgress,lastTrain,curTrain,times:[]}
+ *   2365 SERIES_FROST_TRAIN_OPEN        req {}                resp {towerId,sfBid,allLootNum,lootNum,towerEnergy,energyProgress,lastTrain,curTrain,times:[]} —— 连拒≥3 长睡兜底（行为加固）
  *   2367 SERIES_FROST_TRAIN_MARCH       req {uuid,troop}      resp {isOk:1,troopView}（仅 state=10 允许，实证 RealNBattleModel.startWarTruckFight 与游戏侧按钮闸）
  *   2369 SERIES_FROST_TRAIN_LOOT_VIEW_RELOAD req {}           resp {allLootNum,lootNum,trains:[{uuid,specId,sid,percent,canLoot,uidNumber}]}
  *   2375 SERIES_FROST_TRAIN_OTHER_GET_INFO  req {uuid}        resp {truckView:{selfArmyInfo[],lootRewardResult[],beLootRewardResult[],percent,uidNumber,lootNum,myLootNum,allLootNum,endTime,…}}
@@ -136,6 +136,12 @@ const LEAD_SEC = 20;
 const MAX_SLEEP_MS = 6 * 3600 * 1000;
 /** @type {number} 快照 TTL（毫秒）：窗内复用，过期才重发 2365 */
 const SNAP_TTL_MS = 60 * 1000;
+/**
+ * @type {number} 2365 连续业务拒绝达阈：snap=null 时 TTL 失效，三条 lane 若都按 backoffMs 轮转，
+ * 确定性拒绝（子玩法与镜像不一致等）会叠加成每 20s 各打一条 2365 读包；达阈后无快照的 lane 分支
+ * 升级到 idleMs 长睡兜底。成功应答归零，22095 发车推送归零允许提前重试。
+ */
+const SNAP_REJECT_MAX = 3;
 /** @type {number} 写动作成功后的最小间隔（毫秒）：不用 return 0 紧密自旋，留配额与频控余量；实测真人连翻三卡的间隔 2.4~4.3s，5s 偏保守 */
 const HIT_GAP_MS = 5000;
 /** @type {number} 2373 连续被拒上限：达阈即睡到窗末（自己的车无可拉黑对象，只能靠次数闸止住空发） */
@@ -192,6 +198,8 @@ var installed = false;
  *          settleTimes:object,uuid:*,settleUuid:*,times:object}|null}
  */
 var snap = null;
+/** @type {number} 2365 连续业务拒绝次数（成功应答归零；达 SNAP_REJECT_MAX 后无快照的 lane 走 idleMs 长睡兜底） */
+var snapRejectStreak = 0;
 /** @type {{day:string, uuids:string[]}} 当日被拒列车拉黑 */
 var blocked = { day: '', uuids: [] };
 /** @type {{day:string, list:object[]}} 攻打决策样本 */
@@ -308,6 +316,7 @@ function configure(partial) {
 function run(ctx) {
   startLoads(); // 必须是首句：写盘闸门要先于任何 kick / 看门狗路径建立（见 waitLoads 的 fail-closed）
   snap = null; // 每次启用重读权威，不复用上一窗陈旧值
+  snapRejectStreak = 0; // 连拒计数属本次运行的局部事实，重启即归零
   rewardFails = 0; // 被拒计数属本次运行的局部事实，重启即归零
   rewardFailKey = '';
   boardParamFails = 0; // 同上：重启后允许用新配置再试本窗
@@ -341,6 +350,7 @@ function onTrainInfoPush(ev) {
   var st = d && d.trainList && d.trainList[0] ? Number(d.trainList[0].state) || 0 : 0;
   log.debug('22095 push state=%s, invalidate snapshot and kick lanes.', st);
   snap = null;
+  snapRejectStreak = 0; // 发车信号说明服务端状态已变，清零连拒让本拍起提前重试（打断长睡档）
   boardCycle.kick();
   lootCycle.kick();
   settleCycle.kick();
@@ -534,7 +544,8 @@ async function refreshSnapshot(force) {
   }
   if (!r.ok) {
     // 可预期业务拒绝（活动未开 / 阶段锁 / 塔未激活）：判据第 3 条属 info，被拒路径不得打 warn
-    log.info('2365 rejected. code=%s reason=%s', r.code, rejectText(r));
+    snapRejectStreak++;
+    log.info('2365 rejected. code=%s reason=%s streak=%d', r.code, rejectText(r), snapRejectStreak);
     return snap;
   }
   if (!r.data || typeof r.data !== 'object') {
@@ -542,7 +553,26 @@ async function refreshSnapshot(force) {
     return snap;
   }
   snap = readSnapshot(r.data);
+  snapRejectStreak = 0; // 成功应答清零：长睡兜底只认「连续」被拒串
   return snap;
+}
+
+/**
+ * 无 2365 快照时的 lane 睡眠（refreshSnapshot 失败出口的统一定时）：
+ * 连拒未达阈（首次/在途去重）走 backoffMs 短歇；达 SNAP_REJECT_MAX 后确定性拒绝叠成三 lane 每 20s 各打一条读包，
+ * 升级到 idleMs 长睡兜底，2365 读请求间隔 ≥10min；成功应答或 22095 推送清零后即恢复短歇节奏。
+ * @param {string} lane 出口名（诊断定位用）
+ * @returns {number} 下一拍睡眠毫秒
+ */
+function snapshotMissSleep(lane) {
+  var long = snapRejectStreak >= SNAP_REJECT_MAX;
+  log.debug(
+    '%s pass has no 2365 snapshot (rejectStreak=%d), %s.',
+    lane,
+    snapRejectStreak,
+    long ? 'sleep idle (2365 reject throttle).' : 'backoff.',
+  );
+  return long ? cfg.idleMs : cfg.backoffMs;
 }
 
 // ── 择时换算 ──────────────────────────────────────────────────────────
@@ -637,10 +667,7 @@ async function boardPass() {
   }
   var s = await refreshSnapshot(false);
   if (!aliveFn()) return pausedExit('board');
-  if (!s) {
-    log.debug('board pass has no 2365 snapshot (in-flight dedupe or rejected), backoff.');
-    return cfg.backoffMs;
-  }
+  if (!s) return snapshotMissSleep('board');
   if (s.state !== ST_GET_ON) {
     log.debug('state=%d not GET_ON(10), wait window end. selfOn=%d', s.state, s.selfOn);
     return sleepToWindowEnd(s, cfg.idleMs);
@@ -829,10 +856,7 @@ async function lootPass() {
   }
   var s = await refreshSnapshot(false);
   if (!aliveFn()) return pausedExit('loot');
-  if (!s) {
-    log.debug('loot pass has no 2365 snapshot (in-flight dedupe or rejected), backoff.');
-    return cfg.backoffMs;
-  }
+  if (!s) return snapshotMissSleep('loot');
   if (s.state !== ST_ROAD) {
     log.debug('state=%d not ON_THE_ROAD(20), wait departure boundary.', s.state);
     return sleepToWindowEnd(s, cfg.idleMs);
@@ -1149,10 +1173,7 @@ async function settlePass() {
   }
   var s = await refreshSnapshot(false);
   if (!aliveFn()) return pausedExit('settle');
-  if (!s) {
-    log.debug('settle pass has no 2365 snapshot (in-flight dedupe or rejected), backoff.');
-    return cfg.backoffMs;
-  }
+  if (!s) return snapshotMissSleep('settle');
   if (s.settleState !== ST_REWARD) {
     log.debug('settle subject state=%d not REWARD(30), wait next arrival.', s.settleState);
     return sleepToNextArrival(s);

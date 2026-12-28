@@ -42,6 +42,7 @@ function normalizeTeam(raw, uid, bits) {
   var marchedCount = 0;
   var maxMemberPower = 0; // 队内最强成员战力（预警式防御敌强门控用；竞对 onAttacking 同读 team.member[].power）
   var selfMarchId = '';
+  var selfHelp = false; // 本人是否已被服务器登记为陪跑（次数=0 入队即自动置真，实证 20261227 04:07/04:22）
   for (var i = 0; i < members.length; i++) {
     var mu = bits.int64Str(members[i] && members[i].uid);
     memberUids.push(mu);
@@ -50,6 +51,7 @@ function normalizeTeam(raw, uid, bits) {
     var mpw = Number(members[i] && members[i].power) || 0;
     if (mpw > maxMemberPower) maxMemberPower = mpw;
     if (mu && mu === uid) selfMarchId = mid; // 回填本人 marchId（页外快照判「队长自己是否已出兵」的唯一依据）
+    if (mu && mu === uid && members[i].help === true) selfHelp = true;
   }
   var ready = Array.isArray(raw.readyMember) ? raw.readyMember : [];
   var readyUids = [];
@@ -67,6 +69,7 @@ function normalizeTeam(raw, uid, bits) {
     memberUids: memberUids,
     selfInTeam: memberUids.indexOf(uid) >= 0,
     selfMarchId: selfMarchId,
+    selfHelp: selfHelp,
     marchedCount: marchedCount,
     maxMemberPower: maxMemberPower,
     readyCount: readyUids.length,
@@ -155,7 +158,7 @@ export const csHunt = {
   /**
    * 只读快照（面板展示/调度决策的唯一进数据）：字段缺失降级不抛错，控制器不在场回 null。
    * @returns {object|null} {open,active,huntCount,lastRecoverTimeMill,lastRound,leader,selfMarchId,team,info}
-   *   - team：{id,uid(队长),cfg,status,treasureId,memberCount,memberUids,selfInTeam,selfMarchId,marchedCount,maxMemberPower,readyCount,readyUids,readyStartTimeMill,marchStartTimeMill,marchArriveTimeMill,marchReturnArriveTimeMill} 或 null
+   *   - team：{id,uid(队长),cfg,status,treasureId,memberCount,memberUids,selfInTeam,selfMarchId,selfHelp,marchedCount,maxMemberPower,readyCount,readyUids,readyStartTimeMill,marchStartTimeMill,marchArriveTimeMill,marchReturnArriveTimeMill} 或 null
    *   - info：{treasureId,round,status,tInfo,eventInfo} —— eventInfo 为控制器 live 对象（其内 Int64 仍是 Long，用 bits.int64Str 读），无跑动中为 null
    */
   readState() {

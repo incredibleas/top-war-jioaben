@@ -52,6 +52,7 @@ import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
 import { activityHub } from '../../../core/activity-hub.js';
 import { createClaimRunner } from '../../../core/claim-runner.js';
+import { createDailyLedger } from '../../../core/daily-stats.js';
 import { bus, EVT } from '../../../core/bus.js';
 import { storage } from '../../../core/storage.js';
 import { sleep, parseData } from '../../../core/util.js';
@@ -191,11 +192,12 @@ function rewardItemsText(items) {
 }
 
 /**
- * 领取成功日志：带活动名与真实到账道具奖励（领取成功才列出来）。
+ * 领取成功日志：带活动名与真实到账道具奖励（领取成功才列出来）；同时计一次当日日账。
  * @param {object} activity 活动快照
  * @param {{ret?:object|null}|null} claimRet runner.claim 返回值
  */
 function logClaimOk(activity, claimRet) {
+  claimLedger.bump('claim');
   var aid = activity && activity.id != null ? activity.id : '-';
   var name = activityName(activity);
   var items = rewardItemsText(claimedItemsOf(claimRet && claimRet.ret && claimRet.ret.data));
@@ -262,6 +264,8 @@ var detachHub = null;
 var unwatchHub = null;
 /** @type {object|null} 领取执行器（install 时创建；测试可注入时钟与节奏） */
 var runner = null;
+/** @type {import('../../../core/daily-stats.js').DailyLedger} 当日领取日账（logClaimOk 计一次，跨页持久、跳日归零） */
+const claimLedger = createDailyLedger('pocketcc.daily.superValueGift');
 /** @type {number} 本轮已由权威重查确认推进的领取批次数 */
 var lastClaimed = 0;
 /** @type {boolean} 最近一轮是否存在需要重试的瞬态/拒绝/无进展 */
@@ -565,11 +569,12 @@ function applyScanTier(ms) {
 }
 
 /**
- * 面板状态去抖：文案三要素（最近领取/等待重试/待领数）未变时不重复 emit。
+ * 面板状态去抖：文案三要素（今日已领/等待重试/待领数）未变时不重复 emit。
  * 空闲期每轮都 emit 会触发面板 refreshTexts / 闸门重算等 DOM 刷新（实测约 180 次/小时）。
+ * 日账 bump 自带 UI_REFRESH 推送，此处签名只需覆盖轮询侧的状态变化。
  */
 function emitUiIfChanged() {
-  const state = lastClaimed + '|' + (lastRetry ? 1 : 0) + '|' + pendingCount;
+  const state = claimLedger.get('claim') + '|' + (lastRetry ? 1 : 0) + '|' + pendingCount;
   if (state === lastUiState) return;
   lastUiState = state;
   bus.emit(EVT.UI_REFRESH);
@@ -1357,6 +1362,7 @@ function install(ctx, opt) {
     return false;
   }
   ensureRunner(opt);
+  claimLedger.ensureLoaded();
   log.info('installed.');
   return true;
 }
@@ -1419,9 +1425,16 @@ reactor.register({
       type: 'text',
       label: '状态',
       get: function () {
-        if (lastClaimed > 0) return '最近领取 ' + lastClaimed + ' 组奖励';
-        if (lastRetry) return '等待重试';
-        if (pendingCount > 0) return '待领 ' + pendingCount + ' 个活动';
+        var daily = claimLedger.loaded() ? claimLedger.get('claim') : 0;
+        var today = daily > 0 ? '今日已领 ' + daily + ' 组' : '';
+        if (lastRetry) return today ? '等待重试 · ' + today : '等待重试';
+        if (pendingCount > 0) {
+          return today
+            ? '待领 ' + pendingCount + ' 个活动 · ' + today
+            : '待领 ' + pendingCount + ' 个活动';
+        }
+        if (today) return today;
+        if (!claimLedger.loaded()) return '—';
         return '暂无待领';
       },
     },

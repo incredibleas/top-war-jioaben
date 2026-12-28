@@ -1664,6 +1664,57 @@ export const gameData = {
     }
   },
   /**
+   * 联盟领地建筑只读快照：供联盟建造 feat 筛选在建/已建目标。
+   * 优先取游戏本地 territoryData（getTerritoryItemIdArrByType(2) → getTerritoryItemDataById，
+   * 字段口径同荣誉助手：_id=106-109、State=2 在建/3 已建、point.{x,y}、Sid=所属服）；
+   * 本地容器未载入时 buildings 返回 null，由 feat 主动以 1154 ALLIANCE_GET_TERRITORY 拉取远程快照。
+   * honor 为 UserData.AlBuildDailyHonor（当日联盟建造荣誉，分满撤回闸）；无角色或取不到 ServerId 返回 null。
+   * @returns {{serverId:number,honor:number,buildings:Array<{typeId:number,state:number,x:number,y:number,serverId:number}>|null}|null}
+   */
+  allianceBuild() {
+    var u = userData();
+    if (!u) return null;
+    var serverId = Number(u.ServerId) || 0;
+    if (!(serverId > 0)) return null;
+    var honor = 0;
+    try {
+      var rawHonor = Number(u.AlBuildDailyHonor);
+      if (isFinite(rawHonor)) honor = rawHonor;
+    } catch (e) {
+      // 荣誉读不到按 0 处理（不触发分满撤回）
+    }
+    var a = u.Alliance;
+    var td = a && a.territoryData;
+    var buildings = null;
+    if (
+      td &&
+      typeof td.getTerritoryItemIdArrByType === 'function' &&
+      typeof td.getTerritoryItemDataById === 'function'
+    ) {
+      try {
+        var ids = td.getTerritoryItemIdArrByType(2);
+        if (Array.isArray(ids)) {
+          buildings = [];
+          for (var i = 0; i < ids.length; i++) {
+            var it = td.getTerritoryItemDataById(ids[i]);
+            if (!it) continue;
+            var pt = it.point || {};
+            buildings.push({
+              typeId: Number(it._id) || 0,
+              state: Number(it.State) || 0,
+              x: Number(pt.x) || 0,
+              y: Number(pt.y) || 0,
+              serverId: Number(it.Sid) || 0,
+            });
+          }
+        }
+      } catch (e) {
+        buildings = null;
+      }
+    }
+    return { serverId: serverId, honor: honor, buildings: buildings };
+  },
+  /**
    * 功能开关位只读查询（UserData.FunctionOn(FunctionKey 字符串名)，枚举定义在 GameDefine）。
    * 典型用法：捐遗迹前查 Relic_upgrade_time（查不到/未开返回 false，宁可不捐）。
    * @param {string} key FunctionKey 成员名
@@ -2804,6 +2855,42 @@ export const gameData = {
       return x > 0 && y > 0 ? { x: x, y: y } : null;
     }
     return null;
+  },
+  /**
+   * 猛犸突袭「当前有没有场次」的零发包权威态投影（与游戏世界图 BOSS 节点显隐判据同源）。
+   * 源码锚点 CQ26DBWorldNode.updateUI 逐字：节点仅在
+   *   `getTowerInfo(DEFENSE_BOSS).status > PBEnumSeriesFrostTowerStatus_NOT_OPEN` **且**
+   *   `defenseBossData.turnStatus ∉ {None, Over}` 时显示；游戏随后只在点开该面板才发 2171。
+   * 两路内存源：
+   *   `ctrl.defenseBossData.turnStatus`（ICQ26DefenseBossStatus 0..5，由 push 22031 onPushInfoChange 维护）；
+   *   `ctrl.info.towerInfoList[towerId=2].status`（PBEnumSeriesFrostTowerStatus 0..4，由 22002/22003/22008 维护，
+   *   22031 的 updateTempInfo 也会增量合并）。
+   * 报文实证 12-25 录制：无场次期 22002 push 里 towerId=2 为 `status:1`（NOT_OPEN）、22031 push
+   *   `turnStatus:0`，同窗 2171 空请求被服务器按 s=3/common_159995 硬拒。
+   * @returns {{turnStatus:number,towerStatus:number}|null} turnStatus∈0..5；towerStatus=-1 表示 info 里
+   *   尚无该塔条目（INIT 未达，无从判定）；控制器/defenseBossData 不可用回 **null**（调用方降级为直接读 2171）
+   */
+  cq26DbTurnState() {
+    var p = this._cq26();
+    var ctrl = p ? p.ctrl : null;
+    var db = ctrl ? ctrl.defenseBossData : null;
+    if (!db) return null;
+    var ts = Number(db.turnStatus);
+    if (!(ts >= 0 && ts <= 5)) ts = 0;
+    var tw = -1;
+    var info = ctrl.info;
+    var list = info ? info.towerInfoList : null;
+    if (Array.isArray(list)) {
+      for (var i = 0; i < list.length; i++) {
+        var t = list[i];
+        if (!t || Number(t.towerId) !== 2) continue;
+        var st = Number(t.status);
+        if (st >= 0 && st <= 4) tw = st;
+        break;
+      }
+    }
+    // 刻意新建标量对象、不外泄游戏 defenseBossData/info 引用（同 cq26DbTowerPos 口径）
+    return { turnStatus: ts, towerStatus: tw };
   },
   /**
    * 猛犸突袭「波次奖励」配置行投影（`series_frost_monsterReward`，只取 id/wave 两列）。
