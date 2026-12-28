@@ -25,9 +25,16 @@
 
 启用后（`reactor` 门控：base/world 两地图，不声明 kinds 即各图通用，`offInCombat:false` 战斗模式不受影响，秘境 pab 由框架隔离规则自动拦下）：
 
+0. **原生门控退位**（`ensureHosting` → `gatherPreset.nativeOpen()`，2026-12-28 事故修复）：
+   门卫每轮先读**不经补丁**的原生门控真值（原型原始 getter，被 `open()` 补丁后从登记表取原描述符再调；
+   判据不可读 fail-safe 返回 true）。军级≥10 的账号服务器本就托管采集编队，本地托管无收益、纯风险
+   （曾把 VIP10 账号的服务器编队覆盖成空槽并被原生保存通道回传），整组退位：不打补丁、不拦截、不回放，
+   只留巡检观察（换号/门控回落可自动恢复托管）。
 1. **页签解锁**（`gatherPreset.open()`）：只把原型 getter `gatherPresetMarchOpen` 补丁为恒 `true`
    （保存原描述符，`pause` 对称还原；已打补丁幂等跳过，游戏模块重载后 getter 复原由巡检自愈重打）。
    `gatherPresetMarchBattleOpen` 保持游戏原生语义（`open && useGatherMarch`），避免影响资源点攻击的预设选择。
+   **拦截器实例身份自检**：保存/开关/图标三个拦截挂在实例方法上，控制器重建（换线/重连）后旧句柄失联，
+   巡检每轮核对 wrapper 标记还在当前实例上，失联即重装（旧版 `if (restore) return` 会永久裸奔）。
 2. **槽位补齐**（`gatherPreset.inject()`）：`_MarchList` 补空槽位至原生 `getPresetMarchCount(GATHER)`
    （缺失回退 8），`_formationList/_formationV2List` 同步补齐。
    空槽形状 = `{icon:0, _Armys:[], _HeroIds:[], _extraArmy:[]}` + 三个只读 getter（`Armys/HeroIds/extraArmy`）。
@@ -41,19 +48,24 @@
      `{armyId,armyNum}` 转 `[{ArmyId,Pos:REPLENISH_POS_ID(30),Num,heroCap:0}]`）；
    - `formation/formationV2` 同时写回 `_formationList/_formationV2List`（battle.js `readPreset` 与游戏
      `getFormationByIndex/getFormationV2ByIndex` 同源）；
-   - 复刻游戏成功表现：`ui.toast(l10n.text('march_queue_presets_012'))` + 调用游戏原第 4 参回调（关面板）。
+   - 复刻保存成功表现：`ui.toast('编队已保存（仅本机扩展，不上服务器）')` + 调用游戏原第 4 参回调（关面板）。
+     不沿用游戏原生成功文案 `march_queue_presets_012`——那句话语义是「已保存到服务器」，对本地托管是误导。
 3b. **「采集队列出征时开启」开关旁路**（`gatherPreset.interceptUseGather()`）：原实现发
    `USE_EXTEND_PRE_MARCH` pbv2，低军级服务器回「数据错误」（实测）；旁路后只本地写 `useGatherMarch`
    并触发游戏回调，值持久化、登录回放。
 3c. **编队类型图标旁路**（`gatherPreset.interceptIcon()`）：签名实证（tools/warhall-icon-probe.devtools.js
    v8 探针）`requestSavePreMarchIcon(type,index,icon)` 三个**字符串**实参；`type==="1"`（采集）时服务器回
    `param error`，旁路为本地写 `slot.icon` + 持久化 + 刷新面板；其他 type 原样透传（战斗编队图标保存不受影响）。
-4. **回放**：`run` 启动时与每次保存后 `applyLocalToGame()`——本地 slots → `applyLocal` 整表替换 + `inject` 补齐；
+4. **回放（按索引合并，绝不截断）**：`run` 启动时与每次保存后 `applyLocalToGame()`——本地 slots 经
+   `applyLocal` **只覆盖本地确实托管（非 null）的槽位**，null 槽位保留游戏侧现值（服务器下发的编队不得被
+   本地更短的表整表替换——旧版 `length=0` 重建曾把 VIP10 账号服务器编队清成空槽）；列表长度只增不减。
    槽位形状/补位转换统一走 `slotFromStored`，`formation/formationV2` 同步写回阵型两表；
    机甲条目按 ARMY 表 `mecha_id` 反推 `isMecha/mechaId`（与游戏 `PresetMarchData.PreMarch.UpdateData`
    同口径——保存请求体只有 `{pos,armyId,num,heroCap}`；缺失时 `PresetMarchItem.InitHeroAndArmys`
    会按普通兵查持有量（机甲恒 0）而把整槽机甲静默丢弃）；
-   `null` 槽位以空槽对象填充（`PresetMarchItem` 渲染直读 `slot.Armys`，列表内不得留 `null`）。
+   托管开始前先记**服务器原表快照**（`pristine`：槽位数组浅引用 + 阵型两表），pause/退位时**先还原原表再还原
+   拦截**（顺序不能反：拦截还原后原生保存通道即开，内存若仍是本地空槽表，一次保存就把空表传上服务器）；
+   服务器推送（`PushPresetMarchData`）造成指纹漂移时，先更新快照再重放托管数据（快照始终跟服务器最新值）。
    巡检按「槽位内容 + 阵型表」指纹检测漂移：服务器推送（`PushPresetMarchData → updatePresetMarchData`
    整体重置列表）或面板重建后自动重放本地托管数据与 `useGather`（回放后同步刷新指纹，避免自我循环）。
 5. **面板刷新**：巡检（5s）扫描 Home 场景树找 `PresetMarchNode`（`cc.js.getClassName` 口径），
@@ -79,7 +91,9 @@ gatherPreset.isUseGather()         // boolean
 gatherPreset.setUseGather(v)        // 本地直写开关（登录回放）
 gatherPreset.interceptIcon(cb)      // cb(index, icon)；图标保存旁路（type="1"）；{ok, restore()}
 gatherPreset.setSlotIcon(index, icon) // 本地直写槽位图标
-gatherPreset.applyLocal(list)  // 整表替换 _MarchList（null→空槽对象）
+gatherPreset.nativeOpen()     // boolean：原生门控真值（军级≥10 判据，不经补丁；判据不可读 fail-safe 为 true）
+gatherPreset.applyLocal(list) // 按索引合并托管槽位（null 槽位不动，列表只增不减）
+gatherPreset.applyServer(l, f) // 整表还原服务器原表快照（pause/退位用；含阵型两表）
 gatherPreset.PRESET_TYPE_GATHER // 1
 gatherPreset.GATHER_SLOT_COUNT  // 8（兜底）
 ```
@@ -98,8 +112,9 @@ gatherPreset.GATHER_SLOT_COUNT  // 8（兜底）
 
 - 保存成功后的「关面板」依赖游戏原回调（拦截前方法的第 4 参）；若游戏改版把 CloseUI 移出回调，面板将停留原地（数据仍已保存）；
 - 游戏侧「更换/替换编队」弹确认框（`onReplaceClick`）走 `ShowView` 后回调 `onSaveClick`，链路同保存，无需单独适配；
-- 本地存储是唯一真源：巡检发现游戏数据指纹（槽位内容 + 阵型表）漂移即重放本地编队覆盖——
-  服务器 `PushPresetMarchData` 重置、面板重建、外部直接改内存都会被纠正；要改编队须走面板保存（本 feat 旁路）；
+- 本地存储只对「托管槽位」是真源：巡检发现游戏数据指纹（槽位内容 + 阵型表）漂移即按索引合并重放——
+  服务器 `PushPresetMarchData` 重置、面板重建会被纠正回本地值，但**未托管槽位与列表长度不动**；
+  要改编队须走面板保存（本 feat 旁路）；军级≥10 的账号整个托管体系退位，服务器数据权威；
 - 若游戏某版本改掉 `PresetMarchNode` 类名或 `requestSavePresetMarchData` 方法名，补丁会静默降级
   （`gatherPreset.controller()===null` → install 失败；`save-method-missing` → 仅 warn），需用 `tools/warhall-preset-probe*.devtools.js` 重新取证。
 

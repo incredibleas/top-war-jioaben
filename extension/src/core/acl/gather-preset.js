@@ -11,6 +11,8 @@
  *     服务器硬校验军级，军10 以下返回「等级不足」——客户端无法绕过（实测）。
  *
  * 本切片只提供原语（不碰游戏写接口，compliance：只读 + 本地内存注入）：
+ *   ⓪ nativeOpen() —— 原生门控真值（不经补丁）：军级≥10 的账号本就开放，调用方据此整组退位，
+ *      绝不旁路一个真实开放的功能（曾因此把 VIP10 账号的服务器编队覆盖成空槽）；
  *   ① open()     —— 原型 getter gatherPresetMarchOpen 补丁，页签开放（幂等，返回对称还原函数）；
  *      只补页签判据一个 getter：gatherPresetMarchBattleOpen 保持游戏原生语义（open && useGatherMarch），
  *      否则资源点攻击弹窗会在开关关闭时仍选采集预设；
@@ -185,13 +187,43 @@ function isSlotEmpty(slot) {
 export const gatherPreset = {
   /** @returns {object|null} PresetMarchController 单例（缺失为 null，调用方据此降级） */
   controller: presetCtl,
-  /** @returns {boolean} 采集编队当前是否被客户端门控（页签可见性真相） */
+  /** @returns {boolean} 采集编队当前是否被客户端门控（页签可见性真相，含补丁后的值） */
   isOpen() {
     var pm = presetCtl();
     try {
       return !!(pm && pm.gatherPresetMarchOpen);
     } catch (e) {
       return false;
+    }
+  },
+  /**
+   * 原生门控真值（UserData.VipLevel >= _gatherConfig[0]，不经任何补丁）：
+   * 直接调原型上的原始 getter；已被 open() 补丁时从登记表取原描述符再调。
+   * 判据不可读（getter 缺失/抛错/登记丢失）时返回 true——该档账号服务器本就托管编队，
+   * 宁可不托管也不能旁路一个真实开放的功能（数据安全优先，fail-safe 到退位）。
+   * @returns {boolean}
+   */
+  nativeOpen() {
+    var pm = presetCtl();
+    if (!pm) return false;
+    var readOrig = function (d) {
+      try {
+        return !!d.get.call(pm);
+      } catch (e) {
+        return true;
+      }
+    };
+    try {
+      var proto = Object.getPrototypeOf(pm);
+      var d = Object.getOwnPropertyDescriptor(proto, 'gatherPresetMarchOpen');
+      if (!d || typeof d.get !== 'function') return true;
+      if (d.get.__pccPatched) {
+        var saved = proto[PATCH_KEY] && proto[PATCH_KEY]['gatherPresetMarchOpen'];
+        return saved && typeof saved.get === 'function' ? readOrig(saved) : true;
+      }
+      return readOrig(d);
+    } catch (e) {
+      return true;
     }
   },
   /**
@@ -393,18 +425,41 @@ export const gatherPreset = {
     };
   },
   /**
-   * 把本地托管的一份采集编队写回 _gatherPresetMarchData（登录/启动时恢复用）。
-   * 只重写列表内容，不扩容、不新增槽位（槽位由 inject() 补齐）。
-   * 空项（null）以空槽位对象填充——游戏 PresetMarchItem 渲染直接读 `slot.Armys`，列表里不得有 null。
-   * @param {Array<object|null>} list 服务器/本地保存口径的槽位数组
+   * 把本地托管槽位按索引合并进 _MarchList（登录/启动/保存后回放）。
+   * 只覆盖本地确实托管（非 null）的槽位；null 槽位保留游戏侧现值，列表长度只增不减——
+   * 整表替换曾把服务器下发的编队截断成空槽（VIP10 账号实测丢数据），此路径必须合并。
+   * 新写入的槽位对象形状由调用方（slotFromStored）保证，列表内不得出现 null。
+   * @param {Array<object|null>} list 本地保存口径的槽位数组
    * @returns {boolean}
    */
   applyLocal(list) {
     var d = this.data();
     if (!d || !Array.isArray(d._MarchList) || !Array.isArray(list)) return false;
-    d._MarchList.length = 0;
+    var ml = d._MarchList;
     for (var i = 0; i < list.length; i++) {
-      d._MarchList.push(list[i] || emptySlot());
+      if (list[i] == null) continue;
+      while (ml.length <= i) ml.push(emptySlot());
+      ml[i] = list[i];
+    }
+    return true;
+  },
+  /**
+   * 整表写回服务器口径快照（pause/原生门控开放退位时还原内存）。与 applyLocal 相反：
+   * 这是「放弃本地托管、回到游戏原生数据」的出口，只接受快照里已有的完整列表。
+   * @param {Array<object>} list 快照槽位数组（元素为原槽位对象引用）
+   * @param {Array<[number,number]>} [forms] 阵型两表快照（formations() 同序）
+   * @returns {boolean}
+   */
+  applyServer(list, forms) {
+    var d = this.data();
+    if (!d || !Array.isArray(d._MarchList) || !Array.isArray(list)) return false;
+    d._MarchList.length = 0;
+    for (var i = 0; i < list.length; i++) d._MarchList.push(list[i] || emptySlot());
+    if (Array.isArray(forms)) {
+      for (var j = 0; j < forms.length; j++) {
+        var f = forms[j] || [0, 0];
+        this.setFormation(j, Number(f[0]) || 0, Number(f[1]) || 0);
+      }
     }
     return true;
   },
