@@ -81,6 +81,8 @@ export function buildDiamondStatus(d) {
  * 一个分组下的字段全被隐藏时，其 .pc-fsec 小标题一起收起；可折叠子分组的字段包在 .pc-fsec-body 里，
  * 不是标题的弟弟元素，故保守当「有内容」不收标题。
  * showIf 抛错按**可见**处理：宁可多显一行，也静默不掉用户能改的字段。
+ * 顺带回写可折叠头摘要（fd.secSummary，data-secsum 标记）：摘要文本在 buildFieldsHTML 一次性渲染，
+ *   不随 cfg 变更自更新，借本函数的同一触发时机（change 委托/刷新一拍/展开补核）就地刷新。
  * @param {Element} root 扫描范围（整个面板）
  */
 export function refreshFieldVisibility(root) {
@@ -121,6 +123,22 @@ export function refreshFieldVisibility(root) {
       } // 无条件字段或还有未隐的条件字段
     }
     head.hidden = !visible;
+  });
+  // 折叠头摘要随当前 cfg 回写（开/关、计数）：抛错保持原文案不动，不把摘要刷成空迷惑用户
+  root.querySelectorAll('[data-secsum]').forEach((el) => {
+    const f = findFeature(el.dataset.secsumfid);
+    if (!f) return;
+    const fd = f.fields.find(
+      (x) => x.section === el.dataset.secsum && typeof x.secSummary === 'function',
+    );
+    if (!fd) return;
+    let s;
+    try {
+      s = String(fd.secSummary(configs[f.id], f.id) || '');
+    } catch (e) {
+      return;
+    }
+    if (el.textContent !== s) el.textContent = s;
   });
 }
 

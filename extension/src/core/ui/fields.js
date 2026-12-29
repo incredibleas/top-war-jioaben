@@ -106,12 +106,16 @@ export function buildFieldsHTML(fid, f) {
         // 可折叠子分组（如卡车拦截「拦截判定」）：标题行带箭头可点，其后字段包进 .pc-fsec-body（secCollapsed 默认收起）
         const collapsed =
           typeof fd.secCollapsed === 'function' ? !!fd.secCollapsed(c) : !!fd.secCollapsed;
-        // fd.secSummary(cfg) 可选：折叠头右侧的计数摘要（如「4/4」），收起时也能一眼看到现状
-        const summary =
-          typeof fd.secSummary === 'function' ? String(fd.secSummary(c, fid) || '') : '';
+        // fd.secSummary(cfg) 可选：折叠头右侧的计数摘要（如「4/4」），收起时也能一眼看到现状。
+        //   声明了 secSummary 就固定渲染摘要 span（哪怕当前为空）并带 data-secsum 标记，
+        //   由 refreshFieldVisibility 随 cfg 就地回写——渲染是一次性的，不标记则勾选变更后摘要失真。
+        const hasSummary = typeof fd.secSummary === 'function';
+        const summary = hasSummary ? String(fd.secSummary(c, fid) || '') : '';
         out.push(
           `<button type="button" class="pc-fsec pc-fsectoggle${collapsed ? '' : ' open'}" aria-expanded="${collapsed ? 'false' : 'true'}"><span class="pc-fsecchev">▶</span><span>${fd.section}</span>${
-            summary ? `<span class="pc-fsecsum">${escAttr(summary)}</span>` : ''
+            hasSummary
+              ? `<span class="pc-fsecsum" data-secsum="${escAttr(fd.section)}" data-secsumfid="${fid}">${escAttr(summary)}</span>`
+              : ''
           }</button>`,
         );
         out.push(`<div class="pc-fsec-body"${collapsed ? ' hidden' : ''}>`);
