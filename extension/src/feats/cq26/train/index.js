@@ -1085,7 +1085,7 @@ var rewardNameCache = null;
  * 从游戏「奖励列表」提取雪原列车可掠物品（itemId 有序去重）：
  *   data_config[REWARD_PREVIEW_CFG] → REWARD 行键 → gameData.rewardItems(id) 的道具清单（.id=itemId、.name=未译 loc 键）。
  *   口径同游戏侧 CQ26TransportData.getPreviewRewardItems（面板奖励预览同源）。表读不到则回 TRAIN_ITEM_POOL 兑底。
- *   顺带回填 rewardNameCache（itemId→展示名），供面板 sortlist resolve 使用。
+ *   顺带回填 rewardNameCache（itemId→展示名），供面板清单 resolve 使用。
  * @returns {number[]} 可掠奖池的 itemId 列表（读不到时回录兑底池）
  */
 function rewardPoolIds() {
@@ -1114,7 +1114,7 @@ function rewardPoolIds() {
 }
 
 /**
- * 面板 sortlist resolve：优先用奖励列表解析出的名称（可展示 ITEM_NAMES 未登记项），回退 item.sortResolve。
+ * 面板清单 resolve：优先用奖励列表解析出的名称（可展示 ITEM_NAMES 未登记项），回退 item.sortResolve。
  * @param {number|string} itemId 道具 id
  * @returns {Array<{id:number,name:string}>|null}
  */
@@ -1900,6 +1900,7 @@ function buildFields() {
       type: 'checkbox',
       section: '自动上车',
       label: '窗内自动上车',
+      hint: '开=上车窗口内自动按下方预设派兵上车；上车后驻留到窗口结束',
       secCollapsible: true,
       secCollapsed: true,
       secSummary: function (c) {
@@ -1920,6 +1921,7 @@ function buildFields() {
       type: 'checkbox',
       section: '窗内刷奖',
       label: '上车后窗内自动刷奖',
+      hint: '首刷免费，其后每次 100 钻，第 6 刷必出传奇；命中或触顶即停。',
       secCollapsible: true,
       secCollapsed: true,
       secSummary: function (c) {
@@ -1928,11 +1930,14 @@ function buildFields() {
         return (GRADE_LABELS[c.refreshGrade] || '不限') + ' · 物品' + n + ' · 开';
       },
     },
+    // 折叠体内按「命中条件 / 停止条件」两个语义块重排（原 _refreshNote 长段拆散各归其主），
+    // 小标题走 note+cls:'pc-fsubhead'（虚线分隔+字阶 base，见 panel-css .pc-fnote.pc-fsubhead）
     {
-      key: '_refreshNote',
+      key: '_refreshHitHead',
       type: 'note',
+      cls: 'pc-fsubhead',
       section: '窗内刷奖',
-      text: '首刷免费，其后每次 100 钻，第 6 刷必出传奇；命中即停。目标=品级与关键物品「且」关系（只设一条则只判该条；全空=不刷）。18:00 发车前 1 分钟留边即停。「关键物品」清单不依赖开关，可随时用「＋添加物品」预先配置。',
+      text: '命中条件',
     },
     {
       key: 'refreshGrade',
@@ -1946,30 +1951,39 @@ function buildFields() {
     },
     {
       key: 'refreshItems',
-      type: 'picklist',
+      type: 'dynlist',
       section: '窗内刷奖',
-      label: '关键物品（池内含任一即命中）',
-      hint: '候选取自奖励预览 ∪ 游戏配置实证全集；与拦截「关注物品」各自独立。清单为空=只按品级判定。',
+      label: '关键物品',
+      addNoun: '物品',
+      hint: '池内含任一即命中；与品级为「且」：只设一条则只判该条，全空=不刷。候选取自奖励预览 ∪ 游戏配置实证全集，与拦截「关注物品」各自独立；清单不依赖开关，可随时预先配置。',
       resolve: lootItemResolve,
       all: refreshCandidateIds,
+      common: TRAIN_ITEM_POOL,
+    },
+    {
+      key: '_refreshStopHead',
+      type: 'note',
+      cls: 'pc-fsubhead',
+      section: '窗内刷奖',
+      text: '停止条件',
     },
     {
       key: 'refreshDiamondCap',
       type: 'number',
       section: '窗内刷奖',
-      label: '今日耗钻上限（累计）',
+      label: '耗钻上限',
       min: 0,
       step: 50,
-      topHint: '跨页面重载累计；余额闸只看钻石本体（背包未开封的钻石道具不算）',
     },
     {
       key: 'refreshMax',
       type: 'number',
       section: '窗内刷奖',
-      label: '今日刷新次数上限',
+      label: '刷新上限',
       min: 1,
       max: 30,
       step: 1,
+      hint: '两项上限均按今日计；耗钻跨页面重载累计，余额闸只看钻石本体（背包未开封道具不算）；18:00 发车前 1 分钟留边即停。',
     },
     {
       key: 'lootEnabled',
@@ -2005,7 +2019,7 @@ function buildFields() {
       min: 1,
       max: 100,
       step: 1,
-      topHint: '只打已被推进过的车',
+      hint: '只打已被推进过的车（防抢别人正在打的头车）',
     },
     {
       key: 'lootPollSec',
@@ -2015,14 +2029,16 @@ function buildFields() {
       min: 15,
       max: 600,
       step: 5,
-      topHint: '行驶段重扫可掠列表的节奏，默认 90',
+      hint: '行驶段重扫可掠列表的节奏，默认 90',
     },
     {
       key: 'lootItems',
-      type: 'picklist',
+      type: 'dynlist',
       section: '自动拦截',
-      label: '关注物品（池内含这些才打）',
-      hint: '候选取自游戏奖励预览；用「＋添加物品」加入关注，奖池命中任一即打；清单为空=不拦。',
+      label: '关注物品',
+      addNoun: '物品',
+      hint: '候选取自游戏奖励预览；池内含关注物品任一则打；清单为空=不拦。',
+      common: TRAIN_ITEM_POOL,
       resolve: lootItemResolve,
       all: rewardPoolIds,
     },
@@ -2047,7 +2063,7 @@ function buildFields() {
 }
 
 /**
- * picklist id 数组归一：只留正整数、保序去重；非数组回 []。
+ * dynlist id 数组归一：只留正整数、保序去重；非数组回 []。
  * @param {Array<string|number>} arr cfg 中的原始 id 数组
  * @returns {number[]}
  */
@@ -2074,11 +2090,11 @@ function normalizeCfg(c) {
     lootEnabled: !!c.lootEnabled,
     lootPreset: Math.min(8, Math.max(1, Number(c.lootPreset) || 1)),
     maxPercent: Math.min(100, Math.max(1, Number(c.maxPercent) || 95)),
-    // picklist：cfg.lootItems 即「已添加」id 数组，MCFG 只做正整数去重保序（供 matchWatchedItem 直接消费）
+    // dynlist：cfg.lootItems 即「已添加」id 数组，MCFG 只做正整数去重保序（供 matchWatchedItem 直接消费）
     lootItems: dedupeIds(c.lootItems),
     settleEnabled: c.settleEnabled !== false,
     lootPollMs: Math.min(600, Math.max(15, Number(c.lootPollSec) || 90)) * 1000,
-    // 窗内刷奖：与 lootItems 同套 picklist 归一，两份清单互相独立
+    // 窗内刷奖：与 lootItems 同套 dynlist 归一，两份清单互相独立
     refreshEnabled: !!c.refreshEnabled,
     refreshGrade: Math.min(5, Math.max(0, Number(c.refreshGrade) || 0)),
     refreshItems: dedupeIds(c.refreshItems),

@@ -588,10 +588,10 @@ reactor.register({
     {
       key: 'friends',
       label: '好友清单',
-      type: 'uidlist',
+      type: 'dynlist',
       max: LIKE_DAILY_MAX,
-      placeholder: '请输入玩家UID',
       hint: '每天 0 点重置后按清单逐个点赞，每日共 ' + LIKE_DAILY_MAX + ' 次、间隔 5 秒',
+      uidItem: '好友',
     },
     {
       key: 'todayLike',

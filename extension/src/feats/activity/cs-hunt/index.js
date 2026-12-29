@@ -114,7 +114,7 @@ function isMain(cfg) {
  * 角色池归一：只留合法 uid（Int64 一律字符串，禁 Number 化）且**已勾选**的行（行 .on===false 不入池；
  *   存量无 on 视为已勾，向后兼容），去重，保留面板行序。未勾行在归一处即被剔除，
  *   下游两条消费链（队长审批入队 poolSet / 陪跑找队 #joinTeam）同时生效。
- * @param {*} raw uidlist 面板原值 `[{uid,name,on}]`
+ * @param {*} raw dynlist uid 档面板原值 `[{uid,name,on}]`
  * @returns {Array<{uid:string, name:string}>}
  */
 function sanitizePool(raw) {
@@ -137,13 +137,13 @@ function sanitizePool(raw) {
 }
 
 /**
- * sortlist → 生效有序 id 数组：按拖拽 order 序（下标即优先级）剔除 off（未勾选）项，剔非法、去重。
+ * dynlist·sortable 清单 → 生效有序 id 数组：按拖拽 order 序（下标即优先级）剔除 off（未勾选）项，剔非法、去重。
  *   面板 cfg[key]=order 全量、cfg[offKey]=off 未勾项；引擎只吃「已勾选且按优先级排好」的结果（幂等：二次归一不变）。
  * @param {*} order cfg[key]（拖拽序 id 数组）
  * @param {*} off cfg[offKey]（未勾选 id 数组）
  * @returns {number[]} 生效 id（保留优先级序）
  */
-function activeSortlist(order, off) {
+function activeOrderedIds(order, off) {
   var offSet = new Set((Array.isArray(off) ? off : []).map(String));
   var arr = Array.isArray(order) ? order : [];
   var out = [];
@@ -222,15 +222,16 @@ function luckyFieldKey(sceneKey) {
  * 幸运池面板字段（用户口径 2026-10-17）：幸运降临只在「这次我最大」(rollDice) 场景使用，
  *   故只渲染 rollDice 一组奖励清单（不再折叠、不再列其余场景）。清单内道具 = 掷骰中奖奖励命中时先 7551 用幸运 ×2；
  *   清单为空 = 本局不用幸运。背包剩余幸运的溢出兜底由「科技使用策略·末回合清空」无脑用掉，不在本面板范围。
- *   交互同雪原列车「关注物品」（type:'picklist'：＋添加物品 / × 移除，cfg 即 id 数组）。
+ *   交互同雪原列车「关注物品」（type:'dynlist'：通栏「＋ 添加物品」开候选弹层连加 / × 移除，cfg 即 id 数组）。
  * @type {Array<object>}
  */
 var LUCKY_ROLL = EVENT_TYPE.ROLL_DICE;
 var luckyFields = [
   {
     key: luckyFieldKey(LUCKY_ROLL),
-    type: 'picklist',
+    type: 'dynlist',
     label: '这次我最大',
+    addNoun: '物品',
     section: '幸运触发物品',
     all: function () {
       return poolForScene(LUCKY_ROLL).map(function (x) {
@@ -354,7 +355,7 @@ function sanitizePreset(raw) {
 
 /**
  * 面板配置 → 运行时配置（toModuleCfg 与 configure 共用同一份归一化，防两处口径漂移）。
- *   事件/技能全项默认自动（无布尔开关），此处只归一「玩法模式/组队/出兵/飞船总开关/两个 sortlist」。
+ *   事件/技能全项默认自动（无布尔开关），此处只归一「玩法模式/组队/出兵/飞船总开关/两个 sortable 清单」。
  * @param {object} raw 面板 configs 快照
  * @returns {object} 归一化模块配置
  */
@@ -394,7 +395,7 @@ function normalize(raw) {
       );
       return p ? [p] : [];
     })(),
-    skillPool: activeSortlist(raw.skillPool, []),
+    skillPool: activeOrderedIds(raw.skillPool, []),
     // 幸运池：用户口径只保留 rollDice 一组勾选（其余场景勾选已废弃、即便旧存档残留也不读；引擎 #tryLucky 亦只认 rollDice）
     luckyRewards: (function () {
       var m = {};
@@ -900,15 +901,14 @@ reactor.register({
     },
     {
       key: 'rolePool',
-      type: 'uidlist',
+      type: 'dynlist',
       label: '指定队员/队长名单',
       section: '组队',
       showIf: manualOnly,
       max: 100,
-      itemLabel: '玩家',
-      itemCheck: true,
-      placeholder: '请输入玩家UID',
+      rowCheck: true,
       hint: '勾选的玩家才入池：主跑按池内名单审批入队申请；陪跑只申请加入池内成员创建的未满队；全不勾=陪跑不主动找队。',
+      uidItem: '玩家',
     },
     {
       key: 'rejectOutsidePool',
@@ -944,8 +944,9 @@ reactor.register({
     },
     {
       key: 'skillPool',
-      type: 'sortlist',
-      label: '科技池（拖拽优先级，越靠上越优先）',
+      type: 'dynlist',
+      sortable: true,
+      label: '科技池',
       section: '事件与科技',
       all: function () {
         return SKILL_GROUP_IDS;

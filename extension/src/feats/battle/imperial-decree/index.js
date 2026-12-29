@@ -521,11 +521,10 @@ reactor.register({
     {
       key: 'consuls',
       label: '执政官名单',
-      itemLabel: '执政官',
-      type: 'uidlist',
+      type: 'dynlist',
       max: 10,
-      placeholder: '请输入玩家UID',
       hint: '仅名单内玩家 @我 发送 X:Y #N（坐标+战斗预设号）才会奉旨出征',
+      uidItem: '执政官',
     },
   ],
   // 面板值经 toModuleCfg 透传给 configure（同 player-like 口径）：漏传则运行时名单永远为空
