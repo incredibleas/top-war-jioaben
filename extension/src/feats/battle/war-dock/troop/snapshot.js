@@ -115,6 +115,35 @@ function protectOf(slots) {
 }
 
 /**
+ * 训练落兵空间（全图共享口径）：按原生同款反复选点（occ 随 ARMY 占地追加），选不出即止。
+ * 返回 null=「够」（达到上限）或来源缺失；返回数字=当前可落兵的确切格数。
+ * @param {object|null} camps 可训规格的 camp.forArmy 快照
+ * @param {number} armyId 落兵规格 id
+ * @param {number} limit 计数上限（缺口+余量；达到即认为空间不构成约束）
+ * @returns {number|null}
+ */
+function placeCapacity(camps, armyId, limit) {
+  if (!camps || !camps.ready || !(Number(armyId) > 0) || !(limit > 0)) return null;
+  var list = Array.isArray(camps.list) ? camps.list : [];
+  var pos = 0;
+  for (var i = 0; i < list.length; i++) {
+    var cpos = list[i] ? Number(list[i].pos) : 0;
+    if (cpos > 0) {
+      pos = cpos;
+      break;
+    }
+  }
+  if (!(pos > 0)) return null;
+  var occ = [];
+  var n = 0;
+  while (n < limit) {
+    if (!camp.freePos(pos, armyId, occ)) break;
+    n++;
+  }
+  return n < limit ? n : null;
+}
+
+/**
  * 装配补员试算快照。
  * @param {{id:string, ref:number, target:number}} slot 目标兵种槽
  * @param {Array<object>} slots 全部坞槽（跨槽保护）
@@ -217,6 +246,16 @@ export function gatherPlanSnapshot(slot, slots, cap, routes, now) {
     };
   }
 
+  // 训练落兵空间：目标规格营地优先，无营地的改探下级营地（合兵链练兵同样占格）；
+  // 上限=实际缺口+100，达到上限视为空间不构成约束（null）
+  var placeGap = Math.max(
+    0,
+    Math.max(0, Number(slot && slot.target) || 0) - st.combat - st.producing,
+  );
+  var placeCamps = camps && camps.ready ? camps : lowerCamps;
+  var placeArmy =
+    camps && camps.ready ? armyId : merge && Number(merge.srcArmyId) > 0 ? merge.srcArmyId : 0;
+
   return {
     // 场景闸与用户开关分开：无双只裁运行时路由，不写配置，离开后自动恢复
     sceneGate: sceneGate(worldState.current()),
@@ -252,6 +291,7 @@ export function gatherPlanSnapshot(slot, slots, cap, routes, now) {
     capability: !!cap,
     camps: camps,
     lowerCamps: lowerCamps,
+    placeCap: placeCapacity(placeCamps, placeArmy, placeGap + 100),
     thor: thor,
     merge: merge,
     heal: heal,

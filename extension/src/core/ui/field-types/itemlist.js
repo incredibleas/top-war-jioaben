@@ -54,6 +54,8 @@ function orderPoolItems(arr, order) {
  *   置灰的勾选渲染为未勾+禁选（存储里的陈旧值不生效也不展示）。行灰化（pc-irowoff）在可用渠道全部关时才生效。
  *   排版：[拖拽手柄][序号] [主勾选] [名称] [数字输入] [第二渠道勾选]（数量紧跟名称、渠道勾选居右成列）。
  * `fd.sortable`（配 fd.orderKey）时每行行首多一个拖拽手柄 + 序号，展示序按 order 排（下标即优先级，越靠前越先拾）。
+ * `fd.pickMode` 时改为动态添加交互（同 picklist）：只渲染已登记且 on!==0 的行，主勾选换成 × 移除，
+ *   底部「＋添加物品」下拉（候选 = 池 − 已添加）；未添加 = 不参与。可与 sortable/orderKey 组合（优先级=行序）。
  * `fd.chkTitle` 定制主勾选的 title（缺省「是否自动拾取」；非拾取用途的清单——如矿区盗采/协助——必须覆盖，避免误导）。
  * `cap>0` 表示游戏**自身已有一道硬上限**（如秘境道具的 ITEM.para1_v1）：上限直接体现在输入框上——空框 placeholder
  *   显示 cap、输入框带 max/data-cap，超过 cap 的值在渲染时就回落为 cap（与 mountItemList 的 change 修正同口径）。
@@ -83,6 +85,10 @@ function itemListInnerHTML(items, state, fd, order, cfgForSummary, fid) {
   // fd.defaultOff：未登记项默认**不勾**（on=0）而非默认勾（on=1）——白名单类「全不勾=全领/不过滤」语义用；
   //   缺省 false 保持既有清单（秘境/矿区/密所）默认全勾行为不变。
   const defaultOff = !!(fd && fd.defaultOff);
+  // fd.pickMode：动态添加模式（同 picklist 交互，但保留本类型的全部列与拖拽序）——
+  //   行集 = 已登记且 on!==0 的项，主勾选换成 × 移除，底部「＋添加物品」下拉（候选 = 池 − 已添加）；
+  //   未添加 = 不参与（与「未登记=默认 on」的整池模式互斥）。
+  const pickMode = !!(fd && fd.pickMode);
   // fd.hideNumCol：隐藏数字输入列（白名单只勾选、无目标数量语义时用）；与 costCol/maxCol 正交，缺省 false 行为不变。
   const hideNumCol = !!(fd && fd.hideNumCol);
   // 数字列可见性（inputCell 与表头共用口径）
@@ -93,8 +99,18 @@ function itemListInnerHTML(items, state, fd, order, cfgForSummary, fid) {
   const boughtTitle = (fd && fd.boughtTitle) || '该商品本期已抢购次数';
   const stockOf = fd && typeof fd.stockText === 'function' ? fd.stockText : null;
   const stockTitle = (fd && fd.stockTitle) || '全部商店里该商品剩余可买数量之和';
-  const total = arr.length;
-  const rows = arr
+  const poolArr = arr;
+  const addedSet = pickMode
+    ? new Set(
+        arr
+          .filter((it) => map[String(it.id)] && map[String(it.id)].on !== 0)
+          .map((it) => String(it.id)),
+      )
+    : null;
+  const shown = pickMode ? arr.filter((it) => addedSet.has(String(it.id))) : arr;
+  const cand = pickMode ? poolArr.filter((it) => !addedSet.has(String(it.id))) : [];
+  const total = shown.length;
+  const rows = shown
     .map((it, idx) => {
       const key = String(it.id);
       const s = map[key];
@@ -108,10 +124,13 @@ function itemListInnerHTML(items, state, fd, order, cfgForSummary, fid) {
       const ch2Off = !!(ch2 && (ch2.disabledOf ? ch2.disabledOf(it) : it.channel2Disabled));
       const ch2On = ch2 && !ch2Off && s ? Number(s[ch2.key]) === 1 : false;
       const rowOff = pickOff && !ch2 ? !on : pickOff ? !ch2On : ch2 ? !on && !ch2On : !on;
-      const mainChk =
-        `<label class="pc-ichklbl pc-ichkpush" title="${pickOff ? '该物品无掉落来源，不可拾取' : escAttr((fd && fd.chkTitle) || '是否自动拾取')}">` +
-        `<input type="checkbox" class="pc-ichk" data-ik="${escAttr(key)}" aria-label="${escAttr(label)}：${escAttr((fd && fd.chkTitle) || '是否自动拾取')}"${on && !pickOff ? ' checked' : ''}${pickOff ? ' disabled' : ''}>` +
-        `<span>${escAttr(ch2 ? ch2.aLabel || '拾' : '')}</span></label>`;
+      const mainChk = pickMode
+        ? `<span class="pc-ichklbl pc-ichkpush">` +
+          `<button type="button" class="pc-rmv pc-idel" data-ik="${escAttr(key)}" aria-label="移除「${escAttr(label)}」">×</button>` +
+          `<span></span></span>`
+        : `<label class="pc-ichklbl pc-ichkpush" title="${pickOff ? '该物品无掉落来源，不可拾取' : escAttr((fd && fd.chkTitle) || '是否自动拾取')}">` +
+          `<input type="checkbox" class="pc-ichk" data-ik="${escAttr(key)}" aria-label="${escAttr(label)}：${escAttr((fd && fd.chkTitle) || '是否自动拾取')}"${on && !pickOff ? ' checked' : ''}${pickOff ? ' disabled' : ''}>` +
+          `<span>${escAttr(ch2 ? ch2.aLabel || '拾' : '')}</span></label>`;
       const ch2Chk = ch2
         ? `<label class="pc-ichklbl pc-ichklbl2" title="${escAttr(ch2.title || '')}${ch2Off ? '（该项不走此渠道）' : ''}">` +
           `<input type="checkbox" class="pc-ichk2" data-ik="${escAttr(key)}" data-iflag="${escAttr(ch2.key)}"${ch2On ? ' checked' : ''}${ch2Off ? ' disabled' : ''}>` +
@@ -190,9 +209,11 @@ function itemListInnerHTML(items, state, fd, order, cfgForSummary, fid) {
       (stockOf
         ? `<span class="pc-fval pc-istock" title="${escAttr(stockTitle)}">${escAttr(head.stock || '剩余')}</span>`
         : '') +
-      // 勾选列占位须与数据行 label 同宽（隐藏 checkbox + 同款 span 文案），不出表头词——
+      // 勾选/移除列占位须与数据行同宽（pickMode 用隐藏 × 按钮，其余用隐藏 checkbox + 同款 span 文案）——
       //   否则名称 flex 列在表头/数据行差几 px，后面所有固定列跟着错位
-      `<span class="pc-ichklbl pc-ichkpush"><input type="checkbox" class="pc-ichk" disabled style="visibility:hidden"><span>${escAttr(ch2 ? ch2.aLabel || '拾' : '')}</span></span>` +
+      (pickMode
+        ? '<span class="pc-ichklbl pc-ichkpush"><button type="button" class="pc-rmv" disabled style="visibility:hidden">×</button><span></span></span>'
+        : `<span class="pc-ichklbl pc-ichkpush"><input type="checkbox" class="pc-ichk" disabled style="visibility:hidden"><span>${escAttr(ch2 ? ch2.aLabel || '拾' : '')}</span></span>`) +
       (ch2
         ? `<span class="pc-ichklbl pc-ichklbl2"><input type="checkbox" class="pc-ichk2" disabled style="visibility:hidden"><span>${escAttr(ch2.label)}</span></span>`
         : '') +
@@ -207,18 +228,33 @@ function itemListInnerHTML(items, state, fd, order, cfgForSummary, fid) {
     `<div class="pc-ilisttop">` +
     `<span class="pc-rngtitle">${escAttr(fd.label || '物品清单')}</span>` +
     `<span class="pc-rnghint">${escAttr(
-      fd.topHint ||
-        (costCol
-          ? stockOf
-            ? '取消勾选=不抢；红色数字 = 单件钻石价；末列 = 全部商店剩余之和'
-            : '取消勾选=不抢；红色数字 = 单件钻石价'
-          : hideNumCol
-            ? '取消勾选=不拾'
-            : '取消勾选=不拾；数字=背包上限，0=无上限；超出游戏携带上限会被自动修正'),
+      pickMode
+        ? '已添加 ' + total + (fd.topHint ? ' · ' + fd.topHint : '')
+        : fd.topHint ||
+            (costCol
+              ? stockOf
+                ? '取消勾选=不抢；红色数字 = 单件钻石价；末列 = 全部商店剩余之和'
+                : '取消勾选=不抢；红色数字 = 单件钻石价'
+              : hideNumCol
+                ? '取消勾选=不拾'
+                : '取消勾选=不拾；数字=背包上限，0=无上限；超出游戏携带上限会被自动修正'),
     )}</span>` +
     `</div>` +
     headHtml +
-    `<div class="pc-irows">${rows || '<div class="pc-rnghint">池为空</div>'}</div>` +
+    `<div class="pc-irows">${rows || `<div class="pc-rnghint">${pickMode ? '尚未添加' : '池为空'}</div>`}</div>` +
+    (pickMode
+      ? cand.length
+        ? `<select class="pc-psel pc-ipisel" aria-label="添加${escAttr(fd.label || '物品')}">` +
+          `<option value="">＋添加物品</option>` +
+          cand
+            .map(
+              (it) =>
+                `<option value="${escAttr(String(it.id))}">${escAttr(it.label || String(it.id))}</option>`,
+            )
+            .join('') +
+          `</select>`
+        : '<div class="pc-rnghint">候选已全部添加</div>'
+      : '') +
     // fd.summary：清单页脚一行汇总（fn(items,state,cfg)→string 或静态串），带 .pc-isummary 钩子。
     //   勾选变更整块重刷 → 实时；数字输入变更不重刷（防抢焦点），由 mountItemList 只回写本页脚文本（见 refreshSummary）。
     //   汇总还随外部数据（快照/额度）变的 feat 由 refreshTexts 重算：故这里钉上 data-fid/data-fkey/data-isummary 三元钩子
@@ -227,7 +263,7 @@ function itemListInnerHTML(items, state, fd, order, cfgForSummary, fid) {
       ? `<div class="pc-rnghint pc-isummary" data-fid="${escAttr(String(fid || ''))}" data-fkey="${escAttr(
           String((fd && fd.key) || ''),
         )}"${typeof fd.summary === 'function' ? ' data-isummary="1"' : ''}>${escAttr(
-          typeof fd.summary === 'function' ? fd.summary(arr, map, cfgForSummary) : fd.summary,
+          typeof fd.summary === 'function' ? fd.summary(shown, map, cfgForSummary) : fd.summary,
         )}</div>`
       : '') +
     (fd.hint ? `<div class="pc-rnghint">${escAttr(fd.hint)}</div>` : '')
@@ -278,6 +314,8 @@ function mountItemList(box, ctx) {
   const numKey = (fd && fd.numKey) || 'max';
   // 未登记项的默认勾选态：与 itemListInnerHTML 同口径（fd.defaultOff 时默认不勾）
   const defaultOff = !!(fd && fd.defaultOff);
+  // 动态添加模式（与渲染同口径）：下拉登记、× 删键出序
+  const pickMode = !!(fd && fd.pickMode);
 
   const ensureEntry = (key) => {
     if (!state[key]) state[key] = { on: defaultOff ? 0 : 1, [numKey]: 0 };
@@ -334,6 +372,34 @@ function mountItemList(box, ctx) {
   const bind = () => {
     bindDrag();
     bindMove();
+    // pickMode：下拉选中即登记 {on:1}（保留旧条目里的数值）并追加到序尾；× 即删键并出序
+    if (pickMode) {
+      const sel = box.querySelector('.pc-ipisel');
+      if (sel) {
+        sel.addEventListener('change', () => {
+          const k = sel.value;
+          sel.value = '';
+          if (!k) return;
+          state[k] = Object.assign({}, state[k], { on: 1 });
+          if (order && order.map(String).indexOf(k) < 0) order.push(k);
+          rerender();
+          commit();
+        });
+      }
+      box.querySelectorAll('.pc-idel').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const k = btn.dataset.ik;
+          delete state[k];
+          if (order) {
+            for (let i = order.length - 1; i >= 0; i--) {
+              if (String(order[i]) === k) order.splice(i, 1);
+            }
+          }
+          rerender();
+          commit();
+        });
+      });
+    }
     box.querySelectorAll('.pc-ichk').forEach((chk) => {
       chk.addEventListener('change', () => {
         const k = chk.dataset.ik;

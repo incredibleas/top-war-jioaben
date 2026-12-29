@@ -5,7 +5,7 @@
  * 道具渠道先取走它能整批覆盖的最大兵数，这里在剩余缺口/剩余资源上再取钻石能覆盖的最大兵数，
  * 剩余仍覆盖不了的部分只做 limited 展示。
  */
-import { campsLeft, channel, emptyCost, trialCamps } from '../shared.js';
+import { campsLeft, channel, emptyCost, hasPlaceNote, trialCamps } from '../shared.js';
 
 export const ROUTE = 'trainCoin';
 export const KEY = 'trainGold';
@@ -17,8 +17,13 @@ export const KEY = 'trainGold';
 export function evaluate(ctx) {
   // 免费立即完成由 trainItem 渠道统一处理；这里传 0 只算付费队列，避免同一额度被重复计入
   var camps = campsLeft(ctx.snap.camps, ctx.spent);
-  var trial = trialCamps(camps, Math.max(0, ctx.need - ctx.covered), ctx.snap.serverTime, 0);
+  var want = Math.max(0, ctx.need - ctx.covered);
+  var trial = trialCamps(camps, want, ctx.snap.serverTime, 0, ctx.placeLeft);
   if (!trial) return [channel(KEY, 'skip', 'blocked', '营地数据未就绪')];
+  var placeHit = ctx.placeLeft != null && want > ctx.placeLeft;
+  if (placeHit && ctx.placeLeft > 0 && ctx.notes && !hasPlaceNote(ctx.notes)) {
+    ctx.notes.push('主城落兵空间仅 ' + ctx.placeLeft + ' 格，训练量已按上限裁剪');
+  }
 
   var q = trial.gold;
   var qTake = q ? q.take : 0;
@@ -51,6 +56,7 @@ export function evaluate(ctx) {
     tc.cost.gold = q.goldCost;
     tc.exec = { train: { mode: 'gold', byCamp: q.byCamp, goldCost: q.goldCost } };
     ctx.covered += qTake;
+    if (ctx.placeLeft != null) ctx.placeLeft = Math.max(0, ctx.placeLeft - qTake);
     ctx.spent.coin += Number(q.coin) || 0;
     ctx.spent.oil += Number(q.oil) || 0;
     ctx.spent.gold += Number(q.goldCost) || 0;

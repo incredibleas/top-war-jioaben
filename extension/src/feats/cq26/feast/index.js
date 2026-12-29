@@ -1507,11 +1507,11 @@ function secretRewardPool() {
 
 /**
  * 面板 defaults：总开关默认关，三腿默认全开（启用即三腿齐跑，可单独关）；
- *   secretItems 空对象 = 巨熊宝藏全领（itemlist「全不勾=不过滤」语义，显式勾选物品才启用白名单）。
+ *   secretItems 空数组 = 巨熊宝藏全领（picklist「未添加=不过滤」语义，添加物品才启用白名单）。
  * @returns {object}
  */
 function buildDefaults() {
-  return { enabled: false, gift: true, secret: true, chest: true, secretItems: {} };
+  return { enabled: false, gift: true, secret: true, chest: true, secretItems: [] };
 }
 
 /**
@@ -1598,7 +1598,7 @@ function chestStatusText() {
 }
 
 /**
- * 面板 fields：状态区四行（盛宴阶段 / 今日礼盒 / 今日巨熊宝藏 / 今日奖励宝箱）+ 三腿开关行 + 巨熊宝藏物品（itemlist 动态池）。
+ * 面板 fields：状态区四行（盛宴阶段 / 今日礼盒 / 今日巨熊宝藏 / 今日奖励宝箱）+ 三腿开关行 + 巨熊宝藏物品（picklist 动态添加，同雪原列车关键物品）。
  * @returns {object[]}
  */
 function buildFields() {
@@ -1636,30 +1636,25 @@ function buildFields() {
     { key: 'chest', type: 'checkbox', label: '自动奖励宝箱' },
     {
       key: 'secretItems',
-      type: 'itemlist',
+      type: 'picklist',
       label: '巨熊宝藏物品',
-      items: function () {
-        return secretRewardPool();
+      all: function () {
+        return secretRewardPool().map(function (p) {
+          return p.id;
+        });
       },
-      nameGrow: true,
-      defaultOff: true,
-      hideNumCol: true,
-      chkTitle: '勾选=只领含此物品的巨熊宝藏',
-      topHint: '全不勾 = 全领（默认）；勾选物品 → 只领含这些物品的巨熊宝藏',
-      hint: '内容解析不到的巨熊宝藏（地块在视口外 / RewardController 不可用）跳过不领。候选由 5 种已知礼包实时解析。',
-      summary: function (items, state) {
-        var keys = Object.keys(state || {});
-        var n = 0;
-        for (var i = 0; i < keys.length; i++) {
-          var e = state[keys[i]];
-          if (e && e.on !== 0) n++;
+      resolve: function (id) {
+        var p = secretRewardPool();
+        for (var i = 0; i < p.length; i++) {
+          if (String(p[i].id) === String(id)) return [{ name: p[i].label }];
         }
-        return n > 0 ? '已勾选 ' + n + ' 物（只领含这些物品的巨熊宝藏）' : '全不勾 = 全领';
+        return null;
       },
+      hint: '清单为空 = 全领；添加后只领含该物品的巨熊宝藏。',
     },
     {
       type: 'note',
-      text: '礼盒仅投喂期且需已加入派系（不代选）；巨熊宝藏到点自动抢（10 槽共享、可按物品过滤，大世界也能领）；奖励宝箱与「遗失之箱」共享日额度。融冰请手动；急速解冻（原摇一摇）已独立到基础设置组。',
+      text: '礼盒仅投喂期且需已加入派系；奖励宝箱与「遗失之箱」共享日额度；融冰请手动。',
     },
   ];
 }
@@ -1762,6 +1757,31 @@ reactor.register({
   offInCombat: false,
   defaults: buildDefaults(),
   fields: buildFields(),
+  // v1：secretItems 从 itemlist 映射（{[idStr]:{on}}）改为 picklist 有序数组；旧映射收集 on!==0 的键转正整数。
+  version: 1,
+  migrate: function (cfg, from) {
+    var out = Object.assign({}, cfg);
+    if (from < 1) {
+      var raw = out.secretItems;
+      if (Array.isArray(raw)) {
+        out.secretItems = raw.map(Number).filter(function (n) {
+          return n > 0;
+        });
+      } else if (raw && typeof raw === 'object') {
+        out.secretItems = Object.keys(raw)
+          .filter(function (k) {
+            return raw[k] && raw[k].on !== 0;
+          })
+          .map(Number)
+          .filter(function (n) {
+            return n > 0;
+          });
+      } else {
+        out.secretItems = [];
+      }
+    }
+    return out;
+  },
   toModuleCfg: normalizeCfg,
   install: install,
   configure: configure,

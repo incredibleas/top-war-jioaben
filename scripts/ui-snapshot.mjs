@@ -941,6 +941,54 @@ CASES.push(
   },
 );
 
+// 雪原列车（cq26Train）：5 行状态位 + 全设置区（picklist 清单：已添加行 + 「＋添加物品」下拉）。
+// 全卡可整体渲染：status get（stateText/todayLootText/todayGradeText）在 node 桩下走「未探测/—」分支，无游戏副作用。
+await import('../extension/src/feats/cq26/train/index.js');
+const cq26Train = findFeature('cq26Train');
+CASES.push(
+  {
+    name: 'feat-cq26-train-status',
+    fid: 'cq26Train',
+    f: { fields: cq26Train.fields.filter((x) => x.status === true) },
+    cfg: {},
+  },
+  {
+    name: 'feat-cq26-train-fields',
+    fid: 'cq26Train',
+    f: { fields: cq26Train.fields.filter((x) => !x.status) },
+    cfg: {
+      enabled: true,
+      boardEnabled: true,
+      boardPreset: 1,
+      lootEnabled: true,
+      lootPreset: 1,
+      maxPercent: 95,
+      lootItems: [820016, 820015, 69359],
+      lootPollSec: 90,
+      refreshEnabled: true,
+      refreshGrade: 5,
+      refreshItems: [41142, 820016],
+      refreshDiamondCap: 1000,
+      refreshMax: 10,
+      settleEnabled: true,
+    },
+  },
+  {
+    // 刷奖/拦截关闭态：验证 showIf 折叠后无残留可见行（data-dep 标记仍在，运行时由 refreshFieldVisibility 收起）
+    name: 'feat-cq26-train-fields-min',
+    fid: 'cq26Train',
+    f: { fields: cq26Train.fields.filter((x) => !x.status) },
+    cfg: {
+      enabled: true,
+      boardEnabled: true,
+      boardPreset: 1,
+      lootEnabled: false,
+      refreshEnabled: false,
+      settleEnabled: true,
+    },
+  },
+);
+
 // ───────────── 升级通道展示层（render 钩子，不走 descriptor）─────────────
 // 合成快照写死时间/摘要串，使夹具不随环境变化；面板上这些展示的唯一数据源就是后台快照，
 // 所以拿快照的几种典型形态（就绪 / 已停用 / 验签未过 / 检查失败）逐一摆平即可覆盖全部门面文案分支。

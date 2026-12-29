@@ -16,6 +16,7 @@
  *   2375 SERIES_FROST_TRAIN_OTHER_GET_INFO  req {uuid}        resp {truckView:{selfArmyInfo[],lootRewardResult[],beLootRewardResult[],percent,uidNumber,lootNum,myLootNum,allLootNum,endTime,…}}
  *   2370 SERIES_FROST_TRAIN_LOOT        req {uuid,troop}      resp {uuid,isWin,winNum,lootNum,lootTruckView,rewardResult(胜才带),reportId,reportUrl}
  *   2373 SERIES_FROST_TRAIN_GET_REWARD  req {uuid}            resp {uuid,rewardResult:{resource,items[],goldBrick,exp,armys[],hero[],…}}（uuid = 结算主体 lastTrain.baseInfo.uuid）
+ *   2384 SERIES_FROST_TRAIN_REFRESH     req {uuid}            resp {isOk:1,baseReward[],shareReward[],selfRewardRefreshNum,rewardGrade}（仅 state=10 可刷，实证 refresh 面板 requestData；游侧成功即就地覆写 curTrain 四字段，本 feat 同口径并入快照）
  *   2385 SERIES_FROST_TRAIN_CARD_INFO   req {uuid,pageId?,needEmpty:0} resp {uuid,shareRewardHaveNum,cardInfoList[{index,reward,userView}],pageId,pageSize:32,selfRewardAllNum,emptyRewardNum,allRewardNum}
  *   2386 SERIES_FROST_TRAIN_CARD_REWARD req {uuid,index}      resp {uuid,index,shareRewardHaveNum,rewardResult,cardInfo:{index,reward,userView}}
  *   22095 PUSH SERIES_FROST_TRAIN_INFO  {trainList:[{uuid,specId,state:20,stateEndTime,times}],lootNum} —— 发车信号（实证 18:00:00 整点推 1 条）
@@ -23,9 +24,11 @@
  *   22010 PUSH SERIES_FROST_RED_POINTS  {redPoints:[{id:101,num:剩余次数}]} —— 只作唤醒，不作判据（配额以 2369 为准）
  *
  * 闸门判据（实证来源：上车趟与发车+两次拦截趟实录报文）：
- *   - 前置：CQ26 活动开启 + 专列塔(id=4)已激活（游戏按钮闸 isTowerActivated，未激活连面板入口都没有）。
- *     掠夺 lane 同样过塔闸，但**只挡轮询**（塔未激活时 2365/2369 属空转流量）；攻打资格由服务器终裁，不把塔闸当硬禁。
- *   - 上车：state 必须 ===10；selfOn===1 视为已在车上，**同窗绝不重发 2367**（应答 isOk=1 后即乐观置位并睡到窗末，防服务器滞后回读导致二次派兵）。
+ *   - 前置：仅 CQ26 活动开启。~~专列塔(id=4)激活~~ 该闸前提已被实探证伪：UID 14179309129759 录制当日 season status=10(WARM_UP)、
+ *     tower4.status=2(OPENING)，但游戏列车面板全功能、2365/2384 服务器照单受理——列车入口从不被 isTowerActivated 闸住，
+ *     旧实现拿它当前置只会把三条 lane 每日全灭（本 feat 事故根因）。资格一律交服务器终裁 + 连拒熔断兜底。
+ *   - 上车：state 必须 ===10；selfOn===1 视为已在车上，**同窗绝不重发 2367**（isOk=1 后记 boardSentKey 锁死本窗重发，
+ *     再强制重读 2365 核实 selfOn 供面板展示；服务器滞后回读 0 也不放松重发锁——锁认受理回执，快照只认权威）。
  *   - 配额：2369 应答自带权威 `allLootNum`(今日上限)/`lootNum`(今日已用)，实测上限 2；打一次即烧一次，**输了也烧**（2370 战败应答 lootNum 照加、rewardResult 键整个缺失）。
  *     配额**缺失**（allLootNum<=0）与配额耗尽同向处理：睡到日界线，绝不把「没读到上限」当成「无限可掠」而空烧 2375/2370。
  *   - 拦截选车：canLoot===1 且 0<percent≤上限（percent 是「车上剩余货物比例」，不是行程进度：命中后 73→70）；
@@ -80,7 +83,13 @@
  *   时序 22095(state→30) → 2373{uuid} → 22096(baseRewardGet 0→1) → 2385{uuid,needEmpty:0} → 2386{uuid,index}×3（每次跟一条 22096 + 全服 22097）；
  *   实测本人翻卡 index 12/14/17、shareRewardHaveNum 3→2→1→0、emptyRewardNum 258→255、allRewardNum 270、pageSize 32（即 9 页）。
  *   不做 2377 SERIES_FROST_TRAIN_DEF_INFO：req {uuid}、应答 172KB 的防守名单，属面板「查看防守详情」动作，自动化零收益。
- *   同理不做 2384 刷新奖励：只在 state=10 可刷、每次花钻石、rewardGrade 封顶 5 后再刷属纯亏（实测 11 次 -1100 Gold 且服务端无次数上限），用户已定案不做。
+ *
+ * 刷奖链（2384，用户定案改造 2026-12-28：先上车、窗内刷）：
+ *   费用表 series_frost_train_refresh 实证（devtools 探针原样导出）：id0 cost 0 权重 "2|60,3|25,4|10,5|5"、
+ *   id1~4 cost 100 权重逐档右移、id5 cost 100 权重 "5|100"（第 6 刷必出传奇）；超表取末行（getRefreshCostItemCount 同款回退）。
+ *   即除首刷免费外每刷固定 100 钻，最坏路径 500 钻封顶。奖励弹窗实证 baseReward 与 shareReward 同池两份，
+ *   目标物品按 itemId 聚合判「任一命中」即可，不必分必得/战区两套。
+ *   刷奖只在 state=10 且 selfOn=1 后进行（用户决策：先上车锁名额，再窗内刷，18:00 前留边即停）。
  *
  * 合规：只读游戏数据（经 game-api ACL）+ 直发协议；troop 走 core/battle.js 从预设实时算，不 OpenUI、不碰游戏本地态。
  *   2367/2370 均派真实部队 → 受战斗模式门控 offInCombat:true。
@@ -88,13 +97,13 @@
  *   日志模板一律英文（面板 UI 文案不在此列）；分级按 core/log.js 判据：可预期业务拒绝走 info、
  *   应答畸形/读失败走 warn、循环态不可动作走 debug 且必带 cmd/sid/uuid/state 上下文。
  */
-import { CODE_NOT_SENT, todayStr, rejectText } from '../../../core/util.js';
+import { CODE_NOT_SENT, sleep, todayStr, rejectText } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
 import { storage } from '../../../core/storage.js';
 import { reactor } from '../../../core/reactor.js';
 import { netApi } from '../../../core/net.js';
 import { Battle, marchTroopCount } from '../../../core/battle.js';
-import { bits, gameData, gameConf } from '../../../core/game-api.js';
+import { bits, gameData, gameConf, l10n } from '../../../core/game-api.js';
 import { item } from '../../../core/item.js';
 import { createCycle } from '../../../core/cycle.js';
 import { battlePresetOptions } from '../../../core/preset-label.js';
@@ -106,6 +115,7 @@ import {
   CMD_LOOT,
   CMD_INFO,
   CMD_REWARD,
+  CMD_REFRESH,
   CMD_CARD_LIST,
   CMD_CARD_FLIP,
   PUSH_TRAIN_INFO,
@@ -126,7 +136,7 @@ const ST_GET_ON = 10;
 const ST_ROAD = 20;
 /** @type {number} CQ26TrainStatus.REWARD 到站结算 */
 const ST_REWARD = 30;
-/** @type {number} CQ26TOWERID.TRANSPORT 专列塔 id（isTowerActivated 入参） */
+/** @type {number} CQ26TOWERID.TRANSPORT 专列塔 id——仅作 2365 应答缺 towerId 时的展示兜底；曾用作上车道闸，已被实测证伪（塔未激活时服务器照常受理 2365/2367/2384），闸门删除 */
 const TOWER_TRANSPORT = 4;
 
 // ── 择时常量 ──────────────────────────────────────────────────────────
@@ -172,14 +182,59 @@ const TRAIN_ITEM_POOL = [820016, 820015, 69359, 2300003, 23044402, 62908];
 /** @type {number} 拦截每轮 2375 精判的内置安全上限（非面板项）：2369 返回抽样窗口且逐车 2375 数 KB，防对上百候选狂刷 */
 const PROBE_MAX = 3;
 
-/** @type {object} 择时参数（activeMs 即「刷 2369 找车」的节奏，实测真人 5 分钟发 6 次） */
+// ── 刷奖（2384）常量 ───────────────────────────────────────────────────
+/** @type {string} 刷新费用/权重表名（getRefreshCostItemCount 同源：按 selfRewardRefreshNum 取行，超表取末行） */
+const REFRESH_TABLE = 'series_frost_train_refresh';
+/** @type {number} 表读不到时的单笔成本兜底（实证 id1~id5 cost_item 恒为 100；真实扣费由服务端终裁，本值只作预算闸） */
+const REFRESH_COST_FALLBACK = 100;
+/** @type {number} 刷奖拍间隔（毫秒）：与 HIT_GAP_MS 同口径，用户定案 5s */
+const REFRESH_GAP_MS = 5000;
+/**
+ * @type {Object<number,string>} 列车品级名（与卡车争夺同一套品质：普通/高级/稀有/史诗/传奇）。
+ * 实证链：列车面板品级贴图直接复用卡车五档品质图 image/ActivityTruckRes/bgdes0_{1..5}、bgpop1~3_{1..5}
+ *   （subpack index.4170c.js @5313726/@5337170 的 U/g/C/T 数组按 rewardGrade-1 索引）；品质色
+ *   getQualityNameColor 白/绿/蓝/紫/金橙 五档一致；名目取本仓库 truck-intercept 已实证字典（moc 字典 3=稀有/4=史诗/5=传奇）。
+ *   游戏侧品级名载体是图片 image/commonGrade/cn/icon{1..5}，文本表无该键。
+ */
+const GRADE_LABELS = { 1: '普通', 2: '高级', 3: '稀有', 4: '史诗', 5: '传奇' };
+/** @type {Array<{v:number,label:string}>} 品级下拉项（0=不限；刷新权重表最低出 2 阶，1 仅作初始态描述） */
+const GRADE_OPTIONS = [
+  { v: 0, label: '不限' },
+  { v: 1, label: '普通' },
+  { v: 2, label: '高级' },
+  { v: 3, label: '稀有' },
+  { v: 4, label: '史诗' },
+  { v: 5, label: '传奇' },
+];
+/**
+ * @type {number[]} 刷奖目标候选全集（20 项）：**游戏配置表实证**（devtools 探针 v1/v2 导出
+ *   REWARD 行 52082601~52082651 各品级奖池 + ITEM 表译名），非录制报文枚举。
+ *   权威源仍是 refreshCandidateIds()（预览行 ∪ 本清单）；本常量保证表漂移时清单不缺项。
+ */
+const REFRESH_ITEM_UNIVERSE = [
+  41142, 41141, 69159, 69359, 820015, 820016, 2300003, 23044402, 38006601, 62908, 62909, 1700402,
+  1700403, 1000004, 1000005, 1000006, 910003, 920003, 940001, 940002,
+];
+
+/** @type {object} 择时参数（activeMs 仅作兜底：掠夺轮询节奏已面板化为 MCFG.lootPollMs，默认 90s，用户定案） */
 const cfg = { activeMs: 60000, idleMs: 10 * 60 * 1000, backoffMs: 20000 };
+
+/**
+ * 掠夺轮询节奏（面板化，用户定案默认 90s）：MCFG.lootPollMs 非法/缺失时回退 cfg.activeMs。
+ * @returns {number}
+ */
+function pollMs() {
+  var v = Number(MCFG.lootPollMs);
+  return v > 0 ? v : cfg.activeMs;
+}
 
 // ── 持久化键 ──────────────────────────────────────────────────────────
 /** @type {string} 当日被拒列车拉黑（storage.data blob 内逻辑名，跨日清空） */
 const DATA_NAME_BLOCK = 'cq26Train.blocked';
 /** @type {string} 攻打决策样本表（storage.data blob 内逻辑名，跨日重置，供事后回推胜率门槛） */
 const DATA_NAME_SAMPLES = 'cq26Train.samples';
+/** @type {string} 当日刷奖记账（耗钻累计，跨日归零；钻石上限是**累计**口径，reload 后必须续得上） */
+const DATA_NAME_REFRESH = 'cq26Train.refresh';
 /** @type {number} 样本表条数上限（超出丢最旧，防 blob 无界增长） */
 const SAMPLE_CAP = 200;
 
@@ -194,6 +249,7 @@ var installed = false;
  * 2365 权威快照（同帧抽取的标量副本；应答对象池化，跨拍持有必须走 clone/拆字段）。
  * @type {{localMs:number,towerId:number,dailyMax:number,dailyUsed:number,state:number,stateEndTime:number,
  *          selfOn:number,userNumber:number,lootedNum:number,rewardGrade:number,refreshNum:number,
+ *          pool:Array<{itemId:number,itemCount:number}>,
  *          baseRewardGet:number,shareHave:number,settleState:number,settleEndTime:number,settleSelfOn:number,
  *          settleTimes:object,uuid:*,settleUuid:*,times:object}|null}
  */
@@ -222,6 +278,18 @@ var boardParamFails = 0;
 /** @type {string} boardParamFails 所属列车（bits.int64Key） */
 var boardParamKey = '';
 /**
+ * 本窗 2367 **受理锁**（bits.int64Key）：isOk=1 即记入，同窗绝不重发 2367。
+ * 必要性：重发锁不能挂在 selfOn 上——服务器滞后回读可能仍是 0，若据此再发一次就是把兵二次派上同一辆车。
+ * @type {string}
+ */
+var boardSentKey = '';
+/**
+ * 当日刷奖记账（钻石上限是**累计**口径，必须跨 reload 续得上）：spend=今日已耗钻，count=今日已刷次数。
+ * loaded=false 时任何写盘/判定前必须先回读（防用内存 0 覆盖盘上历史）。
+ * @type {{day:string, spend:number, count:number, loaded:boolean}}
+ */
+var refreshDaily = { day: '', spend: 0, count: 0, loaded: false };
+/**
  * 未翻卡位列表缓存（同一列车窗内复用，避免每翻一张重拉分页）。
  * @type {{localMs:number, uuidKey:string, list:number[]}|null}
  */
@@ -244,13 +312,13 @@ var loadsOk = false;
 
 // ── 生命周期 ──────────────────────────────────────────────────────────
 /**
- * 并发回读当日拉黑表与样本表，并把汇合后的 promise 存为写盘闸门、结果存为 loadsOk。
+ * 并发回读当日拉黑表、样本表与刷奖记账，并把汇合后的 promise 存为写盘闸门、结果存为 loadsOk。
  */
 function startLoads() {
   loadsOk = false;
-  loadGate = Promise.all([loadBlocked(), loadSamples()]).then(
+  loadGate = Promise.all([loadBlocked(), loadSamples(), loadRefresh()]).then(
     function (rs) {
-      loadsOk = rs[0] === true && rs[1] === true;
+      loadsOk = rs[0] === true && rs[1] === true; // 刷奖记账回读独立走 refreshDaily.loaded，不并入写盘闸
     },
     function (e) {
       log.warn('load daily tables rejected: %s', e && e.message);
@@ -321,17 +389,25 @@ function run(ctx) {
   rewardFailKey = '';
   boardParamFails = 0; // 同上：重启后允许用新配置再试本窗
   boardParamKey = '';
+  boardSentKey = ''; // 受理锁属本窗事实：重启后允许按新配置重新上车
+  refreshDaily = { day: '', spend: 0, count: 0, loaded: false }; // 强制走 startLoads 回读，防用内存 0 放行累计上限
   cardCache = null; // 未翻卡位不得跳运行复用（上一场可能已被人翻空）
   ctx.on.push(PUSH_TRAIN_INFO, onTrainInfoPush);
   ctx.on.push(PUSH_TRAIN_DATA, onTrainDataPush);
   ctx.on.push(PUSH_RED_POINTS, onRedPointsPush);
   log.info(
-    'started. board=%s boardPreset=%d loot=%s lootPreset=%d lootItems=%d settle=%s',
+    'started. board=%s boardPreset=%d loot=%s lootPreset=%d lootItems=%d lootPollMs=%d refresh=%s grade=%d items=%d cap=%d max=%d settle=%s',
     MCFG.boardEnabled,
     MCFG.boardPreset,
     MCFG.lootEnabled,
     MCFG.lootPreset,
     MCFG.lootItems.length,
+    MCFG.lootPollMs || 0,
+    !!MCFG.refreshEnabled,
+    MCFG.refreshGrade || 0,
+    (MCFG.refreshItems || []).length,
+    MCFG.refreshDiamondCap || 0,
+    MCFG.refreshMax || 0,
     MCFG.settleEnabled,
   );
   boardCycle.kick();
@@ -496,6 +572,7 @@ function readSnapshot(d) {
     lootedNum: Number(ct && ct.lootedNum) || 0,
     rewardGrade: Number(ct && ct.rewardGrade) || 0,
     refreshNum: Number(ct && ct.selfRewardRefreshNum) || 0,
+    pool: readPool(ct && ct.selfBaseReward),
     // 结算三个权威字段一律来自主体车（baseRewardGet=1 代表已领；shareHave 是本人**剩余**可翻次数，实测 3→2→1→0）
     baseRewardGet: Number(sl && sl.baseRewardGet) || 0,
     shareHave: Number(sl && sl.shareRewardHaveNum) || 0,
@@ -509,6 +586,24 @@ function readSnapshot(d) {
     settleUuid: sbi.uuid ? cloneInt64(sbi.uuid) : null,
     times: readTimes(bi.times), // 顶层 d.times 实测为 []，权威只在 baseInfo.times
   };
+}
+
+/**
+ * selfBaseReward → 同帧标量副本奖池 [{itemId,itemCount}]（应答对象池化，跨拍不得持有引用）。
+ * @param {Array<{itemId:*,itemCount:number}>|null} arr curTrain.selfBaseReward
+ * @returns {Array<{itemId:number,itemCount:number}>}
+ */
+function readPool(arr) {
+  var out = [];
+  if (!Array.isArray(arr)) return out;
+  for (var i = 0; i < arr.length; i++) {
+    var r = arr[i];
+    if (!r) continue;
+    var id = Number(r.itemId) || 0;
+    if (!id) continue;
+    out.push({ itemId: id, itemCount: Number(r.itemCount) || 0 });
+  }
+  return out;
 }
 
 /**
@@ -644,6 +739,211 @@ function buildTrainTroop(presetIdx) {
   return troop;
 }
 
+// ── 窗内刷奖（2384，挂 lane 1 流程内：上车确认成功后、睡窗末之前）────────
+/** @type {number} 窗口收尾留边（毫秒）：距 GET_ON 窗末不足此值即停止发起新刷，防「刷新成功却没睡到发车」的贴边态 */
+const REFRESH_MARGIN_MS = 60 * 1000;
+
+/**
+ * 刷奖目标是否生效：开关开 且（品级闸或关键物品）至少有一个条件——两项全空=不刷（用户定案）。
+ * 两条件为**且**关系：品级达标 AND 选中物品在池（选空=只看品级）。
+ * @returns {boolean}
+ */
+function refreshActive() {
+  if (!MCFG.refreshEnabled) return false;
+  return (Number(MCFG.refreshGrade) || 0) > 0 || (MCFG.refreshItems || []).length > 0;
+}
+
+/**
+ * 第 N 刷的钻石成本：series_frost_train_refresh 按 id=selfRewardRefreshNum 取行（游侧 getRefreshCostItemCount 同源）；
+ * 行缺失→组内末行 cost_item（游侧超表兜底 getTableGroupArray(...)[len-1] 同口径，实证 id5=100|5|100 即必出传奇）；
+ * 表整个读不到→实证常数 100。真实扣费由服务器终裁，本值只作预算/余额双闸的读前预估。
+ * @param {number} num 当前车已刷次数（curTrain.selfRewardRefreshNum）
+ * @returns {number}
+ */
+function refreshCost(num) {
+  var row;
+  try {
+    row = l10n.tableRow(REFRESH_TABLE, String(num));
+    if (!row) {
+      var rows = l10n.tableRows(REFRESH_TABLE);
+      row = rows && rows.length ? rows[rows.length - 1] : null;
+    }
+  } catch (e) {
+    row = null;
+  }
+  var c = row ? Number(row.cost_item) : NaN;
+  return Number.isFinite(c) && c >= 0 ? c : REFRESH_COST_FALLBACK;
+}
+
+/**
+ * 命中判定（且关系）：品级闸（0=不限）通过 且（未选物品 或 任一选中物品在奖池且数量>0）。
+ * @param {object} s 当前快照（读 rewardGrade/pool）
+ * @returns {boolean}
+ */
+function refreshHit(s) {
+  var g = Number(MCFG.refreshGrade) || 0;
+  if (g > 0 && (Number(s.rewardGrade) || 0) < g) return false;
+  var want = MCFG.refreshItems || [];
+  if (!want.length) return g > 0;
+  var pool = s.pool || [];
+  for (var i = 0; i < want.length; i++) {
+    var id = Number(want[i]) || 0;
+    if (!id) continue;
+    for (var j = 0; j < pool.length; j++) {
+      if (pool[j].itemId === id && pool[j].itemCount > 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 刷奖目标候选全集：奖励预览池（rewardPoolIds，游戏「奖励列表」同源）∪ 配置实证全集，去重保序。
+ * 预览池在前（面板默认勾选更贴近实际会掉的东西）；表漂移时 REFRESH_ITEM_UNIVERSE 保证不缺项。
+ * @returns {number[]}
+ */
+function refreshCandidateIds() {
+  var out = [];
+  var seen = {};
+  function pushOne(id) {
+    id = Number(id) || 0;
+    if (id && !seen[id]) {
+      seen[id] = 1;
+      out.push(id);
+    }
+  }
+  rewardPoolIds().forEach(pushOne);
+  REFRESH_ITEM_UNIVERSE.forEach(pushOne);
+  return out;
+}
+
+/**
+ * 窗内刷奖循环：上车确认后在 GET_ON 窗内反复 2384，直到命中/次数上限/累计钻上限/余额不足/窗末留边/业务拒绝/暂停。
+ * 纪律：
+ *   · 每刷成功即把应答四字段并入快照（游侧成功就地覆写 curTrain 同口径）并落盘当日记账（累计口径跨 reload 续得上）；
+ *   · 业务拒绝视为终裁，停环交下拍（不做同窗重试轰炸）；
+ *   · 余额闸只看 base（用户定案：包里未开封的钻石道具不算），读不到（null）按「未知不拦」交服务器终裁；
+ *   · 每拍 await 后复查 aliveFn（暂停语义与 lane 统一）。
+ * @param {object} s 上车确认后的当前快照（state=10、uuid 有效、selfOn 权威或已受理）
+ * @returns {Promise<void>}
+ */
+async function runRefreshLoop(s) {
+  if (!s || s.state !== ST_GET_ON || !s.uuid) return; // 2384 仅 GET_ON 窗内合法（实证 refresh 面板按钮闸），发车/结算态直接跳过
+  if (!refreshActive()) return;
+  if (!(await loadRefresh())) {
+    log.warn(
+      'refresh ledger unreadable, skip refreshing this pass (cumulative cap must stay honest).',
+    );
+    return;
+  }
+  if (refreshHit(s)) {
+    log.info(
+      'refresh target already hit before first 2384. grade=%d pool=%d.',
+      s.rewardGrade,
+      (s.pool || []).length,
+    );
+    return;
+  }
+  var rounds = 0;
+  for (;;) {
+    if (!aliveFn()) return;
+    ensureDay(); // 跨日翻转检测（ensureDay 会把记账翻成未回读态）
+    if (!refreshDaily.loaded && !(await loadRefresh())) return; // 记账失效：重读续得上累计口径
+    var untilEnd = s.times[ST_GET_ON] ? msUntilSec(s.times[ST_GET_ON].e) : 0;
+    if (untilEnd <= REFRESH_MARGIN_MS) {
+      log.info(
+        'refresh stop: GET_ON window closes in %ds (< margin), depart before refresh.',
+        Math.round(untilEnd / 1000),
+      );
+      return;
+    }
+    if (refreshDaily.count >= (Number(MCFG.refreshMax) || 0)) {
+      log.info(
+        'refresh stop: today refresh count %d reached max %d.',
+        refreshDaily.count,
+        MCFG.refreshMax,
+      );
+      return;
+    }
+    var cost = refreshCost(s.refreshNum);
+    if (refreshDaily.spend + cost > (Number(MCFG.refreshDiamondCap) || 0)) {
+      log.info(
+        'refresh stop: cumulative diamonds %d + next %d exceed cap %d.',
+        refreshDaily.spend,
+        cost,
+        MCFG.refreshDiamondCap,
+      );
+      return;
+    }
+    var dia = gameData.diamondTotal();
+    if (cost > 0 && dia.base != null && dia.base < cost) {
+      log.info(
+        'refresh stop: base diamonds %d < next cost %d (bag diamonds excluded by design).',
+        dia.base,
+        cost,
+      );
+      return;
+    }
+    if (!aliveFn()) return;
+    var ret = await send(CMD_REFRESH, { uuid: s.uuid });
+    if (ret.code === CODE_NOT_SENT) {
+      log.debug('2384 in-flight dedupe, retry after gap.');
+      await sleep(REFRESH_GAP_MS);
+      continue;
+    }
+    if (!ret.ok) {
+      log.info(
+        '2384 rejected, stop refresh this window. code=%s reason=%s',
+        ret.code,
+        rejectText(ret),
+      );
+      return;
+    }
+    var d = ret.data || {};
+    if (Number(d.isOk) !== 1) {
+      log.warn('2384 ack isOk=%s (not 1), stop refresh.', d.isOk);
+      return;
+    }
+    // 游侧成功即就地覆写 curTrain 四字段（rewardGrade/selfBaseReward/selfShareReward/selfRewardRefreshNum），本 feat 同口径并入
+    rounds++;
+    s.rewardGrade = Number(d.rewardGrade) || s.rewardGrade;
+    var rn = Number(d.selfRewardRefreshNum);
+    s.refreshNum = Number.isFinite(rn) && rn >= 0 ? rn : s.refreshNum + 1;
+    s.pool = readPool(d.baseReward);
+    if (snap && snap !== s) {
+      snap.rewardGrade = s.rewardGrade;
+      snap.refreshNum = s.refreshNum;
+      snap.pool = s.pool;
+    }
+    refreshDaily.count++;
+    refreshDaily.spend += cost;
+    saveRefresh();
+    log.info(
+      '2384 ok. round=%d num=%d grade=%d(%s) cost=%d today=%d/%d.',
+      rounds,
+      s.refreshNum,
+      s.rewardGrade,
+      GRADE_LABELS[s.rewardGrade] || '?',
+      cost,
+      refreshDaily.count,
+      refreshDaily.spend,
+    );
+    if (refreshHit(s)) {
+      log.info(
+        'refresh target hit. grade=%d(%s) items=%s',
+        s.rewardGrade,
+        GRADE_LABELS[s.rewardGrade] || '?',
+        (s.pool || [])
+          .map(function (p) {
+            return p.itemId + 'x' + p.itemCount;
+          })
+          .join(','),
+      );
+      return;
+    }
+    await sleep(REFRESH_GAP_MS);
+  }
+}
+
 // ── lane 1：自动上车 ───────────────────────────────────────────────────
 /**
  * 上车一拍：前置闸 → 2365 权威 → state/窗/selfOn 判 → 2367 派兵。
@@ -658,13 +958,6 @@ async function boardPass() {
     log.debug('cq26 activity not open, board lane idle.');
     return cfg.idleMs;
   }
-  if (!gameData.cq26TransportTowerReady(TOWER_TRANSPORT)) {
-    log.debug(
-      'transport tower(id=%d) not activated, no boarding eligibility, idle.',
-      TOWER_TRANSPORT,
-    );
-    return cfg.idleMs;
-  }
   var s = await refreshSnapshot(false);
   if (!aliveFn()) return pausedExit('board');
   if (!s) return snapshotMissSleep('board');
@@ -673,7 +966,11 @@ async function boardPass() {
     return sleepToWindowEnd(s, cfg.idleMs);
   }
   if (s.selfOn === 1) {
-    log.debug('already boarded (selfOn=1), sleep to window end. userNumber=%d', s.userNumber);
+    log.debug(
+      'already boarded (selfOn=1), refresh chain then sleep to window end. userNumber=%d',
+      s.userNumber,
+    );
+    await runRefreshLoop(s);
     return sleepToWindowEnd(s, cfg.idleMs);
   }
   var toStart = s.times[ST_GET_ON] ? msUntilSec(s.times[ST_GET_ON].b) : 0;
@@ -686,6 +983,16 @@ async function boardPass() {
     return cfg.backoffMs;
   }
   var bkey = bits.int64Key(s.uuid);
+  if (boardSentKey === bkey) {
+    // 本窗已受理（isOk=1 回执锁）：即便服务器滞后回读 selfOn 仍为 0，也绝不重发 2367（防二次派兵上同一辆车）；
+    //   照常走窗内刷奖链——玩家中途改刷奖配置也能生效。
+    log.debug(
+      '2367 accepted earlier this window (boardSentKey hit), skip resend. selfOn=%d',
+      s.selfOn,
+    );
+    await runRefreshLoop(s);
+    return sleepToWindowEnd(s, cfg.idleMs);
+  }
   if (boardParamKey !== bkey) {
     boardParamKey = bkey;
     boardParamFails = 0; // 换车即新一窗记账：否则上一车的 param 拒绝会永久抵住后面的每一车
@@ -740,6 +1047,7 @@ async function boardPass() {
     log.warn('2367 ack isOk=%s (not 1, boarding unconfirmed).', d.isOk);
     return cfg.backoffMs;
   }
+  boardSentKey = bkey; // 受理锁认回执不认快照：后续拍绝不因滞后 selfOn=0 再发一次 2367
   log.info(
     'boarded ok. preset=%d heroes=%d slots=%d extra=%d',
     MCFG.boardPreset,
@@ -747,7 +1055,9 @@ async function boardPass() {
     troop.armyPosList.length,
     troop.extraArmyPos ? troop.extraArmyPos.armyNum : 0,
   );
-  s.selfOn = 1; // 乐观置位：同窗绝不重发 2367（应答 isOk=1 即权威），避免服务器滞后回读致二次派兵
+  // 强制重读 2365 拿权威 selfOn 供面板展示；重读失败/滞后回 0 都不放松受理锁（锁已在上面记账）
+  s = (await refreshSnapshot(true)) || s;
+  await runRefreshLoop(s);
   return sleepToWindowEnd(s, cfg.idleMs);
 }
 
@@ -845,15 +1155,6 @@ async function lootPass() {
     log.debug('cq26 activity not open, loot lane idle.');
     return cfg.idleMs;
   }
-  // 塔闸只挡轮询：掠夺资格由服务器终裁（state=20 + 2369 的 canLoot/配额），塔未激活时连面板入口都没有，
-  //   继续刷 2365/2369 只是空转流量（且会叠成 C1 那条拒绝日志的循环刷屏），故这里 idle。
-  if (!gameData.cq26TransportTowerReady(TOWER_TRANSPORT)) {
-    log.debug(
-      'transport tower(id=%d) not activated, skip 2365/2369 polling, idle.',
-      TOWER_TRANSPORT,
-    );
-    return cfg.idleMs;
-  }
   var s = await refreshSnapshot(false);
   if (!aliveFn()) return pausedExit('loot');
   if (!s) return snapshotMissSleep('loot');
@@ -870,11 +1171,11 @@ async function lootPass() {
   if (!r.ok) {
     // 可预期业务拒绝（阶段锁 / 无掠夺资格）：判据第 3 条属 info
     log.info('2369 rejected. code=%s reason=%s', r.code, rejectText(r));
-    return cfg.activeMs;
+    return pollMs();
   }
   if (!r.data || typeof r.data !== 'object') {
     log.warn('2369 malformed ack, data not object. code=%s type=%s', r.code, typeof r.data);
-    return cfg.activeMs;
+    return pollMs();
   }
   var d = r.data;
   var cap = Number(d.allLootNum) || 0;
@@ -937,7 +1238,7 @@ async function lootPass() {
       '2369 returned %d trains, 0 after filter (percent/blocked), re-poll by rhythm.',
       trains.length,
     );
-    return cfg.activeMs;
+    return pollMs();
   }
   // 骨架排序：货余量升序（已被推进过＝有车打得动）→ 乘客数升序（阶梯浅）；属未证实经验，样本表攒够后重定
   cands.sort(function (x, y) {
@@ -984,7 +1285,7 @@ async function lootPass() {
       'no watched-item target after probing %d trains, re-poll by rhythm.',
       Math.min(cands.length, PROBE_MAX),
     );
-    return cfg.activeMs;
+    return pollMs();
   }
   var troop = buildTrainTroop(MCFG.lootPreset);
   if (!troop) {
@@ -1022,7 +1323,7 @@ async function lootPass() {
       ret.code,
       lrej,
     );
-    return cfg.activeMs;
+    return pollMs();
   }
   var ack = ret.data || {};
   // 应答对象池化：recordSample 内部要 await 写盘闸门，所有结算字段必须**同帧**拆成标量再传下去
@@ -1164,13 +1465,6 @@ async function settlePass() {
     log.debug('cq26 activity not open, settle lane idle.');
     return cfg.idleMs;
   }
-  if (!gameData.cq26TransportTowerReady(TOWER_TRANSPORT)) {
-    log.debug(
-      'transport tower(id=%d) not activated, skip 2365/2385 polling, idle.',
-      TOWER_TRANSPORT,
-    );
-    return cfg.idleMs;
-  }
   var s = await refreshSnapshot(false);
   if (!aliveFn()) return pausedExit('settle');
   if (!s) return snapshotMissSleep('settle');
@@ -1294,6 +1588,7 @@ function ensureDay() {
   var day = todayStr(gameData.serverTime() || undefined);
   if (blocked.day !== day) blocked = { day: day, uuids: [] };
   if (samples.day !== day) samples = { day: day, list: [] };
+  if (refreshDaily.day !== day) refreshDaily = { day: day, spend: 0, count: 0, loaded: false };
   if (hitsDay !== day) {
     hitsDay = day;
     hitsToday = 0;
@@ -1338,6 +1633,57 @@ async function loadSamples() {
   }
   log.debug('sample table loaded: rows=%d day=%s.', samples.list.length, day);
   return true;
+}
+
+/**
+ * 回读当日刷奖记账（钻石上限是累计口径，页面重载必须续得上）。
+ * 与 blocked/samples 不同，这里不做 fail-closed 写闸：读失败时宁可当场再读一次，
+ *   也不允许拿内存 0 直接放行累计判定。
+ * @returns {Promise<boolean>} true = 读通道可用（含「键不存在」）
+ */
+async function loadRefresh() {
+  var day = ensureDay();
+  if (refreshDaily.loaded && refreshDaily.day === day) return true;
+  var saved;
+  try {
+    saved = await storage.data.get(DATA_NAME_REFRESH);
+  } catch (e) {
+    log.warn('load cq26Train.refresh failed: %s', e && e.message);
+    return false;
+  }
+  if (saved && typeof saved === 'object' && saved.date === day) {
+    refreshDaily = {
+      day: day,
+      spend: Math.max(0, Number(saved.spend) || 0),
+      count: Math.max(0, Number(saved.count) || 0),
+      loaded: true,
+    };
+  } else {
+    refreshDaily = { day: day, spend: 0, count: 0, loaded: true };
+  }
+  log.debug(
+    'refresh ledger loaded: day=%s count=%d spend=%d.',
+    day,
+    refreshDaily.count,
+    refreshDaily.spend,
+  );
+  return true;
+}
+
+/**
+ * 落盘当日刷奖记账（每次刷奖成功后调用，fire-and-forget 但自身兜错）。
+ * @returns {Promise<void>}
+ */
+async function saveRefresh() {
+  try {
+    await storage.data.set(DATA_NAME_REFRESH, {
+      date: refreshDaily.day,
+      spend: refreshDaily.spend,
+      count: refreshDaily.count,
+    });
+  } catch (err) {
+    log.warn('persist refresh ledger failed.', err);
+  }
 }
 
 /**
@@ -1419,64 +1765,28 @@ async function recordSample(c, det, res, troop) {
 var presetOptions = battlePresetOptions();
 
 /**
- * 「秒距今」换算成人话（供状态行展示窗口倒计时）。
- * @param {number} sec 距今秒（<=0 回「已到」）
+ * 状态区「当前状态」单行：上车窗阶段按 selfOn 收敛为 已上车/未上车（窗体本身不再是状态），
+ *   行驶/到站直述；优先本模块权威快照，其次游戏侧缓存 mainData（同口径映射），都无回未探测。
+ * @param {number} state CQ26TrainStatus 值
+ * @param {number} selfOn 本队是否已上车（1=已上）
  * @returns {string}
  */
-function fmtLeft(sec) {
-  if (!(sec > 0)) return '已到';
-  var h = Math.floor(sec / 3600);
-  var m = Math.floor((sec % 3600) / 60);
-  return h > 0 ? h + '时' + m + '分' : m + '分';
+function trainStateName(state, selfOn) {
+  if (state === ST_ROAD) return '行驶中';
+  if (state === ST_REWARD) return '已到站';
+  if (state === ST_GET_ON) return selfOn === 1 ? '已上车' : '未上车';
+  return '状态 ' + state;
 }
 
 /**
- * 状态区「列车状态」：优先本模块权威快照，其次游戏侧缓存 mainData（功能未启用时也能看），都没有回未探测。
- *   保留上下车/乘客/到站结算信息（这些不进单独状态行，避免信息丢失）。
+ * 状态区「当前状态」。
  * @returns {string}
  */
 function stateText() {
-  var s = snap;
-  if (!s) {
-    var md = gameData.cq26TrainMainData(); // ACL 已投影成标量，不持游戏对象图
-    if (!md || !md.state) return '未探测（启用后自动读，或点下方按钮）';
-    return (
-      '游戏缓存 · 状态 ' +
-      md.state +
-      ' · 已上车 ' +
-      (md.selfOn === 1 ? '是' : '否') +
-      '\n基础奖励 ' +
-      (md.baseRewardGet === 1 ? '已领' : '未领') +
-      ' · 可翻卡 ' +
-      md.shareHave +
-      ' 次'
-    );
-  }
-  var label =
-    s.state === ST_GET_ON
-      ? '上车窗'
-      : s.state === ST_ROAD
-        ? '行驶中'
-        : s.state === ST_REWARD
-          ? '已到站'
-          : 'state=' + s.state;
-  var win = s.times[s.state];
-  var srv = gameData.serverTime() || Math.floor(Date.now() / 1000);
-  var lines = [label + '（' + fmtLeft(win && win.e ? win.e - srv : 0) + '后切换）'];
-  lines.push(
-    '上车 ' + (s.selfOn === 1 ? '已上' : '未上') + ' 乘客 ' + s.userNumber + ' 被掠 ' + s.lootedNum,
-  );
-  if (s.settleState === ST_REWARD) {
-    lines.push(
-      '到站结算 基础奖励 ' +
-        (s.baseRewardGet === 1 ? '已领' : '未领') +
-        ' 可翻卡 ' +
-        s.shareHave +
-        '次 未翻位 ' +
-        (cardCache ? cardCache.list.length : '?'),
-    );
-  }
-  return lines.join('\n');
+  if (snap) return trainStateName(snap.state, snap.selfOn);
+  var md = gameData.cq26TrainMainData(); // ACL 已投影成标量，不持游戏对象图
+  if (!md || !md.state) return '未探测';
+  return trainStateName(md.state, md.selfOn);
 }
 
 /**
@@ -1492,15 +1802,33 @@ function todayLootText() {
 }
 
 /**
- * 状态区「今日奖档」：当前奖档 + 已刷次数（服务端无刷新次数上限字段，不编造分母）。
+ * 状态区「今日奖档」：本车当前品级名（卡车同款五档字典），只出名字；未读回 '—'。
  * @returns {string}
  */
 function todayGradeText() {
   var s = snap;
-  if (s) return '奖档 ' + s.rewardGrade + ' · 已刷 ' + s.refreshNum;
-  var md = gameData.cq26TrainMainData();
-  if (!md || !md.state) return '—';
-  return '奖档 ' + md.rewardGrade + ' · 已刷 ' + md.refreshNum;
+  var md = s ? null : gameData.cq26TrainMainData();
+  var grade = s ? s.rewardGrade : md && md.state ? md.rewardGrade : 0;
+  if (!grade) return '—';
+  return GRADE_LABELS[grade] || '品级 ' + grade;
+}
+
+/**
+ * 状态区「刷新次数」：今日已刷 / 上限（累计日账，未回读回 '—'）。
+ * @returns {string}
+ */
+function refreshCountText() {
+  if (!refreshDaily.loaded) return '—';
+  return refreshDaily.count + '/' + (Number(MCFG.refreshMax) || 0);
+}
+
+/**
+ * 状态区「钻石消耗」：今日耗钻 / 上限（累计日账，未回读回 '—'）。
+ * @returns {string}
+ */
+function diamondSpendText() {
+  if (!refreshDaily.loaded) return '—';
+  return refreshDaily.spend + '/' + (Number(MCFG.refreshDiamondCap) || 0);
 }
 
 /**
@@ -1515,8 +1843,13 @@ function buildDefaults() {
     lootEnabled: false,
     lootPreset: 1,
     maxPercent: 95,
-    lootItems: TRAIN_ITEM_POOL.slice(),
-    lootItemsOff: [],
+    lootItems: [],
+    lootPollSec: 90,
+    refreshEnabled: false,
+    refreshGrade: 0,
+    refreshItems: [],
+    refreshDiamondCap: 1000,
+    refreshMax: 10,
     settleEnabled: true,
   };
 }
@@ -1530,9 +1863,8 @@ function buildFields() {
     {
       key: '_state',
       type: 'text',
-      label: '列车状态',
+      label: '当前状态',
       status: true,
-      multiline: true,
       get: stateText,
     },
     {
@@ -1550,33 +1882,30 @@ function buildFields() {
       get: todayGradeText,
     },
     {
-      key: 'probeBtn',
-      type: 'button',
-      label: '↻ 探测列车状态（发一条 2365）',
-      busyText: '探测中…',
-      onClick: async function () {
-        snap = null;
-        var s = await refreshSnapshot(true);
-        return s ? '已读取：state=' + s.state : '读取失败（在途或应答异常），详见日志';
-      },
+      key: '_refreshCnt',
+      type: 'text',
+      label: '刷新次数',
+      status: true,
+      get: refreshCountText,
     },
     {
-      key: 'settleEnabled',
-      type: 'checkbox',
-      section: '到站结算',
-      label: '到站自动领奖 + 翻卡',
-    },
-    {
-      key: '_settleNote',
-      type: 'note',
-      section: '到站结算',
-      text: '到站后自动翻 3 次卡（盲翻，挑哪张期望相同）、领一次基础奖励；每 5 秒一张，不派兵也不花钻石。',
+      key: '_diamondSpend',
+      type: 'text',
+      label: '钻石消耗',
+      status: true,
+      get: diamondSpendText,
     },
     {
       key: 'boardEnabled',
       type: 'checkbox',
       section: '自动上车',
       label: '窗内自动上车',
+      secCollapsible: true,
+      secCollapsed: true,
+      secSummary: function (c) {
+        if (!c || !c.boardEnabled) return '关';
+        return '战斗' + (Number(c.boardPreset) || 1) + ' · 开';
+      },
     },
     {
       key: 'boardPreset',
@@ -1587,10 +1916,73 @@ function buildFields() {
       hint: '上车兵在整个行驶段挂在车上，被掠夺时也用它守',
     },
     {
+      key: 'refreshEnabled',
+      type: 'checkbox',
+      section: '窗内刷奖',
+      label: '上车后窗内自动刷奖',
+      secCollapsible: true,
+      secCollapsed: true,
+      secSummary: function (c) {
+        if (!c || !c.refreshEnabled) return '关';
+        var n = Array.isArray(c.refreshItems) ? c.refreshItems.length : 0;
+        return (GRADE_LABELS[c.refreshGrade] || '不限') + ' · 物品' + n + ' · 开';
+      },
+    },
+    {
+      key: '_refreshNote',
+      type: 'note',
+      section: '窗内刷奖',
+      text: '首刷免费，其后每次 100 钻，第 6 刷必出传奇；命中即停。目标=品级与关键物品「且」关系（只设一条则只判该条；全空=不刷）。18:00 发车前 1 分钟留边即停。「关键物品」清单不依赖开关，可随时用「＋添加物品」预先配置。',
+    },
+    {
+      key: 'refreshGrade',
+      type: 'select',
+      section: '窗内刷奖',
+      label: '目标品级',
+      hint: '低于此值继续刷（默认不限）',
+      options: GRADE_OPTIONS.map(function (o) {
+        return { value: o.v, label: o.label };
+      }),
+    },
+    {
+      key: 'refreshItems',
+      type: 'picklist',
+      section: '窗内刷奖',
+      label: '关键物品（池内含任一即命中）',
+      hint: '候选取自奖励预览 ∪ 游戏配置实证全集；与拦截「关注物品」各自独立。清单为空=只按品级判定。',
+      resolve: lootItemResolve,
+      all: refreshCandidateIds,
+    },
+    {
+      key: 'refreshDiamondCap',
+      type: 'number',
+      section: '窗内刷奖',
+      label: '今日耗钻上限（累计）',
+      min: 0,
+      step: 50,
+      topHint: '跨页面重载累计；余额闸只看钻石本体（背包未开封的钻石道具不算）',
+    },
+    {
+      key: 'refreshMax',
+      type: 'number',
+      section: '窗内刷奖',
+      label: '今日刷新次数上限',
+      min: 1,
+      max: 30,
+      step: 1,
+    },
+    {
       key: 'lootEnabled',
       type: 'checkbox',
       section: '自动拦截',
       label: '自动拦截',
+      secCollapsible: true,
+      secCollapsed: true,
+      secSummary: function (c) {
+        if (!c || !c.lootEnabled) return '关';
+        var n = Array.isArray(c.lootItems) ? c.lootItems.length : 0;
+        return '关注' + n + ' · 开';
+      },
     },
     {
       key: '_lootNote',
@@ -1604,38 +1996,70 @@ function buildFields() {
       section: '自动拦截',
       label: '拦截战斗预设',
       options: presetOptions,
-      showIf: function (c) {
-        return !!c.lootEnabled;
-      },
     },
     {
       key: 'maxPercent',
       type: 'number',
       section: '自动拦截',
-      label: '货物余量上限 %',
+      label: '拦截上限（%）',
       min: 1,
       max: 100,
       step: 1,
       topHint: '只打已被推进过的车',
-      showIf: function (c) {
-        return !!c.lootEnabled;
-      },
+    },
+    {
+      key: 'lootPollSec',
+      type: 'number',
+      section: '自动拦截',
+      label: '拦截间隔（秒）',
+      min: 15,
+      max: 600,
+      step: 5,
+      topHint: '行驶段重扫可掠列表的节奏，默认 90',
     },
     {
       key: 'lootItems',
-      type: 'sortlist',
-      checkable: true,
-      offKey: 'lootItemsOff',
+      type: 'picklist',
       section: '自动拦截',
       label: '关注物品（池内含这些才打）',
-      hint: '清单取自游戏奖励预览；勾选要关注的物品，奖池命中任一即打；全不勾=不拦。',
+      hint: '候选取自游戏奖励预览；用「＋添加物品」加入关注，奖池命中任一即打；清单为空=不拦。',
       resolve: lootItemResolve,
       all: rewardPoolIds,
-      showIf: function (c) {
-        return !!c.lootEnabled;
+    },
+    {
+      key: 'settleEnabled',
+      type: 'checkbox',
+      section: '到站结算',
+      label: '到站自动领奖 + 翻卡',
+      secCollapsible: true,
+      secCollapsed: true,
+      secSummary: function (c) {
+        return c && c.settleEnabled ? '开' : '关';
       },
     },
+    {
+      key: '_settleNote',
+      type: 'note',
+      section: '到站结算',
+      text: '到站后自动翻 3 次卡（盲翻，挑哪张期望相同）、领一次基础奖励；每 5 秒一张，不派兵也不花钻石。',
+    },
   ];
+}
+
+/**
+ * picklist id 数组归一：只留正整数、保序去重；非数组回 []。
+ * @param {Array<string|number>} arr cfg 中的原始 id 数组
+ * @returns {number[]}
+ */
+function dedupeIds(arr) {
+  var out = [];
+  var src = Array.isArray(arr) ? arr : [];
+  for (var i = 0; i < src.length; i++) {
+    var n = Number(src[i]);
+    if (!(n > 0) || out.indexOf(n) >= 0) continue;
+    out.push(n);
+  }
+  return out;
 }
 
 /**
@@ -1650,19 +2074,16 @@ function normalizeCfg(c) {
     lootEnabled: !!c.lootEnabled,
     lootPreset: Math.min(8, Math.max(1, Number(c.lootPreset) || 1)),
     maxPercent: Math.min(100, Math.max(1, Number(c.maxPercent) || 95)),
-    // sortlist：cfg.lootItems=拖拽序、cfg.lootItemsOff=未勾项；MCFG.lootItems 取「已勾且按序去重」的有效集（供 matchWatchedItem 直接消费）
-    lootItems: (function () {
-      var off = new Set((Array.isArray(c.lootItemsOff) ? c.lootItemsOff : []).map(String));
-      var arr = Array.isArray(c.lootItems) ? c.lootItems : [];
-      var out = [];
-      for (var i = 0; i < arr.length; i++) {
-        var n = Number(arr[i]);
-        if (!(n > 0) || off.has(String(n)) || out.indexOf(n) >= 0) continue;
-        out.push(n);
-      }
-      return out;
-    })(),
+    // picklist：cfg.lootItems 即「已添加」id 数组，MCFG 只做正整数去重保序（供 matchWatchedItem 直接消费）
+    lootItems: dedupeIds(c.lootItems),
     settleEnabled: c.settleEnabled !== false,
+    lootPollMs: Math.min(600, Math.max(15, Number(c.lootPollSec) || 90)) * 1000,
+    // 窗内刷奖：与 lootItems 同套 picklist 归一，两份清单互相独立
+    refreshEnabled: !!c.refreshEnabled,
+    refreshGrade: Math.min(5, Math.max(0, Number(c.refreshGrade) || 0)),
+    refreshItems: dedupeIds(c.refreshItems),
+    refreshDiamondCap: Math.max(0, Number(c.refreshDiamondCap) || 0),
+    refreshMax: Math.min(30, Math.max(1, Number(c.refreshMax) || 10)),
   };
 }
 

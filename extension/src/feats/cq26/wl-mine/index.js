@@ -1320,6 +1320,20 @@ function fmtHM(sec) {
 }
 
 /**
+ * 折叠头摘要（盗采/协助 itemlist）：全不勾 = 「不动」；否则「矿种N」+ 有门槛时「· 门槛K」。
+ * @param {*} state 清单状态（未登记 = 默认勾选 + 不限）
+ * @returns {string}
+ */
+function mineListSummary(state) {
+  var p = legPlan(state);
+  if (!p.whitelist.length) return '全不勾 · 不动';
+  var n = Object.keys(p.mins).filter(function (k) {
+    return p.mins[k] > 0;
+  }).length;
+  return '矿种' + p.whitelist.length + (n ? ' · 门槛' + n : '');
+}
+
+/**
  * 面板 fields：4 行只读状态置顶（纯读 22072 快照与行军快照，零额外请求）+ 说明横幅 + 5 个可调项。
  *   状态置顶是 CQ26 家族统一口径（当前状态放卡片最前边）。
  * @returns {object[]}
@@ -1384,22 +1398,33 @@ function buildFields() {
       key: '_legsNote',
       type: 'note',
       text:
-        '一条总闸管三条腿（采集派兵 / 盗采 / 协助，开关在卡片头部）；' +
-        '三腿无子开关，各自受自己的每日额度、矿种清单与赛季阶段约束。',
+        '一条总闸管采集 / 盗采 / 协助（开关在卡片头部）；' +
+        '三者无子开关，各自受自己的每日额度、矿种清单与赛季阶段约束。',
     },
     {
       key: 'gatherItemWhitelist',
       type: 'multiopts',
       label: '采集矿种',
-      section: '采集腿（派兵，8 轮 × 安全期）',
+      section: '采集（派兵，8 轮 × 安全期）',
+      secCollapsible: true,
+      secCollapsed: true,
+      secSummary: function (c) {
+        var a = c && Array.isArray(c.gatherItemWhitelist) ? c.gatherItemWhitelist : [];
+        return a.length ? '矿种' + a.length : '不限矿种';
+      },
       options: MINE_OPTIONS,
-      hint: '勾选要派兵开采的矿种；全不勾 = 不限矿种。采集腿按「离主城最近」选点，好压进行军 ETA 以便一天塞满 8 轮',
+      hint: '勾选要派兵开采的矿种；全不勾 = 不限矿种。按「离主城最近」选点，好压进行军 ETA 以便一天塞满 8 轮',
     },
     {
       key: 'stealItems',
       type: 'itemlist',
       label: '盗采矿种',
-      section: '盗采腿（外服，即时结算）',
+      section: '盗采（外服，即时结算）',
+      secCollapsible: true,
+      secCollapsed: true,
+      secSummary: function (c) {
+        return mineListSummary(c && c.stealItems);
+      },
       items: MINE_POOL,
       nameGrow: true,
       numKey: 'min',
@@ -1407,14 +1432,19 @@ function buildFields() {
       numPlaceholder: '不限',
       numTitle: '该矿种最低可盗量（oNum），低于此值的点不盗；0=不限',
       head: { name: '矿种', num: '最低可盗量' },
-      topHint: '取消勾选=不盗该矿种；最低可盗量 0=不限；全不勾=盗采腿不动',
+      topHint: '取消勾选=不盗该矿种；最低可盗量 0=不限；全不勾=盗采不动',
       hint: '只偷外服「已过安全期且仍有存量」的点；可盗量低于该矿种门槛的点不偷，把每日 3 次额度花在肥点上',
     },
     {
       key: 'helpItems',
       type: 'itemlist',
       label: '协助矿种',
-      section: '协助腿（本服他人采点）',
+      section: '协助（本服他人采点）',
+      secCollapsible: true,
+      secCollapsed: true,
+      secSummary: function (c) {
+        return mineListSummary(c && c.helpItems);
+      },
       items: MINE_POOL,
       nameGrow: true,
       numKey: 'min',
@@ -1422,7 +1452,7 @@ function buildFields() {
       numPlaceholder: '不限',
       numTitle: '该矿种最低可协量（oNum），低于此值的点不协；0=不限',
       head: { name: '矿种', num: '最低可协量' },
-      topHint: '取消勾选=不协该矿种；最低可协量 0=不限；全不勾=协助腿不动',
+      topHint: '取消勾选=不协该矿种；最低可协量 0=不限；全不勾=协助不动',
       hint: '给本服他人正在开采的点加保护并即时领奖励（不扣对方的采集量）；可获量低于该矿种门槛的点不协',
     },
   ];

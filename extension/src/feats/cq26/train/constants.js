@@ -17,6 +17,8 @@ export const CMD_LOOT = 2370;
 export const CMD_INFO = 2375;
 /** @type {number} 2373 SERIES_FROST_TRAIN_GET_REWARD：领到站基础奖励（req {uuid}，仅 state=30） */
 export const CMD_REWARD = 2373;
+/** @type {number} 2384 SERIES_FROST_TRAIN_REFRESH：刷新当前车奖池（req {uuid}，仅 state=10；resp {isOk,baseReward[],shareReward[],selfRewardRefreshNum,rewardGrade}） */
+export const CMD_REFRESH = 2384;
 /** @type {number} 2385 SERIES_FROST_TRAIN_CARD_INFO：翻卡奖池分页（req {uuid,pageId,needEmpty}，每页 32 个卡位） */
 export const CMD_CARD_LIST = 2385;
 /** @type {number} 2386 SERIES_FROST_TRAIN_CARD_REWARD：翻一张卡（req {uuid,index}） */
