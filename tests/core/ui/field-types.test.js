@@ -237,7 +237,10 @@ test('secCollapsible / secCollapsed 支持函数 (cfg)：运行时决定可折�
   const collapsed = buildFieldsHTML('ft-sec', f);
   assert.match(collapsed, /class="pc-fsec pc-fsectoggle"/);
   assert.match(collapsed, /aria-expanded="false"/);
-  assert.match(collapsed, /<span class="pc-fsecsum">印石季暂不支持<\/span>/);
+  assert.match(
+    collapsed,
+    /<span class="pc-fsecsum" data-secsum="自动组队" data-secsumfid="ft-sec">印石季暂不支持<\/span>/,
+  );
   assert.match(collapsed, /<div class="pc-fsec-body" hidden>/);
   configs['ft-sec'] = { on: false };
   const plain = buildFieldsHTML('ft-sec', f);
