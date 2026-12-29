@@ -8,7 +8,7 @@
  * 空位语义一致。典型消费者：快捷战斗的触屏快捷条按钮布局（空行空列由消费方渲染时裁掉，
  * 本控件始终按完整网格展示，便于继续拖放）。
  *
- * 装配范式同 sortlist：assemble/sync 同源 mountSlotGrid，pointer 拖拽直接绑定
+ * 装配范式同 dynlist·sortable：assemble/sync 同源 mountSlotGrid，pointer 拖拽直接绑定
  * （闭包态 + window 监听不套 dispatcher），落点命中用格子/池的 rect 手工检测
  * （不依赖 document.elementFromPoint，面板在 Shadow DOM 内同样可靠）；
  * 松手真的变更过才回写 arr → 重刷重绑 → ctx.commit()（存档热更）。

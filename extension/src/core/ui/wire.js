@@ -739,7 +739,7 @@ function wireSettings(panel) {
  * @param {Element} root 绑定范围：整面板（首次装配）或刚重建的某个 .pc-sec-body
  */
 export function wireControls(root) {
-  // 有状态清单（uidlist/sortlist/itemlist）+ 标量 UID 行：注册表驱动装配（assemble 钩子 = mount*/bindUidScalar）。
+  // 有状态清单（uidlist/dynlist/itemlist）+ 标量 UID 行：注册表驱动装配（assemble 钩子 = mount*/bindUidScalar）。
   //   commit 收口 ctx.commit（save+apply+log），assembleCtx 从容器 data-fkey/data-ukey 解析 owning descriptor。
   assembleTypeModules(root, assembleCtx);
 }

@@ -179,13 +179,13 @@ extension/
    │  │  ├─ behavior-log.js  行为日志子系统（显式中文短句事件、内存最近 300 条、分块落盘/恢复/清空/降级）
    │  │  ├─ behavior-log-model.js 行为日志纯模型（归一化/NDJSON/元数据回收/尾块选取）
    │  │  └─ util.js          跨 feat 纯函数叶子（sleep/createWaker/parseData/todayStr/safeStringify/serverTimeSec…）
-   │  └─ ui/                 表现层：Shadow DOM 浮动图标 + 面板（PC 固定窗口文字 TAB / 旧版编号分区；标题栏/勾选网格/深浅主题）+ 独立浮窗（聊天/地图/运行日志等；12 文件 + field-types/ 27）
+   │  └─ ui/                 表现层：Shadow DOM 浮动图标 + 面板（PC 固定窗口文字 TAB / 旧版编号分区；标题栏/勾选网格/深浅主题）+ 独立浮窗（聊天/地图/运行日志等；17 文件 + field-types/ 36）
    │     ├─ index.js         mountUI 编排（图标/面板/热态）
    │     ├─ panel.js         菜单树→卡片/pane 渲染、世界态与钻石读数、升级横幅；wire.js 绑事件
    │     ├─ fields.js        descriptor.fields[] → 面板行纯构建器（具体类型渲染已迁 field-types/）
-   │     ├─ field-types/     字段类型 module 注册表：23 个类型各一文件（number/string/text/select/uid/uidlist/sortlist/
-   │     │                   ranges/timeranges/multiopts/tripick/ctrlrow/infogrid/itemlist/huntlist/farmrules/minerules/
-   │     │                   presetpool/rallygrid/queueskills/button/checkbox/note）+ index 注册表 + ctx/row-drag/uid-core 共享核
+   │     ├─ field-types/     字段类型 module 注册表：31 个类型各一文件（number/string/text/select/uid/uidlist/dynlist/picklist/
+   │     │                   itemlist/ranges/timeranges/multiopts/tripick/ctrlrow/infogrid/huntlist/farmrules/minerules/
+   │     │                   presetpool/rallygrid/queueskills/button/checkbox/note/slotgrid/dockslots/scansched/matrixselect/kvkark/kvkarkmap/kvkgather）+ index 注册表 + ctx/row-drag/uid-core 共享核
    │     ├─ welcome.js       启动署名告知页（非模态，不参与任何准入判定）
    │     └─ consts/dom/icon-pos/icon-svg/panel-css  零依赖叶子原语
    └─ feats/                 功能模块：目录层级对齐面板六类别，72 个 feat 注册点 = 70 个 index.js + system/map 簇的两个独立入口

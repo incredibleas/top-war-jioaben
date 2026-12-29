@@ -1,7 +1,7 @@
 /**
  * 整行 pointer 拖拽换位共享核（T5，架构审查候选 1 · Option A 全量收编）。
  *
- * sortlist（领取优先级）与 itemlist（物品清单）两条面板清单同源共用，逻辑一字不差。迁自 widgets.js（T5 退役）。
+ * dynlist·sortable（优先级清单）与 itemlist（物品清单）两条面板清单同源共用，逻辑一字不差。迁自 widgets.js（T5 退役）。
  * 拖拽中就地移动真实行节点、只刷序号（不整块重刷，保住被拖行的节点）；move/up 监听挂 window
  *   （指针移出面板/落到游戏画布仍持续送达）；期间置 `box.__pcRowDrag` 让面板重刷跳过（防 ui.refresh 摧毁被拖行）；
  *   松手且真移动过才把 DOM 顺序交给 commit，由调用方回写状态 → 重刷 + 重绑 → 持久化热更。
@@ -17,14 +17,14 @@ const DRAG_WRAP_CLS = 'pc-sgrabbing';
 const DRAG_START_PX = 4;
 
 /**
- * 整行 pointer 拖拽换位的共用装配（sortlist 与 itemlist 两条面板清单同源，逻辑一字不差）。
+ * 整行 pointer 拖拽换位的共用装配（dynlist·sortable 与 itemlist 两条面板清单同源，逻辑一字不差）。
  * `opt.handleSel` 非空时只有落点命中该选择器才起拖——两条清单都传手柄选择器：itemlist 行内有输入框，
- * sortlist/itemlist 的整行起拖会抢走面板纵向拖动；行体本身须不设 touch-action:none，否则触摸滚动被 CSS 直接卡死。
+ * dynlist·sortable/itemlist 的整行起拖会抢走面板纵向拖动；行体本身须不设 touch-action:none，否则触摸滚动被 CSS 直接卡死。
  * @param {object} opt 配置
  * @param {HTMLElement} opt.box 清单容器（拖拽标志宿主）
- * @param {string} opt.rowSel 行选择器（相对 box，如 '.pc-srows .pc-srow'）
- * @param {string} opt.wrapSel 行包装选择器（相对 box，如 '.pc-srows'）
- * @param {string} opt.rankSel 行内序号节点选择器（如 '.pc-srank' / '.pc-irank'）
+ * @param {string} opt.rowSel 行选择器（相对 box，如 '.pc-dlist-srow'）
+ * @param {string} opt.wrapSel 行包装选择器（相对 box，如 '.pc-dlist-box'）
+ * @param {string} opt.rankSel 行内序号节点选择器（如 '.pc-dlist-rank' / '.pc-irank'）
  * @param {function(HTMLElement[]):void} opt.commit 松手后按 DOM 顺序回写（只在真移动过时调用，入参为当前行节点数组）
  * @param {string[]} [opt.skipCls] 落点带这些 class 即不起拖（勾选框等）
  * @param {string} [opt.handleSel] 拖拽手柄选择器（缺省 = 整行可拖）

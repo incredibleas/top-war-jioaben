@@ -43,8 +43,8 @@ import { buttonType } from './button.js';
 import { textType } from './text.js';
 import { noteType } from './note.js';
 import { uidlistType } from './uidlist.js';
-import { sortlistType } from './sortlist.js';
 import { picklistType } from './picklist.js';
+import { dynlistType } from './dynlist.js';
 import { itemlistType } from './itemlist.js';
 import { uidType } from './uid.js';
 import { tripickType } from './tripick.js';
@@ -116,7 +116,7 @@ function runAssembleHook(root, hook, makeCtx) {
 }
 
 /**
- * 首次装配 / 卡重建重绑：对有状态清单（uidlist/sortlist/itemlist）与标量 UID 行逐个调 assemble。
+ * 首次装配 / 卡重建重绑：对有状态清单（uidlist/dynlist/itemlist）与标量 UID 行逐个调 assemble。
  * 替代 wire.wireControls 旧的逐类 querySelectorAll + mount*（widgets.js T5 退役）。
  * @param {Element} root 绑定范围（整面板或刚重建的 .pc-sec-body）
  * @param {function(Element):object|null} makeCtx 装配级 ctx 工厂（commit 收口 save+apply+log）
@@ -155,8 +155,8 @@ registerType(buttonType);
 registerType(textType);
 registerType(noteType);
 registerType(uidlistType);
-registerType(sortlistType);
 registerType(picklistType);
+registerType(dynlistType);
 registerType(itemlistType);
 registerType(uidType);
 registerType(tripickType);

@@ -26,7 +26,7 @@ export function cardHead(label, chkHTML, expandable, extraHTML, open) {
 }
 
 // 全部字段类型渲染器已迁 field-types/<type>.js module（T1~T5，strangler 终态）：
-//   容器型 ranges/multiopts/minerules/farmrules/timeranges/huntlist/presetpool/infogrid/uidlist/sortlist/itemlist，
+//   容器型 ranges/multiopts/minerules/farmrules/timeranges/huntlist/presetpool/infogrid/uidlist/dynlist/itemlist，
 //   内联型 checkbox/number/select/string/button/text/note/tripick/ctrlrow/uid/rallygrid。
 //   旧 FIELD_BOXES / FIELD_INLINE 两渲染表随之退役，渲染分发只查 module 注册表 + number 兜底。
 //   有状态清单的装配（mount*）迁各 module 的 assemble/sync 钩子，共享核落 uid-core.js / row-drag.js，widgets.js 删除。
@@ -38,7 +38,7 @@ export function cardHead(label, chkHTML, expandable, extraHTML, open) {
  * 就地重刷一个容器型字段（.pc-rng / .pc-mopts / .pc-mrule / .pc-frule / .pc-trule / .pc-igraphbox …）的内层 HTML：
  * 靠外壳上的 data-id + data-fkey 反查 descriptor，再按 type 走 module 注册表渲染，
  * 与 buildFieldsHTML 首次渲染严格同源（同一 render、同一参数顺序）。
- * 有状态的清单（uidlist/sortlist/itemlist）不走这里，由各 module 的 sync 钩子（mount*）重刷并重绑
+ * 有状态的清单（uidlist/dynlist/itemlist）不走这里，由各 module 的 sync 钩子（mount*）重刷并重绑
  *   （innerHTML 整块重刷会拆掉拖拽/勾选/行状态机监听）。
  * @param {Element} box 带 data-id/data-fkey 的字段容器
  * @returns {boolean} 是否刷了（功能/字段查不到、类型无 box module 时 false）

@@ -51,7 +51,8 @@ const { buttonType } = await import('../../../extension/src/core/ui/field-types/
 const { textType } = await import('../../../extension/src/core/ui/field-types/text.js');
 const { noteType } = await import('../../../extension/src/core/ui/field-types/note.js');
 const { uidlistType } = await import('../../../extension/src/core/ui/field-types/uidlist.js');
-const { sortlistType } = await import('../../../extension/src/core/ui/field-types/sortlist.js');
+const { uidFormFields } = await import('../../../extension/src/core/ui/field-types/uid-core.js');
+const { dynlistType } = await import('../../../extension/src/core/ui/field-types/dynlist.js');
 const { itemlistType } = await import('../../../extension/src/core/ui/field-types/itemlist.js');
 const { uidType } = await import('../../../extension/src/core/ui/field-types/uid.js');
 const { tripickType } = await import('../../../extension/src/core/ui/field-types/tripick.js');
@@ -159,7 +160,9 @@ test('checkbox hint：默认整行渲染在开关下方，hintInline 保留城�
     { flag: true },
     'fid1',
   );
-  assert.match(block, /<div class="pc-cbhint"><label class="pc-row">/);
+  assert.match(block, /<div class="pc-cbhint"><div class="pc-row">/);
+  assert.match(block, /<label class="pc-rlab" for="pc-fid1-flag">撤田腾队列<\/label>/);
+  assert.match(block, /<input type="checkbox" id="pc-fid1-flag" class="pc-fchk"/);
   assert.match(block, /<div class="pc-rnghint">行军队列不足时撤回下田采集行军<\/div>/);
   assert.ok(!block.includes('pc-frow'));
   const compact = checkboxType.render(
@@ -169,6 +172,7 @@ test('checkbox hint：默认整行渲染在开关下方，hintInline 保留城�
     'fid1',
   );
   assert.match(compact, /class="pc-row pc-frow"/);
+  assert.match(compact, /<label class="pc-flab" for="pc-fid1-g">/);
   assert.match(compact, /class="pc-fhint">冷却到点自动释放</);
   assert.ok(!compact.includes('pc-cbhint'));
 });
@@ -180,10 +184,11 @@ test('number/select hint：fd.hint 时套 .pc-hintwrap 整行说明（与 checkb
     { m: 5 },
     'fid1',
   );
-  assert.match(hinted, /^<div class="pc-hintwrap"><label class="pc-row">/);
+  assert.match(hinted, /^<div class="pc-hintwrap"><div class="pc-row">/);
+  assert.match(hinted, /<label class="pc-rlab" for="pc-fid1-m">组队超时（分钟）<\/label>/);
   assert.match(hinted, /<div class="pc-rnghint">到点放弃点名回池<\/div><\/div>$/);
   const plain = numberType.render(null, { key: 'm', label: '数量', min: 0 }, { m: 1 }, 'fid1');
-  assert.match(plain, /^<label class="pc-row">/);
+  assert.match(plain, /^<div class="pc-row">/);
   assert.ok(!plain.includes('pc-hintwrap'));
   const sel = selectType.render(
     null,
@@ -197,8 +202,8 @@ test('number/select hint：fd.hint 时套 .pc-hintwrap 整行说明（与 checkb
     { s: 'group' },
     'fid1',
   );
-  assert.match(sel, /^<div class="pc-hintwrap"><label class="pc-row">/);
-  assert.match(sel, /class="pc-fsel pc-fselw"/);
+  assert.match(sel, /^<div class="pc-hintwrap"><div class="pc-row">/);
+  assert.match(sel, /class="pc-fsel pc-fselw" id="pc-fid1-s"/);
   assert.match(sel, /<div class="pc-rnghint">房间名尾缀 #N<\/div><\/div>$/);
   const selPlain = selectType.render(
     null,
@@ -206,7 +211,8 @@ test('number/select hint：fd.hint 时套 .pc-hintwrap 整行说明（与 checkb
     { s: 'a' },
     'fid1',
   );
-  assert.match(selPlain, /^<label class="pc-row">/);
+  assert.match(selPlain, /^<div class="pc-row">/);
+  assert.match(selPlain, /<label class="pc-rlab" for="pc-fid1-s">方式<\/label>/);
   assert.ok(!selPlain.includes('pc-hintwrap'));
 });
 
@@ -1697,7 +1703,10 @@ test('T4 buildFieldsHTML：number prefix/suffix 端点常显（完整地址包�
   assert.match(html, /class="pc-affixwrap"/);
   assert.match(html, />http:\/\/127\.0\.0\.1:</);
   assert.match(html, />\/log</);
-  assert.match(html, /input type="number" data-id="ft-affix" data-key="p"[^>]*value="7391"/);
+  assert.match(
+    html,
+    /input type="number" id="pc-ft-affix-p" data-id="ft-affix" data-key="p"[^>]*value="7391"/,
+  );
 });
 
 // checkbox 事件级
@@ -2129,7 +2138,8 @@ test('note：无 events，render 输出转义说明横幅', () => {
 
 test('T5 注册：7 类型在表，kind/cls/assembleSel 形状正确', () => {
   assert.equal(getTypeModule('uidlist'), uidlistType);
-  assert.equal(getTypeModule('sortlist'), sortlistType);
+  assert.equal(getTypeModule('dynlist'), dynlistType);
+  assert.equal(getTypeModule('sortlist'), undefined);
   assert.equal(getTypeModule('itemlist'), itemlistType);
   assert.equal(getTypeModule('uid'), uidType);
   assert.equal(getTypeModule('tripick'), tripickType);
@@ -2138,7 +2148,8 @@ test('T5 注册：7 类型在表，kind/cls/assembleSel 形状正确', () => {
   assert.equal(uidlistType.kind, 'box');
   assert.equal(uidlistType.cls, 'pc-ulist');
   assert.equal(uidlistType.assembleSel, '.pc-ulist');
-  assert.equal(sortlistType.assembleSel, '.pc-slist');
+  assert.equal(dynlistType.assembleSel, '.pc-dlist');
+  assert.equal(dynlistType.cls, 'pc-dlist');
   assert.equal(itemlistType.assembleSel, '.pc-ilist');
   assert.equal(uidType.kind, 'inline');
   assert.equal(uidType.assembleSel, '.pc-uidwrap:not(.pc-uli)');
@@ -2151,20 +2162,285 @@ test('T5 注册：7 类型在表，kind/cls/assembleSel 形状正确', () => {
 
 test('T5 装配钩子：三清单 assemble=sync（mount*），uid assemble/sync 分离（sync 只回显示态）', () => {
   assert.equal(uidlistType.assemble, uidlistType.sync);
-  assert.equal(sortlistType.assemble, sortlistType.sync);
+  assert.equal(dynlistType.assemble, dynlistType.sync);
   assert.equal(itemlistType.assemble, itemlistType.sync);
   assert.equal(typeof uidType.assemble, 'function');
   assert.equal(typeof uidType.sync, 'function');
   assert.notEqual(uidType.assemble, uidType.sync); // assemble=bindUidScalar，sync=__pcUidRefresh，绝不重绑
 });
 
-test('sortlist 走 module：pc-slist 外壳 + 拖拽行', () => {
-  configs['ft-slist'] = { order: ['a', 'b'] };
-  const f = { fields: [{ key: 'order', type: 'sortlist', label: '优先级' }] };
-  const html = buildFieldsHTML('ft-slist', f);
-  assert.match(html, /class="pc-slist"/);
+test('dynlist sortable 档走 module：pc-dlist-box 容器 + ≡柄排序行（无 ×、无添加器）', () => {
+  configs['ft-dlsort'] = { order: ['a', 'b'], off: ['b'] };
+  const f = {
+    fields: [
+      {
+        key: 'order',
+        type: 'dynlist',
+        sortable: true,
+        checkable: true,
+        offKey: 'off',
+        label: '优先级',
+      },
+    ],
+  };
+  const html = buildFieldsHTML('ft-dlsort', f);
+  assert.match(html, /class="pc-dlist-box"/);
   assert.match(html, /data-fkey="order"/);
-  assert.match(html, /pc-srow/);
+  assert.match(html, /pc-dlist-srow/);
+  assert.doesNotMatch(html, /pc-dlist-add/);
+  assert.match(html, /pc-dlist-off/);
+});
+
+test('dynlist 复杂档走 module：摘要行「名 …… 值 ✎ 🗑」+ 表单弹层（chips/下拉/添加态底栏，无删除钮）', () => {
+  configs['ft-dlcplx'] = {
+    rules: [
+      { type: 1, level: 5 },
+      { type: 2, level: 0 },
+    ],
+  };
+  const f = {
+    fields: [
+      {
+        key: 'rules',
+        type: 'dynlist',
+        label: '采集规则',
+        addNoun: '规则',
+        form: [
+          {
+            key: 'type',
+            label: '矿种',
+            kind: 'chips',
+            options: [
+              { value: 1, label: '铁' },
+              { value: 2, label: '铜' },
+            ],
+          },
+          {
+            key: 'level',
+            label: '等级',
+            kind: 'select',
+            options: [
+              { value: 0, label: '不限' },
+              { value: 5, label: '5级' },
+            ],
+          },
+        ],
+        newRule: () => ({ type: 1, level: 5 }),
+        summary: (r) => ({
+          name: r.type === 1 ? '铁矿' : '铜矿',
+          val: r.level ? r.level + '级' : '不限',
+        }),
+      },
+    ],
+  };
+  const html = buildFieldsHTML('ft-dlcplx', f);
+  assert.match(html, /class="pc-dlist-row pc-dl-sum" data-didx="0" tabindex="0"/);
+  assert.match(html, /<span class="pc-dlval" title="5级">5级<\/span>/);
+  assert.match(html, /<span class="pc-dlact" aria-hidden="true" title="编辑"><svg /); // 行尾铅笔（批次6 替换 ›）
+  assert.match(html, /aria-label="删除「铁矿」"><svg /); // 行尾垃圾桶（批次6 替换 ×）
+  assert.match(html, /class="pc-dlchip on" aria-pressed="true" data-fk="type" data-fv="1">铁</);
+  assert.match(html, /<select class="pc-fsel" data-fk="level"/);
+  assert.match(html, /<option value="5" selected>5级/);
+  assert.match(html, /class="pc-dl-cancel">取消/);
+  assert.match(html, /class="pc-dl-add">＋ 添加规则/);
+  assert.doesNotMatch(html, /pc-dl-del/); // 初始渲染为添加态：编辑态「删除」钮由 mount 打开时回灌
+});
+
+test('dynlist 复杂档·两行式：徽标+sub 第二行 + multichips/check/置灰候选 + 标头小钮（批次4 farmrules 继任形态）', () => {
+  configs['ft-dltwo'] = {
+    rules: [{ preset: 5, families: [7, 16], kinds: ['tower'], skill: true }],
+  };
+  const f = {
+    fields: [
+      {
+        key: 'rules',
+        type: 'dynlist',
+        label: '下田规则',
+        addNoun: '队伍',
+        form: [
+          {
+            key: 'preset',
+            label: '预设',
+            kind: 'select',
+            options: () => [
+              { value: 5, label: '战斗5' },
+              { value: 9, label: '采集9', dis: true, title: '已被其它队伍占用' },
+            ],
+          },
+          {
+            key: 'families',
+            label: '资源类型',
+            kind: 'multichips',
+            options: [
+              { value: 7, label: '金' },
+              { value: 16, label: '雷' },
+            ],
+          },
+          {
+            key: 'kinds',
+            label: '资源种类',
+            kind: 'multichips',
+            options: [
+              { value: 'relic', label: '遗', dis: true },
+              { value: 'tower', label: '机' },
+            ],
+          },
+          { key: 'skill', label: '技能', kind: 'check', text: '派兵前自动装配采集技能' },
+        ],
+        summary: (r) => ({
+          name: '战斗' + r.preset,
+          badge: r.skill ? '技' : '',
+          sub: '金-雷 · 机',
+        }),
+        newRule: () => ({ preset: 5, families: [7], kinds: ['tower'], skill: true }),
+        topBtn: { label: '归还技能组2', title: '清理残留', onClick: () => {} },
+      },
+    ],
+  };
+  const html = buildFieldsHTML('ft-dltwo', f);
+  assert.match(html, /class="pc-dlist-row pc-dl-sum pc-dl-sum2" data-didx="0"/); // 两行式才挂 sum2（单行禁折的开关类）
+  assert.match(html, /<span class="pc-dlbadge">技<\/span>/);
+  assert.match(html, /<span class="pc-dlsub">金-雷 · 机<\/span>/);
+  assert.doesNotMatch(html, /pc-dlval/); // 两行式不渲染单行值段
+  assert.match(html, /class="pc-dl-topbtn" title="清理残留">归还技能组2/);
+  assert.match(html, /class="pc-dlchip on" aria-pressed="true" data-fk="families" data-fv="7">金/);
+  assert.match(
+    html,
+    /class="pc-dlchip" disabled aria-pressed="false" data-fk="kinds" data-fv="relic">遗/,
+  );
+  assert.match(html, /<input type="checkbox" data-fk="skill" checked>/);
+  assert.match(html, /<option value="9" disabled title="已被其它队伍占用">采集9/);
+});
+
+// ───────────── dynlist uid 档（批次6 继任 uidlist，规范 §2.2/§2.6） ─────────────
+
+test('uidFormFields 三件套：行对象仍是 {uid,name,on?}（§2.5 存储形状红线）', () => {
+  const d = uidFormFields('执政官');
+  assert.equal(d.addNoun, '执政官');
+  assert.deepEqual(
+    d.form.map((x) => x.kind),
+    ['uid', 'text'],
+  );
+  assert.deepEqual(d.newRule(), { uid: '', name: '' });
+  assert.deepEqual(uidFormFields('玩家', { check: true }).newRule(), {
+    uid: '',
+    name: '',
+    on: true,
+  });
+  assert.deepEqual(d.summary({ uid: '1', name: '甲' }), { name: '1', val: '甲' });
+  assert.deepEqual(d.summary({}), { name: '—', val: '' });
+});
+
+test('dynlist uidItem 预设：与 uidFormFields 展开逐字节同构（feat 侧零 import core/ui，arch 闸口径）', () => {
+  configs['ft-dluid-p'] = { friends: [{ uid: '10086', name: '桃宝', on: true }] };
+  const spread = {
+    key: 'friends',
+    type: 'dynlist',
+    label: '好友清单',
+    max: 3,
+    rowCheck: true,
+    ...uidFormFields('好友', { check: true }),
+  };
+  const preset = {
+    key: 'friends',
+    type: 'dynlist',
+    label: '好友清单',
+    max: 3,
+    rowCheck: true,
+    uidItem: '好友',
+  };
+  const h1 = buildFieldsHTML('ft-dluid-p', { fields: [spread] });
+  const h2 = buildFieldsHTML('ft-dluid-p', { fields: [preset] });
+  assert.equal(h2, h1);
+  // 预设展开后 check 档随 rowCheck 派生：newRule 带 on:true，行对象存储形状不变
+  assert.deepEqual(preset.newRule(), { uid: '', name: '', on: true });
+  // 幂等：重复 render 不叠加
+  const h3 = buildFieldsHTML('ft-dluid-p', { fields: [preset] });
+  assert.equal(h3, h2);
+});
+
+test('dynlist uid 档渲染：UID 主体行 + rowCheck 勾选灰显 + kind:uid/text 表单 + max 计数 N/M 与置灰添加钮', () => {
+  configs['ft-dluid'] = { friends: [{ uid: '10086', name: '桃宝', on: false }] };
+  const mk = (max) => ({
+    fields: [
+      {
+        key: 'friends',
+        type: 'dynlist',
+        label: '好友清单',
+        max,
+        rowCheck: true,
+        ...uidFormFields('好友', { check: true }),
+      },
+    ],
+  });
+  const html = buildFieldsHTML('ft-dluid', mk(2));
+  assert.match(html, /已添加 1\/2/);
+  assert.match(
+    html,
+    /<input type="checkbox" class="pc-dlist-ck" data-dck="0" aria-label="启用「10086」"/,
+  ); // on:false 未勾
+  assert.doesNotMatch(html, /data-dck="0"[^>]*checked/);
+  assert.match(html, /pc-dlist-row pc-dl-sum pc-dlist-off/);
+  assert.match(
+    html,
+    /class="pc-dlinput pc-dluid" inputmode="numeric" maxlength="20" autocomplete="off" data-fk="uid"/,
+  );
+  assert.match(html, /class="pc-dlinput" autocomplete="off" data-fk="name"/);
+  assert.match(html, /昵称备注/);
+  configs['ft-dluid'] = {
+    friends: [
+      { uid: '1', name: 'a' },
+      { uid: '2', name: 'b' },
+    ],
+  };
+  const full = buildFieldsHTML('ft-dluid', mk(2));
+  assert.match(full, /pc-dlist-add"[^>]*disabled title="已达上限 2 项，先删除再加"/);
+});
+
+test('dynlist uid 档装配：空 UID 保存拦截、落盘剔内部键、rowCheck 写行对象 on', () => {
+  reactor.register({
+    id: 'ft-dluid-ev',
+    label: 'uid事件',
+    storageKey: 'pocketcc.ft-dluid-ev.config',
+    defaults: { friends: [] },
+    toModuleCfg: (cfg) => cfg,
+    fields: [
+      {
+        key: 'friends',
+        type: 'dynlist',
+        label: '好友清单',
+        max: 2,
+        rowCheck: true,
+        ...uidFormFields('好友', { check: true }),
+      },
+    ],
+  });
+  configs['ft-dluid-ev'] = { friends: [{ uid: '10086', name: '桃宝' }] };
+  const commits = [];
+  const box = {
+    dataset: { id: 'ft-dluid-ev', fkey: 'friends' },
+    innerHTML: '',
+    classList: { add() {}, remove() {}, toggle() {} },
+    addEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+  };
+  dynlistType.sync(box, {
+    commit() {
+      commits.push(1);
+    },
+  });
+  const save = { closest: (sel) => (sel === '.pc-dl-save' ? {} : null) };
+  box.__pcDlistOps(save);
+  assert.equal(commits.length, 0); // 空 UID：保存被拦，不落死数据
+  box.__pcDlistCpxText({ dataset: { fk: 'uid' }, value: '123', parentElement: null });
+  box.__pcDlistOps(save);
+  assert.equal(commits.length, 1);
+  assert.deepEqual(configs['ft-dluid-ev'].friends[1], { uid: '123', name: '', on: true }); // 无 _lk/_lkQ 内部键，check 档缺省入池
+  box.__pcDlistCpxInput({ dataset: { dck: '0' }, checked: false });
+  assert.equal(configs['ft-dluid-ev'].friends[0].on, false);
+  assert.equal(commits.length, 2);
 });
 
 test('itemlist 走 module：pc-ilist 外壳 + 池行', () => {

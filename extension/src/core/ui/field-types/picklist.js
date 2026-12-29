@@ -3,7 +3,7 @@
  *
  * 纯动态增删清单：已添加行 = 名称 + × 移除；底部一枚「＋添加物品」下拉，候选 = fd.all(cfg) − 已添加
  *   （添加即从候选消失，移除即回到候选）。无排序、无勾选、无 offKey——cfg[fd.key] 就是 id 数组，
- *   与引擎消费口径（any-in 命中）同形。名称解析走 fd.resolve(id)（同 sortlist 契约），解不出显示原 id。
+ *   与引擎消费口径（any-in 命中）同形。名称解析走 fd.resolve(id)（同 dynlist·sortable 契约），解不出显示原 id。
  * 可选 fd.max：已添加数达上限后收起下拉、计数显示 N/max，装配侧同闸兜底（如秘境增益 3 槽）。
  * 依赖面 = dom（escAttr/findFieldDescriptor）+ registry（configs/findFeature）+ ctx。
  */
@@ -16,7 +16,7 @@ import { configs, findFeature } from '../../registry.js';
  * @param {object} c 该 feature 配置
  * @returns {Array<string|number>}
  */
-function fullPool(fd, c) {
+export function fullPool(fd, c) {
   try {
     const full = typeof fd.all === 'function' ? fd.all(c) : Array.isArray(fd.all) ? fd.all : [];
     return Array.isArray(full) ? full : [];
@@ -26,12 +26,12 @@ function fullPool(fd, c) {
 }
 
 /**
- * 行标签：fd.resolve(id) 出 [{name}] 则用名，否则回原值（与 sortListLabel 同兜底）。
+ * 行标签：fd.resolve(id) 出 [{name}] 则用名，否则回原值（与 nameOf 同兜底）。
  * @param {object} fd 字段描述符
  * @param {string|number} id 池元素
  * @returns {string}
  */
-function nameOf(fd, id) {
+export function nameOf(fd, id) {
   try {
     if (fd && typeof fd.resolve === 'function') {
       const items = fd.resolve(id);

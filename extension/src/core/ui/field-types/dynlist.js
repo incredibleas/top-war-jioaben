@@ -1,0 +1,1117 @@
+/**
+ * 动态添加列表字段类型 module（type:'dynlist'，规范 extension/docs/ui-interaction-spec.md §2）。
+ *
+ * picklist 的继任者（试点：雪原列车「自动拦截·关注物品」）：已添加行收进淡色容器（减边版：行/× 无描边），
+ *   通栏虚线「＋ 添加XX」在容器外下方，点击开 Popover 候选弹层——默认只列 fd.common 常用项，
+ *   「展开全部 N 项」切换；已添加项置灰带 ✓；点条目=连加（就地更新行/计数/条目态，不整块重刷、弹层不关）。
+ * 数据兼容红线（§2.5）：cfg[fd.key] 仍是 id 数组，与 picklist 完全同形，旧档零迁移、回滚可读。
+ * sortable 档（§2.3，fd.sortable）：行不可增删的全量排序清单（继任已退役的 sortlist，2026-12-30 删除）——行首 ≡ 柄拖拽 +
+ *   聚焦行 ↑/↓ 键盘换位（无 ⬆️⬇️ 按钮）；fd.checkable+offKey 时行首前置勾选框（off 集与顺序解耦，存储与旧 sortlist 同形）。
+ * 复杂档（§2.2，fd.form）：带值规则的摘要行 + 表单弹层（继任 minerules 交互层，2026-12-30 批次3）——
+ *   行 `名称 …… 值摘要 ✎ 🗑`（整行=编辑入口，Enter 同点击；行尾图标 2026-12-30 批次6 替换 ›/×，防误触+语义显性），
+ *   弹层为小型表单（chips 胶囊/下拉/文本/UID 反查），
+ *   编辑态底栏「删除｜取消｜保存」、添加态「取消｜＋添加」；cfg[fd.key] 仍是规则对象数组，旧档零迁移。
+ *   两行式摘要（§2.1 第三档，继任 farmrules，2026-12-30 批次4）：summary 返回 {name,badge?,sub?} 时行升为
+ *   第一行 `主体名 [徽标] ✎ 🗑` + 第二行 s2 弱色摘要串；表单控件扩 kind:'multichips'（数组多选）/kind:'check'（布尔勾选）/
+ *   kind:'text'（自由文本）/kind:'uid'（数字 UID + 失焦反查昵称，继任 uidlist，2026-12-30 批次6；保存时备注留空回退反查名），
+ *   option.dis+title 渲染置灰项（已选中的不锁死，取消路径保留）；fd.topBtn 在标头挂小幽灵钮（如「归还技能组2」，
+ *   onClick 由 feat 侧自接 bus，core 不反查 feat）；跨字段联动（如只剩雷神剔遗迹）走 fd.onDraft(draft,key,c) 就地收敛草稿；
+ *   fd.rowCheck 行首前置勾选框写行对象 .on（缺省视为勾选，uidlist itemCheck 同口径）；fd.max 达上限置灰添加钮并计数显 N/M。
+ *   UID 清单预设（§2.6，fd.uidItem，2026-12-30 批次6）：fd 声明 uidItem:'好友' 即在 core/ui 侧展开 uidFormFields 三件套
+ *   （form/summary/newRule/addNoun，check 档随 rowCheck），feat 侧零 import——arch 闸「ui-only-boot-and-self」禁玩法依赖 core/ui。
+ * 弹层基座与 kindpop 同纪律：Popover API 主路径（popovertarget 原生开合），老 Chrome 降级流内展开（.pc-dlist.pc-open）。
+ * fd 契约：{ label, hint, all, resolve, common?:[id], max?, addNoun?, uidItem?, sortable?, checkable?, offKey?, migrate?, secSummary?,
+ *   form?:[fieldDesc], summary?:(item,c)=>({name,val?,badge?,sub?}), newRule?:(c)=>item, onAdd?:(c,ctx)=>void,
+ *   onDraft?:(draft,key,c)=>void, rowCheck?:boolean, topBtn?:{label,title,onClick:(c,ctx)=>void} }。
+ *   fieldDesc = { key, label, kind:'chips'|'multichips'|'select'|'check'|'text'|'uid', text?, title?, placeholder?,
+ *   options:[{value,label,dis?,title?}]|((c,q)=>…) }；
+ *   q = { arr, idx, draft }（编辑行下标与当前草稿，供互斥/联动候选计算）。
+ *   依赖面 = dom + registry + picklist(fullPool/nameOf) + row-drag(attachRowDrag) + uid-core(lookupPlayerName/uidFormFields)。
+ */
+import { escAttr, findFieldDescriptor } from '../dom.js';
+import { configs, findFeature } from '../../registry.js';
+import { fullPool, nameOf } from './picklist.js';
+import { attachRowDrag } from './row-drag.js';
+import { lookupPlayerName, uidFormFields } from './uid-core.js';
+
+/** 组件内关键选择器（装配闭包与面板级弹层基座共用） */
+const DL_ROOT = '.pc-dlist';
+const DL_BOX = '.pc-dlist-box';
+const DL_POP = '.pc-dlist-pop';
+/** 弹层主体（复杂档表单/简单档候选共用；委托与重刷多处引用，收口常量） */
+const DL_BD = '.pc-dlist-bd';
+const DL_ADD = '.pc-dlist-add';
+const DL_X = '.pc-dlist-px';
+/** sortable 档行（closest/委托共用选择器） */
+const SROW = '.pc-dlist-srow';
+/** 复杂档摘要行（整行=编辑入口） */
+const CSUM = '.pc-dl-sum';
+/** 行尾图标（feather 风格描边、currentColor 随主题；14px 视觉 + 20px 钮位，命中经 ::before 补到 24px，编辑/删除视觉间距 10px） */
+const ICON_EDIT =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
+const ICON_DEL =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
+/** 展开态类名（降级档流内展开 / 主路径 toggle 事件同步） */
+const OPEN_CLS = 'pc-open';
+const ARIA_EXP = 'aria-expanded';
+
+/**
+ * 已添加行 HTML（名称 + 🗑 删除）；空清单给占位行。sortable 档走 sortRowsHTML（≡柄，无删除钮）。
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @param {Array<string|number>} arr 已添加 id 数组
+ * @returns {string}
+ */
+function rowsHTML(fd, c, arr) {
+  if (fd.sortable) return sortRowsHTML(fd, c, arr);
+  if (!arr.length) return '<div class="pc-dlist-empty">暂无，点下方「＋ 添加」</div>';
+  return arr
+    .map((id) => {
+      const nm = nameOf(fd, id);
+      return (
+        `<div class="pc-dlist-row" data-dkey="${escAttr(String(id))}">` +
+        `<span class="pc-dlname">${escAttr(nm)}</span>` +
+        `<button type="button" class="pc-dlist-x" aria-label="移除「${escAttr(nm)}」">${ICON_DEL}</button>` +
+        `</div>`
+      );
+    })
+    .join('');
+}
+
+/** checkable 档的不参与集（cfg[fd.offKey] 里的 id 灰显；非 checkable 恒空） */
+function offSetOf(fd, c) {
+  if (!fd.checkable) return new Set();
+  const off = c && Array.isArray(c[fd.offKey]) ? c[fd.offKey] : [];
+  return new Set(off.map(String));
+}
+
+/**
+ * sortable 档行 HTML：`≡ [☑] 序号 名称`（无 ×，行 tabindex 供 ↑/↓ 键盘换位）；未勾选行灰显。
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @param {Array<string|number>} arr 顺序 id 数组
+ * @returns {string}
+ */
+function sortRowsHTML(fd, c, arr) {
+  if (!arr.length) return '<div class="pc-dlist-empty">清单为空</div>';
+  const offSet = offSetOf(fd, c);
+  return arr
+    .map((id) => {
+      const nm = nameOf(fd, id);
+      const isOff = offSet.has(String(id));
+      const chk = fd.checkable
+        ? `<input type="checkbox" class="pc-dlist-ck" data-dc="${escAttr(String(id))}" aria-label="启用「${escAttr(nm)}」"${isOff ? '' : ' checked'}>`
+        : '';
+      return (
+        `<div class="pc-dlist-row ${SROW.slice(1)}${isOff ? ' pc-dlist-off' : ''}" data-dkey="${escAttr(String(id))}" tabindex="0">` +
+        '<span class="pc-dlist-grip" aria-hidden="true">≡</span>' +
+        chk +
+        `<span class="pc-dlname">${escAttr(nm)}</span>` +
+        '</div>'
+      );
+    })
+    .join('');
+}
+
+/**
+ * 弹层候选序列：fd.common 命中的池元素按 common 顺序在前，其余按池序在后。
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @returns {{common:Array, rest:Array}}
+ */
+function splitPool(fd, c) {
+  const pool = fullPool(fd, c);
+  const common = Array.isArray(fd.common) && fd.common.length ? fd.common.map(String) : null;
+  if (!common) return { common: pool, rest: [] };
+  const inCommon = new Set(common);
+  const picked = common
+    .map((k) => pool.find((id) => String(id) === k))
+    .filter((id) => id !== undefined);
+  const rest = pool.filter((id) => !inCommon.has(String(id)));
+  return { common: picked, rest };
+}
+
+/**
+ * 弹层主体 HTML：常用项（收起态）或全量（展开态）+「展开全部/收起」；已添加置灰带 ✓；达上限顶部提示。
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @param {Array<string|number>} arr 已添加 id 数组
+ * @param {boolean} expanded 是否展开全部
+ * @returns {string}
+ */
+function bodyHTML(fd, c, arr, expanded) {
+  const { common, rest } = splitPool(fd, c);
+  const shown = expanded ? common.concat(rest) : common;
+  const addedSet = new Set(arr.map(String));
+  const max = Number(fd.max) > 0 ? Number(fd.max) : 0;
+  const atMax = max > 0 && arr.length >= max;
+  const cap = atMax ? `<div class="pc-dlist-empty">最多添加 ${max} 项，先移除再加</div>` : '';
+  const items = shown
+    .map((id) => {
+      const on = addedSet.has(String(id));
+      return `<button type="button" class="pc-dlist-item${on ? ' pc-dlist-on' : ''}" data-did="${escAttr(String(id))}"${
+        on ? ' aria-disabled="true"' : ''
+      }><span class="pc-dlinm">${escAttr(nameOf(fd, id))}</span>${on ? '<span class="pc-dliok">已添加 ✓</span>' : ''}</button>`;
+    })
+    .join('');
+  const more =
+    rest.length && expanded
+      ? '<button type="button" class="pc-dlist-more" aria-expanded="true">收起常用 ▴</button>'
+      : rest.length
+        ? `<button type="button" class="pc-dlist-more" aria-expanded="false">展开全部 ${common.length + rest.length} 项 ▾</button>`
+        : '';
+  return cap + (items || '<div class="pc-dlist-empty">暂无候选</div>') + more;
+}
+
+/**
+ * dynlist 内层 HTML：标头（标题+计数）+ 列表容器 + 添加按钮 + 弹层 + hint。
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @param {Array<string|number>} arr 已添加 id 数组（cfg[fd.key]）
+ * @param {string} popId 弹层元素 id（供 popovertarget/aria-controls 回指）
+ * @param {boolean} expanded 弹层是否展开全部
+ * @returns {string}
+ */
+function dlistInnerHTML(fd, c, arr, popId, expanded) {
+  if (fd.sortable) return sortInnerHTML(fd, c, arr);
+  if (isComplex(fd)) return complexInnerHTML(fd, c, arr, popId);
+  const label = fd.label || '清单';
+  const noun = fd.addNoun || '项目';
+  const max = Number(fd.max) > 0 ? Number(fd.max) : 0;
+  const pool = fullPool(fd, c);
+  const head =
+    `<div class="pc-dlist-top"><span class="pc-rngtitle">${escAttr(label)}</span>` +
+    `<span class="pc-dlist-n">已添加 ${arr.length}${max > 0 ? '/' + max : ''}</span></div>`;
+  const box = `<div class="pc-dlist-box">${rowsHTML(fd, c, arr)}</div>`;
+  const adder = pool.length
+    ? `<button type="button" class="pc-dlist-add" popovertarget="${escAttr(popId)}" aria-haspopup="dialog" aria-expanded="false" aria-controls="${escAttr(popId)}">＋ 添加${escAttr(noun)}</button>` +
+      `<div class="pc-dlist-pop" id="${escAttr(popId)}" popover="auto" role="dialog" aria-label="添加${escAttr(label)}">` +
+      `<div class="pc-dlist-hd"><span>添加${escAttr(label)}</span><button type="button" class="pc-dlist-px" popovertarget="${escAttr(popId)}" popovertargetaction="hide" aria-label="关闭">×</button></div>` +
+      `<div class="pc-dlist-bd">${bodyHTML(fd, c, arr, expanded)}</div></div>`
+    : '<div class="pc-dlist-empty">候选为空（进入对应玩法后重试）</div>';
+  return head + box + adder + (fd.hint ? `<div class="pc-rnghint">${escAttr(fd.hint)}</div>` : '');
+}
+
+/**
+ * sortable 档内层 HTML：标头（标题 + checkable 时「已启用 n/N」值色计数）+ 行容器 + 操作提示 + hint；
+ * 无添加器、无弹层（行不可增删，全量补尾在 mountSortMode）。
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @param {Array<string|number>} arr 顺序 id 数组
+ * @returns {string}
+ */
+function sortInnerHTML(fd, c, arr) {
+  const offSet = offSetOf(fd, c);
+  let on = 0;
+  for (const id of arr) if (!offSet.has(String(id))) on++;
+  const head =
+    `<div class="pc-dlist-top"><span class="pc-rngtitle">${escAttr(fd.label || '优先级')}</span>` +
+    (fd.checkable ? `<span class="pc-dlist-n">已启用 ${on}/${arr.length}</span>` : '') +
+    '</div>';
+  const box = `<div class="pc-dlist-box">${sortRowsHTML(fd, c, arr)}</div>`;
+  const op =
+    arr.length > 1 ? '<div class="pc-dlist-sortop">拖 ≡ 换位，或聚焦行按 ↑/↓ 调整顺序</div>' : '';
+  return head + box + op + (fd.hint ? `<div class="pc-rnghint">${escAttr(fd.hint)}</div>` : '');
+}
+
+/** 复杂档判定：fd.form 声明了表单字段（sortable 优先级更高，分支已先截走） */
+function isComplex(fd) {
+  return Array.isArray(fd.form) && fd.form.length > 0;
+}
+
+/**
+ * UID 清单预设展开（fd.uidItem，规范 §2.6）：首次遇到时在描述符上烤入 uidFormFields 三件套并就地幂等；
+ * check 档跟随 rowCheck（勾选行对象才带 on 字段）。feat 侧只声明 { uidItem, rowCheck?, max? }，不 import core/ui。
+ * @param {object} fd 字段描述符
+ */
+function applyUidPreset(fd) {
+  if (!fd || !fd.uidItem || Array.isArray(fd.form)) return;
+  const p = uidFormFields(fd.uidItem, { check: !!fd.rowCheck });
+  fd.addNoun = p.addNoun;
+  fd.form = p.form;
+  fd.summary = p.summary;
+  fd.newRule = p.newRule;
+}
+
+/** 表单字段的候选集（options 支持数组或 (c,q)=>数组，q={arr,idx,draft} 供互斥/联动计算；无候选给空数组） */
+function formOptions(f2, c, q) {
+  const o = typeof f2.options === 'function' ? f2.options(c, q) : f2.options;
+  return Array.isArray(o) ? o : [];
+}
+
+/** 行对象浅拷 + 数组字段切片（草稿改动不得污染已存盘行——取消即弃，重开回显原值） */
+function copyRow(src) {
+  const out = {};
+  for (const k in src) out[k] = Array.isArray(src[k]) ? src[k].slice() : src[k];
+  return out;
+}
+
+/** 弹层草稿初值：编辑=行对象深拷一层；添加=fd.newRule(c)（默认具体值，语义由 feat 侧给出） */
+function newDraft(fd, c, idx, arr) {
+  if (idx >= 0 && arr[idx]) return copyRow(arr[idx]);
+  return typeof fd.newRule === 'function' ? copyRow(fd.newRule(c)) : {};
+}
+
+/**
+ * 摘要行值段：fd.summary(item,c) → {name,val?,badge?,sub?}；summary 缺失/抛错兜底为对象 JSON 化（不断渲染）。
+ * sub 非空即升两行式（§2.1 第三档）：第一行 `名 [徽标] › ×`，第二行 s2 弱色摘要串；val 段只在单行式渲染。
+ * @param {object} fd 字段描述符
+ * @param {object} item 规则对象
+ * @param {object} c 该 feature 配置
+ * @returns {{name:string,val:string,badge:string,sub:string}}
+ */
+function complexSummary(fd, item, c) {
+  try {
+    const s = typeof fd.summary === 'function' ? fd.summary(item, c) : null;
+    if (s && s.name != null)
+      return {
+        name: String(s.name),
+        val: s.val == null ? '' : String(s.val),
+        badge: s.badge == null ? '' : String(s.badge),
+        sub: s.sub == null ? '' : String(s.sub),
+      };
+  } catch {
+    /* 兜底走下方 */
+  }
+  return { name: String((item && item.type) || ''), val: '', badge: '', sub: '' };
+}
+
+/**
+ * 摘要行 HTML（整行=编辑入口，tabindex=0，Enter 同点击；§2.1）：
+ * 单行式 `名称 …… 值摘要 ✎ 🗑`；两行式（summary.sub）第一行 `名称 [徽标] ✎ 🗑`、第二行弱色摘要串。
+ * fd.rowCheck 行首前置勾选框（写行对象 .on，缺省视为勾选）；未勾行灰显（复用 sortable 档 off 样式）。
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @param {Array<object>} arr 规则对象数组
+ * @returns {string}
+ */
+function complexRowsHTML(fd, c, arr) {
+  if (!arr.length) return '<div class="pc-dlist-empty">暂无规则，点下方「＋ 添加」</div>';
+  return arr
+    .map((item, i) => {
+      const s = complexSummary(fd, item, c);
+      const two = s.sub !== '';
+      const off = fd.rowCheck && item && item.on === false;
+      const chk = fd.rowCheck
+        ? `<input type="checkbox" class="pc-dlist-ck" data-dck="${i}" aria-label="启用「${escAttr(s.name)}」"${off ? '' : ' checked'}>`
+        : '';
+      return (
+        `<div class="pc-dlist-row pc-dl-sum${two ? ' pc-dl-sum2' : ''}${off ? ' pc-dlist-off' : ''}" data-didx="${i}" tabindex="0">` +
+        chk +
+        `<span class="pc-dlname">${escAttr(s.name)}</span>` +
+        (s.badge ? `<span class="pc-dlbadge">${escAttr(s.badge)}</span>` : '') +
+        (two ? '' : `<span class="pc-dlval" title="${escAttr(s.val)}">${escAttr(s.val)}</span>`) +
+        `<span class="pc-dlact" aria-hidden="true" title="编辑">${ICON_EDIT}</span>` +
+        `<button type="button" class="pc-dlist-x" aria-label="删除「${escAttr(s.name)}」">${ICON_DEL}</button>` +
+        (two ? `<span class="pc-dlsub">${escAttr(s.sub)}</span>` : '') +
+        '</div>'
+      );
+    })
+    .join('');
+}
+
+/** 复杂档单个表单字段：chips 单选 / multichips 多选胶囊（≤8 短名枚举，§2.2）、select 原生下拉（长候选/互斥置灰）、check 布尔勾选行、text 自由文本、uid 数字 UID（失焦反查昵称回显） */
+function formFieldHTML(f2, draft, c, q) {
+  const label = `<span class="pc-dlflab">${escAttr(f2.label || '')}</span>`;
+  const opts = formOptions(f2, c, q);
+  const cur = draft[f2.key];
+  if (f2.kind === 'select') {
+    const curStr = String(cur);
+    const html = opts
+      .map((o) => {
+        const sel = String(o.value) === curStr;
+        const dis = o.dis && !sel ? ' disabled' : '';
+        const title = o.title ? ` title="${escAttr(String(o.title))}"` : '';
+        return `<option value="${escAttr(String(o.value))}"${sel ? ' selected' : ''}${dis}${title}>${escAttr(String(o.label))}</option>`;
+      })
+      .join('');
+    return `<div class="pc-dlfrow">${label}<select class="pc-fsel" data-fk="${escAttr(f2.key)}" title="${escAttr(f2.label || '')}">${html}</select></div>`;
+  }
+  if (f2.kind === 'text' || f2.kind === 'uid') {
+    const v = cur == null ? '' : String(cur);
+    const cls = f2.kind === 'uid' ? 'pc-dlinput pc-dluid' : 'pc-dlinput';
+    const im =
+      f2.kind === 'uid'
+        ? ' inputmode="numeric" maxlength="20" autocomplete="off"'
+        : ' autocomplete="off"';
+    const hint =
+      f2.kind === 'uid'
+        ? `<span class="pc-dluidhint" data-uhint="${escAttr(f2.key)}"${draft._lk ? '' : ' hidden'}>${escAttr(String(draft._lk || ''))}</span>`
+        : '';
+    return (
+      `<div class="pc-dlfrow">${label}<input type="text" class="${cls}"${im} data-fk="${escAttr(f2.key)}" value="${escAttr(v)}"` +
+      ` placeholder="${escAttr(String(f2.placeholder || ''))}" title="${escAttr(String(f2.title || f2.label || ''))}">${hint}</div>`
+    );
+  }
+  if (f2.kind === 'check') {
+    const text = String(f2.text || f2.label || '');
+    return (
+      `<div class="pc-dlfrow">${label}<label class="pc-dlcheck" title="${escAttr(String(f2.title || ''))}">` +
+      `<input type="checkbox" data-fk="${escAttr(f2.key)}"${cur ? ' checked' : ''}><span>${escAttr(text)}</span></label></div>`
+    );
+  }
+  const multi = f2.kind === 'multichips';
+  const has = (v) =>
+    multi && Array.isArray(cur)
+      ? cur.map(String).indexOf(String(v)) >= 0
+      : String(cur) === String(v);
+  const chips = opts
+    .map((o) => {
+      const on = has(o.value);
+      // 已选中的不因置灰条件被锁死（勾不动 = 取消不了），避免数据与控件打架
+      const dis = o.dis && !on ? ' disabled' : '';
+      const title = o.title ? ` title="${escAttr(String(o.title))}"` : '';
+      return `<button type="button" class="pc-dlchip${on ? ' on' : ''}"${dis}${title} aria-pressed="${on}" data-fk="${escAttr(f2.key)}" data-fv="${escAttr(String(o.value))}">${escAttr(String(o.label))}</button>`;
+    })
+    .join('');
+  return `<div class="pc-dlfrow">${label}<span class="pc-dlchips">${chips}</span></div>`;
+}
+
+/** 复杂档弹层主体：fd.form 逐字段渲染（草稿驱动，改动只回写 draft，保存才落 arr） */
+function formBodyHTML(fd, c, draft, q) {
+  return (
+    '<div class="pc-dlform">' +
+    fd.form.map((f2) => formFieldHTML(f2, draft, c, q)).join('') +
+    '</div>'
+  );
+}
+
+/** 复杂档底栏：编辑态「删除｜取消｜保存」（删除 danger 描边推左），添加态「取消｜＋添加」（§2.2） */
+function complexFootHTML(editing, noun) {
+  const btns = editing
+    ? '<button type="button" class="pc-dl-del">删除</button><button type="button" class="pc-dl-cancel">取消</button><button type="button" class="pc-dl-save">保存</button>'
+    : '<button type="button" class="pc-dl-cancel">取消</button><button type="button" class="pc-dl-add">＋ 添加' +
+      escAttr(noun) +
+      '</button>';
+  return `<div class="pc-dlfoot">${btns}</div>`;
+}
+
+/**
+ * 复杂档内层 HTML：标头（fd.topBtn 时挂小幽灵钮）+ 摘要行容器 + 通栏「＋ 添加」+ 表单弹层（初始为添加态草稿）+ hint。
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @param {Array<object>} arr 规则对象数组
+ * @param {string} popId 弹层元素 id
+ * @returns {string}
+ */
+function complexInnerHTML(fd, c, arr, popId) {
+  const label = fd.label || '规则';
+  const noun = fd.addNoun || '条目';
+  const draft = newDraft(fd, c, -1, arr);
+  const max = Number(fd.max) > 0 ? Number(fd.max) : 0;
+  const atMax = max > 0 && arr.length >= max;
+  const top =
+    fd.topBtn && fd.topBtn.label
+      ? `<button type="button" class="pc-dl-topbtn" title="${escAttr(String(fd.topBtn.title || ''))}">${escAttr(String(fd.topBtn.label))}</button>`
+      : '';
+  const head =
+    `<div class="pc-dlist-top"><span class="pc-rngtitle">${escAttr(label)}</span>` +
+    top +
+    `<span class="pc-dlist-n">已添加 ${arr.length}${max > 0 ? '/' + max : ''}</span></div>`;
+  const box = `<div class="pc-dlist-box">${complexRowsHTML(fd, c, arr)}</div>`;
+  const pop =
+    `<button type="button" class="pc-dlist-add" popovertarget="${escAttr(popId)}" aria-haspopup="dialog" aria-expanded="false" aria-controls="${escAttr(popId)}"${
+      atMax ? ' disabled title="已达上限 ' + max + ' 项，先删除再加"' : ''
+    }>＋ 添加${escAttr(noun)}</button>` +
+    `<div class="pc-dlist-pop" id="${escAttr(popId)}" popover="auto" role="dialog" aria-label="添加${escAttr(label)}">` +
+    `<div class="pc-dlist-hd"><span>添加${escAttr(label)}</span><button type="button" class="pc-dlist-px" popovertarget="${escAttr(popId)}" popovertargetaction="hide" aria-label="关闭">×</button></div>` +
+    `<div class="pc-dlist-bd">${formBodyHTML(fd, c, draft, { arr, idx: -1, draft })}</div>` +
+    complexFootHTML(false, noun) +
+    '</div>';
+  return head + box + pop + (fd.hint ? `<div class="pc-rnghint">${escAttr(fd.hint)}</div>` : '');
+}
+
+/**
+ * 装配 dynlist 容器（.pc-dlist）：事件全部委托在容器上（弹层在容器 DOM 内，top-layer 点击同样冒泡回容器）。
+ * 加/减只做就地更新（行/计数/弹层条目），绝不整块重刷——重刷会销毁打开中的弹层、断掉连加；
+ * 每次改动 ctx.commit()（save+apply，不重建 DOM，见 ctx.js）。
+ * @param {HTMLElement} box .pc-dlist 容器
+ * @param {object} ctx 字段上下文（commit 收口 save+apply+log）
+ */
+function mountDList(box, ctx) {
+  const fid = box.dataset.id;
+  const f = findFeature(fid);
+  if (!f) return;
+  const fd = findFieldDescriptor(f, box.dataset.fkey);
+  if (!fd) return;
+  applyUidPreset(fd);
+  const c = configs[fid];
+  if (box.__pcRowDrag) return; // 拖拽进行中：跳过重刷，防摧毁被拖行（旧 sortlist 同款纪律）
+  if (fd.sortable) {
+    mountSortMode(box, ctx, f, fd, c, fid);
+    return;
+  }
+  if (isComplex(fd)) {
+    mountComplexMode(box, ctx, f, fd, c, fid);
+    return;
+  }
+  if (!Array.isArray(c[fd.key])) {
+    c[fd.key] = Array.isArray(f.defaults && f.defaults[fd.key]) ? f.defaults[fd.key].slice() : [];
+  }
+  const arr = c[fd.key];
+  const valByStr = new Map();
+  arr.forEach((v) => valByStr.set(String(v), v));
+  const popId = 'pc-dlpop-' + fid + '-' + fd.key;
+  if (!box.__pcDlistMore) box.__pcDlistMore = false;
+  box.innerHTML = dlistInnerHTML(fd, c, arr, popId, box.__pcDlistMore);
+
+  /** 就地回显：行容器 / 计数 / 弹层主体（弹层元素本身不动，保持打开态） */
+  const update = () => {
+    const rows = box.querySelector(DL_BOX);
+    if (rows) rows.innerHTML = rowsHTML(fd, c, arr);
+    const n = box.querySelector('.pc-dlist-n');
+    if (n) {
+      const max = Number(fd.max) > 0 ? Number(fd.max) : 0;
+      n.textContent = '已添加 ' + arr.length + (max > 0 ? '/' + max : '');
+    }
+    const bd = box.querySelector(DL_BD);
+    if (bd) bd.innerHTML = bodyHTML(fd, c, arr, box.__pcDlistMore);
+  };
+
+  // 面板重建走 assemble 重绑新闭包；容器级监听只挂一次，经 __pcDlistOps 换指向防叠加
+  if (!box.__pcDlistBound) {
+    box.__pcDlistBound = true;
+    box.addEventListener('click', (e) => {
+      const el = e.target.closest ? e.target : null;
+      if (!el || !box.__pcDlistOps) return;
+      box.__pcDlistOps(el);
+    });
+  }
+  box.__pcDlistOps = (el) => {
+    const addBtn = el.closest(DL_ADD);
+    if (addBtn) {
+      // 老 Chrome 无 Popover API：popovertarget 失效，降级为流内展开/收起（主路径交给原生开合）
+      const pop = box.querySelector(DL_POP);
+      if (pop && typeof pop.showPopover !== 'function') {
+        const open = box.classList.toggle(OPEN_CLS);
+        addBtn.setAttribute(ARIA_EXP, String(open));
+      }
+      return;
+    }
+    if (el.closest(DL_X)) {
+      box.classList.remove(OPEN_CLS);
+      const a = box.querySelector(DL_ADD);
+      if (a) a.setAttribute(ARIA_EXP, 'false');
+      return;
+    }
+    const del = el.closest('.pc-dlist-x');
+    if (del) {
+      const row = del.closest('.pc-dlist-row');
+      if (!row) return;
+      const k = row.dataset.dkey;
+      for (let i = arr.length - 1; i >= 0; i--) {
+        if (String(arr[i]) === k) arr.splice(i, 1);
+      }
+      update();
+      ctx.commit();
+      return;
+    }
+    const more = el.closest('.pc-dlist-more');
+    if (more) {
+      box.__pcDlistMore = !box.__pcDlistMore;
+      more.setAttribute(ARIA_EXP, String(box.__pcDlistMore));
+      const bd = box.querySelector(DL_BD);
+      if (bd) bd.innerHTML = bodyHTML(fd, c, arr, box.__pcDlistMore);
+      return;
+    }
+    const item = el.closest('.pc-dlist-item');
+    if (item && !item.classList.contains('pc-dlist-on')) {
+      const k = item.dataset.did;
+      if (arr.map(String).indexOf(k) >= 0) return;
+      const max = Number(fd.max) > 0 ? Number(fd.max) : 0;
+      if (max > 0 && arr.length >= max) return;
+      const orig = valByStr.has(k) ? valByStr.get(k) : isFinite(+k) ? +k : k;
+      arr.push(orig);
+      valByStr.set(k, orig);
+      update();
+      ctx.commit();
+    }
+  };
+}
+
+/**
+ * sortable 档装配（继任已退役 sortlist，语义逐条对齐）：defaults 兜底 → fd.migrate 收敛 → fd.all 补尾（池新增项自动到末尾），
+ * 行序即 cfg[fd.key] 数组序（§2.5 存储形状不变）。换位三路径同源 commit：≡ 柄拖拽（row-drag）、
+ * 聚焦行 ↑/↓（键盘，无 ⬆️⬇️ 按钮）、checkable 勾选切 cfg[fd.offKey]（off 集与顺序解耦）。
+ * 改动一律整块重刷（本档无弹层，重建安全）+ secSummary 就地回写。
+ * @param {HTMLElement} box .pc-dlist 容器
+ * @param {object} ctx 字段上下文（commit 收口 save+apply+log）
+ * @param {object} f 该 feature 注册项（defaults 兜底）
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @param {string} fid feature id（secSummary 入参）
+ */
+function mountSortMode(box, ctx, f, fd, c, fid) {
+  if (!Array.isArray(c[fd.key])) {
+    c[fd.key] = Array.isArray(f.defaults && f.defaults[fd.key]) ? f.defaults[fd.key].slice() : [];
+  }
+  const arr = c[fd.key];
+  /** 折叠卡头计数（如渠道「7/8」）：改序/勾选后即地回写，不等整卡重建 */
+  const syncSecSum = () => {
+    if (typeof fd.secSummary !== 'function') return;
+    const body = box.closest ? box.closest('.pc-fsec-body') : null;
+    const head = body && body.previousElementSibling;
+    const sum = head && head.querySelector ? head.querySelector('.pc-fsecsum') : null;
+    if (sum) sum.textContent = String(fd.secSummary(c, fid) || '');
+  };
+  const commit = () => {
+    ctx.commit();
+    syncSecSum();
+  };
+  // 历史口径收敛（如科技同类归并）：先迁移再补尾；幂等，只在真变化时落盘
+  if (typeof fd.migrate === 'function') {
+    const before = arr.join(',');
+    const migrated = fd.migrate(arr, c);
+    if (Array.isArray(migrated)) {
+      arr.length = 0;
+      for (const v of migrated) arr.push(v);
+    }
+    if (arr.join(',') !== before) commit();
+  }
+  if (fd.all != null) {
+    const full = typeof fd.all === 'function' ? fd.all(c) : fd.all;
+    if (Array.isArray(full)) {
+      for (const id of full) if (arr.indexOf(id) < 0) arr.push(id);
+    }
+  }
+  if (fd.checkable && !Array.isArray(c[fd.offKey])) {
+    c[fd.offKey] = Array.isArray(f.defaults && f.defaults[fd.offKey])
+      ? f.defaults[fd.offKey].slice()
+      : [];
+  }
+  const offArr = c[fd.offKey];
+  const valByStr = new Map();
+  arr.forEach((v) => valByStr.set(String(v), v));
+  const rerender = (focusKey) => {
+    box.innerHTML = sortInnerHTML(fd, c, arr);
+    bindRows();
+    if (focusKey != null) {
+      box.querySelectorAll(SROW).forEach((r) => {
+        if (r.dataset.dkey === focusKey) r.focus();
+      });
+    }
+  };
+  /** 松手/换位收尾：按当前 DOM 序回写 arr（数字 id 保原类型），重刷 + 存档 + 热更 */
+  const commitFromDom = (els) => {
+    const order = els.map((r) => {
+      const k = r.dataset.dkey;
+      return valByStr.has(k) ? valByStr.get(k) : isFinite(+k) ? +k : k;
+    });
+    arr.length = 0;
+    for (const v of order) arr.push(v);
+    rerender();
+    commit();
+  };
+  const bindDrag = attachRowDrag({
+    box: box,
+    rowSel: DL_BOX + ' ' + SROW,
+    wrapSel: DL_BOX,
+    handleSel: '.pc-dlist-grip',
+    skipCls: ['pc-dlist-ck'],
+    commit: commitFromDom,
+  });
+  // 聚焦行 ↑/↓ 换位（§2.3 键盘路径）：容器级监听只挂一次，经 __pcDlistSortMove 换指向防叠加
+  if (!box.__pcDlistSortKb) {
+    box.__pcDlistSortKb = true;
+    box.addEventListener('keydown', (e) => {
+      const el = e.target;
+      const row = el && el.closest ? el.closest(SROW) : null;
+      if (!row || !box.__pcDlistSortMove) return;
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      box.__pcDlistSortMove(row, e.key === 'ArrowUp' ? -1 : 1);
+    });
+  }
+  box.__pcDlistSortMove = (row, dir) => {
+    const k = row.dataset.dkey;
+    const i = arr.map(String).indexOf(k);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= arr.length) return;
+    const t = arr[i];
+    arr[i] = arr[j];
+    arr[j] = t;
+    rerender(k);
+    commit();
+  };
+  const bindRows = () => {
+    bindDrag();
+    if (!fd.checkable) return;
+    box.querySelectorAll('.pc-dlist-ck').forEach((chk) => {
+      chk.addEventListener('click', (e) => e.stopPropagation());
+      chk.addEventListener('change', () => {
+        const idStr = chk.dataset.dc;
+        const at = offArr.map(String).indexOf(idStr);
+        if (chk.checked) {
+          if (at !== -1) offArr.splice(at, 1);
+        } else if (at === -1) {
+          offArr.push(isFinite(+idStr) ? +idStr : idStr);
+        }
+        rerender();
+        commit();
+      });
+    });
+  };
+  rerender();
+  syncSecSum();
+}
+
+/**
+ * 复杂档装配（继任 minerules/farmrules 交互层，规范 §2.2）：草稿态活在闭包（editIdx + draft），
+ * 表单控件只回写 draft，「保存/＋添加」才落 arr 并 ctx.commit()——取消/关闭天然放弃改动，无需事务回滚。
+ * 控件改动后重刷表单主体（fd.onDraft 先做跨字段联动收敛，如只剩雷神剔遗迹），置灰/选中态随草稿就地回显；
+ * 行/计数就地更新（不整块重刷，弹层开合由基座管）；× 与底栏「删除」直删即落盘；
+ * 加行 fd.onAdd(c,ctx) 承接 feat 语义（如加行暂停总开关）；标头 fd.topBtn.onClick(c,ctx) 由 feat 自接（如 bus 归还技能组2）。
+ * 事件复用容器级委托（__pcDlistBound/__pcDlistOps 同款换指向，防面板重装配叠加监听），Enter/Space 开编辑弹层另挂一次键闸。
+ * @param {HTMLElement} box .pc-dlist 容器
+ * @param {object} ctx 字段上下文（commit 收口 save+apply+log）
+ * @param {object} f 该 feature 注册项（defaults 兜底）
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @param {string} fid feature id（弹层 id 组成）
+ */
+function mountComplexMode(box, ctx, f, fd, c, fid) {
+  if (!Array.isArray(c[fd.key])) {
+    c[fd.key] = Array.isArray(f.defaults && f.defaults[fd.key]) ? f.defaults[fd.key].slice() : [];
+  }
+  const arr = c[fd.key];
+  const label = fd.label || '规则';
+  const noun = fd.addNoun || '条目';
+  const popId = 'pc-dlpop-' + fid + '-' + fd.key;
+  let editIdx = -1;
+  let draft = newDraft(fd, c, -1, arr);
+  /** 候选计算上下文：编辑行下标 + 当前草稿（options fn 据此算互斥置灰/联动禁用） */
+  const qNow = () => ({ arr, idx: editIdx, draft });
+  box.innerHTML = complexInnerHTML(fd, c, arr, popId);
+
+  /** 打开态同步（编辑/添加两用）：标题、表单主体、底栏、弹层无障碍名 */
+  const syncPop = () => {
+    const pop = box.querySelector(DL_POP);
+    if (!pop) return;
+    const title =
+      editIdx >= 0
+        ? `编辑${escAttr(label)} · ${escAttr(complexSummary(fd, arr[editIdx] || {}, c).name)}`
+        : `添加${escAttr(label)}`;
+    const hd = pop.querySelector('.pc-dlist-hd > span');
+    if (hd) hd.outerHTML = `<span>${title}</span>`;
+    pop.setAttribute('aria-label', editIdx >= 0 ? `编辑${label}` : `添加${label}`);
+    const bd = pop.querySelector(DL_BD);
+    if (bd) bd.innerHTML = formBodyHTML(fd, c, draft, qNow());
+    const foot = pop.querySelector('.pc-dlfoot');
+    if (foot) foot.outerHTML = complexFootHTML(editIdx >= 0, noun);
+  };
+  const closePop = () => {
+    const pop = box.querySelector(DL_POP);
+    if (pop && typeof pop.hidePopover === 'function') {
+      try {
+        pop.hidePopover();
+      } catch {
+        /* 已收起 */
+      }
+    } else {
+      box.classList.remove(OPEN_CLS);
+    }
+    const a = box.querySelector(DL_ADD);
+    if (a) a.setAttribute(ARIA_EXP, 'false');
+    editIdx = -1;
+    draft = newDraft(fd, c, -1, arr);
+  };
+  /** 开弹层：先置草稿并回灌表单，再开（原生路径 showPopover / 降级路径流内 .pc-open） */
+  const openPop = (idx) => {
+    editIdx = idx;
+    draft = newDraft(fd, c, idx, arr);
+    syncPop();
+    const pop = box.querySelector(DL_POP);
+    if (!pop) return;
+    if (typeof pop.showPopover === 'function') {
+      try {
+        pop.showPopover();
+      } catch {
+        /* 已打开 */
+      }
+    } else {
+      box.classList.add(OPEN_CLS);
+      const a = box.querySelector(DL_ADD);
+      if (a) a.setAttribute(ARIA_EXP, 'true');
+    }
+  };
+  /** 摘要行/计数就地更新（不重刷 pop，保持打开态与草稿）；fd.max 时同步添加钮置灰态 */
+  const rerenderRows = () => {
+    const rows = box.querySelector(DL_BOX);
+    if (rows) rows.innerHTML = complexRowsHTML(fd, c, arr);
+    const max = Number(fd.max) > 0 ? Number(fd.max) : 0;
+    const n = box.querySelector('.pc-dlist-n');
+    if (n) n.textContent = `已添加 ${arr.length}${max > 0 ? '/' + max : ''}`;
+    const a = box.querySelector(DL_ADD);
+    if (a && max > 0) {
+      a.disabled = arr.length >= max;
+      if (a.disabled) a.title = '已达上限 ' + max + ' 项，先删除再加';
+      else a.removeAttribute('title');
+    }
+  };
+  /** 落盘收尾：剔除草稿内部键（_lk/_lkQ 等下划线前缀），备注留空回退反查昵称（uid 档行对象仍是 {uid,name,on?}） */
+  const finalizeDraft = (d) => {
+    const out = {};
+    for (const k in d) if (k[0] !== '_') out[k] = d[k];
+    if (out.name != null && String(out.name) === '' && typeof d._lk === 'string' && d._lk)
+      out.name = d._lk;
+    return out;
+  };
+  /** 保存/添加收尾：草稿落位（编辑替换 / 添加 push+fd.onAdd 承接 feat 语义，max 闸双保险）→ 关弹层 → 回显 + commit */
+  const saveDraft = () => {
+    // uid 表单拦空 UID：引擎侧按「清单即有效行」消费，落盘空行只会变死数据
+    const uidField = fd.form.find((x) => x.kind === 'uid');
+    if (uidField && !String(draft[uidField.key] == null ? '' : draft[uidField.key]).trim()) {
+      const bd = box.querySelector(DL_BD);
+      const hint = bd && bd.querySelector('[data-uhint]');
+      if (hint) {
+        hint.textContent = '请先输入 UID';
+        hint.hidden = false;
+        hint.classList.add('pc-dlerr');
+        const inp = bd.querySelector('input.pc-dluid');
+        if (inp && inp.focus) inp.focus();
+      }
+      return;
+    }
+    const row = finalizeDraft(draft);
+    if (editIdx >= 0 && editIdx < arr.length) arr[editIdx] = row;
+    else {
+      const max = Number(fd.max) > 0 ? Number(fd.max) : 0;
+      if (max > 0 && arr.length >= max) {
+        closePop();
+        return;
+      }
+      arr.push(row);
+      if (typeof fd.onAdd === 'function') fd.onAdd(c, ctx);
+    }
+    closePop();
+    rerenderRows();
+    ctx.commit();
+  };
+  /** 表单控件取值 → draft（option 原值保数字类型，脱表值原样存字符串；multichips 按成员增删、保持声明序无关的原序追加） */
+  const setDraftValue = (key, raw) => {
+    if (!draft) return;
+    const f2 = fd.form.find((x) => x.key === key);
+    if (!f2) return;
+    const hit = formOptions(f2, c, qNow()).find((o) => String(o.value) === raw);
+    const val = hit ? hit.value : raw;
+    if (f2.kind === 'multichips') {
+      const cur = Array.isArray(draft[key]) ? draft[key].slice() : [];
+      const at = cur.findIndex((x) => String(x) === String(val));
+      if (at >= 0) cur.splice(at, 1);
+      else cur.push(val);
+      draft[key] = cur;
+    } else {
+      draft[key] = val;
+    }
+  };
+  /** 控件改动收尾：fd.onDraft 跨字段联动收敛 → 表单主体重刷（置灰/选中随草稿回显），焦点回灌到触发控件 */
+  const applyDraft = (key, focusVal) => {
+    if (typeof fd.onDraft === 'function') fd.onDraft(draft, key, c);
+    const bd = box.querySelector(DL_BD);
+    if (!bd) return;
+    bd.innerHTML = formBodyHTML(fd, c, draft, qNow());
+    bd.querySelectorAll('[data-fk]').forEach((x) => {
+      if (x.dataset.fk !== key) return;
+      if (focusVal != null && x.dataset.fv !== focusVal) return;
+      if (x.focus) x.focus();
+    });
+  };
+
+  // 点击委托复用简单模式的容器级闸（同 __pcDlistOps 换指向，防面板重装配叠加监听）
+  if (!box.__pcDlistBound) {
+    box.__pcDlistBound = true;
+    box.addEventListener('click', (e) => {
+      const el = e.target.closest ? e.target : null;
+      if (!el || !box.__pcDlistOps) return;
+      box.__pcDlistOps(el);
+    });
+  }
+  box.__pcDlistOps = (el) => {
+    if (el.closest('.pc-dl-topbtn')) {
+      if (fd.topBtn && typeof fd.topBtn.onClick === 'function') fd.topBtn.onClick(c, ctx);
+      return;
+    }
+    if (el.closest(DL_ADD)) {
+      // 原生路径 UA 负责开合，这里只把弹层同步回「添加」草稿；降级路径 openPop 直接置 .pc-open
+      const pop = box.querySelector(DL_POP);
+      if (pop && typeof pop.showPopover !== 'function') openPop(-1);
+      else {
+        editIdx = -1;
+        draft = newDraft(fd, c, -1, arr);
+        syncPop();
+      }
+      return;
+    }
+    if (el.closest(DL_X)) {
+      closePop();
+      return;
+    }
+    if (el.closest('.pc-dl-cancel')) {
+      closePop();
+      return;
+    }
+    if (el.closest('.pc-dl-del')) {
+      if (editIdx >= 0 && editIdx < arr.length) arr.splice(editIdx, 1);
+      closePop();
+      rerenderRows();
+      ctx.commit();
+      return;
+    }
+    if (el.closest('.pc-dl-add') || el.closest('.pc-dl-save')) {
+      saveDraft();
+      return;
+    }
+    const chip = el.closest('.pc-dlchip');
+    if (chip) {
+      if (chip.disabled) return;
+      setDraftValue(chip.dataset.fk, chip.dataset.fv);
+      applyDraft(chip.dataset.fk, chip.dataset.fv);
+      return;
+    }
+    if (el.closest('.pc-dlist-ck')) return; // 行首勾选：值走 change 委托，点击不得升格为「开编辑弹层」
+    const del = el.closest('.pc-dlist-x');
+    if (del) {
+      const row = del.closest(CSUM);
+      if (!row) return;
+      arr.splice(Number(row.dataset.didx), 1);
+      rerenderRows();
+      ctx.commit();
+      return;
+    }
+    const row = el.closest(CSUM);
+    if (row) openPop(Number(row.dataset.didx));
+  };
+  // select/checkbox 改值走 change（委托容器级，只挂一次经换指向防叠加）；rowCheck 行勾选（data-dck）同源
+  if (!box.__pcDlistCpxCh) {
+    box.__pcDlistCpxCh = true;
+    box.addEventListener('change', (e) => {
+      const el = e.target;
+      const ctl =
+        el && el.closest
+          ? el.closest(
+              'select[data-fk],input[type="checkbox"][data-fk],input.pc-dlist-ck[data-dck]',
+            )
+          : null;
+      if (ctl && box.__pcDlistCpxInput) box.__pcDlistCpxInput(ctl);
+    });
+  }
+  box.__pcDlistCpxInput = (ctl) => {
+    if (ctl.dataset.dck != null && !ctl.dataset.fk) {
+      const i = Number(ctl.dataset.dck);
+      if (!arr[i]) return;
+      arr[i].on = !!ctl.checked;
+      rerenderRows();
+      ctx.commit();
+      return;
+    }
+    const key = ctl.dataset.fk;
+    if (!draft || !key) return;
+    const f2 = fd.form.find((x) => x.key === key);
+    if (!f2) return;
+    if (f2.kind === 'check') draft[key] = !!ctl.checked;
+    else setDraftValue(key, ctl.value);
+    applyDraft(key, null);
+  };
+  // 文本/UID 输入：input 事件只回写草稿、不重刷表单（重刷会打断打字/IME；反查回显另走 focusout 直改 hint）
+  if (!box.__pcDlistCpxIn) {
+    box.__pcDlistCpxIn = true;
+    box.addEventListener('input', (e) => {
+      const el = e.target;
+      const inp = el && el.closest ? el.closest('input.pc-dlinput[data-fk]') : null;
+      if (inp && box.__pcDlistCpxText) box.__pcDlistCpxText(inp);
+    });
+  }
+  box.__pcDlistCpxText = (inp) => {
+    if (!draft) return;
+    const key = inp.dataset.fk;
+    if (!fd.form.some((x) => x.key === key)) return;
+    draft[key] = inp.value;
+    if (key[0] === '_') return;
+    if (fd.form.some((x) => x.key === key && x.kind === 'uid')) {
+      draft._lk = '';
+      draft._lkQ = '';
+      const hint = inp.parentElement && inp.parentElement.querySelector('[data-uhint]');
+      if (hint) {
+        hint.hidden = true;
+        hint.textContent = '';
+        hint.classList.remove('pc-dlerr');
+      }
+    }
+  };
+  // UID 失焦反查（继任 uidlist 行内状态机的弹层版）：成功回显昵称入草稿 _lk（不落盘键，保存时备注留空才顶替 name）
+  if (!box.__pcDlistCpxFo) {
+    box.__pcDlistCpxFo = true;
+    box.addEventListener('focusout', (e) => {
+      const el = e.target;
+      const inp = el && el.closest ? el.closest('input.pc-dluid[data-fk]') : null;
+      if (inp && box.__pcDlistCpxLookup) box.__pcDlistCpxLookup(inp);
+    });
+  }
+  box.__pcDlistCpxLookup = async (inp) => {
+    const captured = draft;
+    if (!captured) return;
+    const key = inp.dataset.fk;
+    const uid = String(inp.value || '').trim();
+    inp.value = uid;
+    captured[key] = uid;
+    const hint = inp.parentElement && inp.parentElement.querySelector('[data-uhint]');
+    const setHint = (text, err) => {
+      if (!hint) return;
+      hint.textContent = text;
+      hint.hidden = !text;
+      hint.classList.toggle('pc-dlerr', !!err);
+    };
+    if (!uid || uid === captured._lkQ) {
+      if (!uid) captured._lk = '';
+      return;
+    }
+    setHint('查询中…', false);
+    const res = await lookupPlayerName(uid);
+    if (draft !== captured || !inp.isConnected) return; // 草稿已切换/表单已重刷：丢弃本次回写
+    captured._lkQ = uid;
+    if (res.ok) {
+      captured._lk = res.name || '';
+      setHint(res.name ? '昵称：' + res.name : '', false);
+    } else {
+      captured._lk = '';
+      setHint(res.msg || '查无此人', true);
+    }
+  };
+  // 摘要行 Enter/Space = 编辑入口的键盘路径（§2.1；容器级键闸只挂一次；行首勾选框除外，Space 归复选框）
+  if (!box.__pcDlistCpxKb) {
+    box.__pcDlistCpxKb = true;
+    box.addEventListener('keydown', (e) => {
+      const el = e.target;
+      const row = el && el.closest ? el.closest(CSUM) : null;
+      if (!row || (e.key !== 'Enter' && e.key !== ' ') || !box.__pcDlistCpxOpen) return;
+      if (el.closest && el.closest('.pc-dlist-ck')) return;
+      e.preventDefault();
+      box.__pcDlistCpxOpen(Number(row.dataset.didx));
+    });
+  }
+  box.__pcDlistCpxOpen = openPop;
+}
+
+/**
+ * 面板级 dynlist 弹层生命周期（定位 + 降级收起），与 kindpop 同纪律、独立幂等闸。
+ * 主路径：beforetoggle 时把弹层 fixed 到「＋ 添加」按钮下方（放不下翻上方），<420px 视口按面板宽度出底部式抽屉；
+ * 降级路径：点容器外/Esc 收起 .pc-open；面板滚动一律收起（浮层会跟丢锚点）。
+ * @param {Element} panel 面板根
+ * @param {object} log 日志器（createLog 实例）
+ */
+function mountDListPop(panel, log) {
+  if (!panel || panel.__pcDListPopBound) return;
+  panel.__pcDListPopBound = true;
+  const supported = (() => {
+    const probe = document.createElement('div');
+    return typeof probe.showPopover === 'function' && typeof probe.hidePopover === 'function';
+  })();
+  if (supported) panel.classList.add('pc-dlistpop');
+  else log.debug('popover API unavailable, dynlist popup falls back to in-flow expand.');
+  const hideAll = () => {
+    panel.querySelectorAll(DL_ROOT + '.' + OPEN_CLS).forEach((x) => {
+      const p = x.querySelector(DL_POP);
+      if (supported && p && p.hidePopover) {
+        try {
+          p.hidePopover();
+        } catch {
+          /* 已经收起：类名照删 */
+        }
+      }
+      x.classList.remove(OPEN_CLS);
+      const a = x.querySelector(DL_ADD);
+      if (a) a.setAttribute(ARIA_EXP, 'false');
+    });
+  };
+  const place = (root, pop) => {
+    const add = root.querySelector(DL_ADD);
+    if (!add || !add.getBoundingClientRect) return;
+    const r = add.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    const pr = panel.getBoundingClientRect ? panel.getBoundingClientRect() : null;
+    const narrow = vw < 420;
+    const w = narrow
+      ? Math.round(pr ? pr.width : vw) - 16
+      : Math.min(Math.max(Math.round(r.width), 280), vw - 16, 360);
+    let left;
+    if (narrow && pr) left = Math.round(pr.left) + 8;
+    else left = Math.max(8, Math.min(Math.round(r.left + (r.width - w) / 2), vw - w - 8));
+    const below = vh - r.bottom - 12;
+    const above = r.top - 12;
+    const openUp = above > below && above >= 140;
+    const hMax = Math.max(140, openUp ? above : below);
+    pop.style.cssText =
+      'position:fixed;margin:0;left:' +
+      left +
+      'px;width:' +
+      w +
+      'px;max-height:' +
+      hMax +
+      'px;' +
+      (openUp
+        ? 'top:auto;bottom:' + Math.round(vh - r.top + 4) + 'px;'
+        : 'top:' + Math.round(r.bottom + 4) + 'px;');
+  };
+  if (supported) {
+    panel.addEventListener(
+      'beforetoggle',
+      (e) => {
+        const pop = e.target;
+        if (e.newState !== 'open' || !pop || !pop.matches || !pop.matches(DL_POP)) return;
+        const root = pop.closest ? pop.closest(DL_ROOT) : null;
+        if (root) place(root, pop);
+      },
+      true,
+    );
+    panel.addEventListener(
+      'toggle',
+      (e) => {
+        const pop = e.target;
+        if (!pop || !pop.matches || !pop.matches(DL_POP)) return;
+        const root = pop.closest ? pop.closest(DL_ROOT) : null;
+        if (!root) return;
+        const open = e.newState === 'open';
+        root.classList.toggle(OPEN_CLS, open);
+        const a = root.querySelector(DL_ADD);
+        if (a) a.setAttribute(ARIA_EXP, String(open));
+      },
+      true,
+    );
+  } else {
+    panel.addEventListener('click', (e) => {
+      const el = e.target;
+      if (!el || !el.closest) return;
+      if (el.closest(DL_POP) || el.closest(DL_ADD) || el.closest(DL_X)) return;
+      hideAll();
+    });
+    panel.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && panel.querySelector(DL_ROOT + '.' + OPEN_CLS)) {
+        hideAll();
+        e.stopPropagation();
+      }
+    });
+  }
+  panel.addEventListener('scroll', hideAll, { capture: true, passive: true });
+}
+
+/** 动态添加列表类型（box 容器，assemble/sync 同源 mountDList；interface 形状见 index.js 头注释） */
+export const dynlistType = {
+  type: 'dynlist',
+  kind: 'box',
+  cls: 'pc-dlist',
+  render: (val, fd, c, fid) => {
+    applyUidPreset(fd);
+    return dlistInnerHTML(
+      fd,
+      c,
+      Array.isArray(val) ? val : [],
+      'pc-dlpop-' + fid + '-' + fd.key,
+      false,
+    );
+  },
+  assembleSel: '.pc-dlist',
+  assemble: mountDList,
+  sync: mountDList,
+  mount: mountDListPop,
+};
