@@ -17,7 +17,7 @@ import { CHANNEL_NAME } from '../constants.js';
 import { SHELL_REMIND } from '../shell-remind.js';
 import { hostKind, dashcamAvailable } from '../host.js';
 import { runSource, updateSnapshot } from '../update-client.js';
-import { escAttr, findFieldDescriptor } from './dom.js';
+import { escAttr, fieldDomId, findFieldDescriptor } from './dom.js';
 import { LOG_LEVELS, LOG_LEVEL_LABELS, normalizeLogLevel } from '../log-level.js';
 import { cardHead, buildFieldsHTML, refreshFieldBox } from './fields.js';
 import { getTypeModule, assembleTypeModules, syncTypeModules } from './field-types/index.js';
@@ -160,7 +160,8 @@ function renderGroupCard(node, open = false) {
       const c = configs[ch.id] || { enabled: false };
       const f = findFeature(ch.id);
       const label = ch.label || (f && f.label) || ch.id;
-      const lab = `<span class="pc-clabel" title="${escAttr(label)}">${label}</span>`;
+      const enId = fieldDomId(ch.id, 'en');
+      const lab = `<label class="pc-clabel" for="${enId}" title="${escAttr(label)}">${label}</label>`;
       // inlineStatus: 将第一个 text 字段的值内联到勾选行
       if (ch.inlineStatus && f && f.fields && f.fields.length) {
         const fd = f.fields.find((x) => x.type === 'text');
@@ -173,14 +174,14 @@ function renderGroupCard(node, open = false) {
           }
         }
         return (
-          `<label class="pc-cell">${lab}` +
+          `<div class="pc-cell">${lab}` +
           `<span class="pc-fval" data-fid="${ch.id}" data-fkey="${fd ? fd.key : ''}" title="${escAttr(val)}">${val}</span>` +
-          `<input type="checkbox" class="pc-en" data-id="${ch.id}" ${c.enabled ? 'checked' : ''}></label>`
+          `<input type="checkbox" class="pc-en" id="${enId}" data-id="${ch.id}" ${c.enabled ? 'checked' : ''}></div>`
         );
       }
       const cell =
-        `<label class="pc-cell">${lab}` +
-        `<input type="checkbox" class="pc-en" data-id="${ch.id}" ${c.enabled ? 'checked' : ''}></label>`;
+        `<div class="pc-cell">${lab}` +
+        `<input type="checkbox" class="pc-en" id="${enId}" data-id="${ch.id}" ${c.enabled ? 'checked' : ''}></div>`;
       // 组内子项一般只出 checkbox；若个别子项声明了 showFields，则紧随其勾选行展开该功能的详细字段（通用备用能力），
       //   number/checkbox 控件由 wirePanel 的全局面板委托统一接好（按 data-id 定位功能），无需在此单独绑定。
       //   含子字段的格子跨两列（.pc-cellwide），避免详细字段被网格切成半宽。
@@ -638,9 +639,9 @@ export function updateSysBody(s, r, view = 'main') {
       `${fmtCheckedAt(s.checkedAt)}${s.lastErr ? ' · 失败：' + s.lastErr : ''}`,
       s.lastErr || '',
     ) +
-    `<label class="pc-row"><span>自动检查更新</span><input type="checkbox" class="pc-fchk pc-upd-auto"${
+    `<div class="pc-row"><label class="pc-rlab" for="pcUpdAuto">自动检查更新</label><input type="checkbox" id="pcUpdAuto" class="pc-fchk pc-upd-auto"${
       s.autoCheck === false ? '' : ' checked'
-    }></label>` +
+    }></div>` +
     '<div class="pc-upd-btns">' +
     (shellUpd
       ? `<button class="pc-btn pc-upd-shell" type="button">下载新壳 v${escAttr(shellUpd.ver)}</button>`
@@ -868,13 +869,13 @@ function chatCard() {
     `<div class="pc-msel-panel" role="group" aria-label="快捷切换栏频道" hidden>${opts}</div>` +
     `</div>` +
     `</div>` +
-    `<label class="pc-row"><span>时间戳格式</span>` +
+    `<div class="pc-row"><label class="pc-rlab" for="chatTimeFmt">时间戳格式</label>` +
     `<select class="pc-fsel ms-chatsel" id="chatTimeFmt" aria-label="消息时间戳显示格式" title="消息时间戳格式">` +
     `<option value="none"${fmt === 'none' ? ' selected' : ''}>不显示</option>` +
     `<option value="time"${fmt === 'time' ? ' selected' : ''}>仅时间</option>` +
     `<option value="datetime"${fmt === 'datetime' ? ' selected' : ''}>日期时间</option>` +
     `</select>` +
-    `</label>` +
+    `</div>` +
     `<div class="pc-fnote" id="chatTimeHint">${escAttr(CHAT_TIME_HINTS[fmt] || CHAT_TIME_HINTS.none)}</div>`;
   return (
     `<div class="pc-sec ms-chatcard" data-fid="chatWindow">` +
@@ -918,10 +919,10 @@ function dashcamCard() {
     `<div class="ms-dashfn-row">` +
     `<div class="ms-dashfn-main"><span class="ms-dashfn-title">实时上报</span><span class="ms-dashfn-hint">上送系统日志并录制报文到本机 127.0.0.1（由卡片右上角开关控制）</span></div>` +
     `</div>` +
-    `<label class="ms-portrow${portDisabled ? ' ' + CLS_DISABLED : ''}">` +
-    `<span>端口</span>` +
+    `<div class="ms-portrow${portDisabled ? ' ' + CLS_DISABLED : ''}">` +
+    `<label class="pc-rlab" for="pc-dash-port">端口</label>` +
     `<input type="number" class="ms-portin" id="pc-dash-port" data-id="dashcam" data-key="port" min="1" max="65535" step="1" value="${escAttr(port)}" inputmode="numeric" aria-label="实时上报端口" title="本机 dashcam 端口（1-65535，默认 7391）"${portDisabled ? ' disabled' : ''}>` +
-    `</label>` +
+    `</div>` +
     `</div>`;
   const systemSection =
     `<div class="ms-dashsec" data-dash-sec="system">` +

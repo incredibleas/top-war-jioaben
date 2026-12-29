@@ -2246,6 +2246,6 @@ test('field-types/number 支持可选 fd.title 且未提供时不改变旧 HTML 
   assert.ok(!withoutTitle.includes('title='));
   assert.equal(
     withoutTitle,
-    '<label class="pc-row"><span>最多派几队</span><input type="number" data-id="kvkAllianceTower" data-key="maxTeams" min="1" max="20" step="1" placeholder="" value="3"></label>',
+    '<div class="pc-row"><label class="pc-rlab" for="pc-kvkAllianceTower-maxTeams">最多派几队</label><input type="number" id="pc-kvkAllianceTower-maxTeams" data-id="kvkAllianceTower" data-key="maxTeams" min="1" max="20" step="1" placeholder="" value="3"></div>',
   );
 });

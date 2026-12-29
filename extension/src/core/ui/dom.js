@@ -34,6 +34,17 @@ export function fieldBox(cls, fid, key, inner) {
 }
 
 /**
+ * 字段控件的 DOM id（行标题 label for= 关联用）：fid+key 拼唯一 id，过滤非标识符字符防选择器注入。
+ * 热区收窄配套：整行不再是 label，只有「标题 + 控件本身」可点。
+ * @param {string} fid 功能 id
+ * @param {string} key 字段 key
+ * @returns {string}
+ */
+export function fieldDomId(fid, key) {
+  return `pc-${String(fid).replace(/[^A-Za-z0-9_-]/g, '')}-${String(key).replace(/[^A-Za-z0-9_-]/g, '')}`;
+}
+
+/**
  * 字符串载荷尝试 JSON.parse；非串或失败原样返回
  * @param {*} s 原值
  * @returns {*} 解析结果

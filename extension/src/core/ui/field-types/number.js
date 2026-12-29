@@ -10,13 +10,14 @@
  *
  * 依赖面 = dom.js（escAttr / PLACEHOLDER_UNLIMITED）+ ctx；不反查 fields.js/wire.js。
  */
-import { escAttr, PLACEHOLDER_UNLIMITED } from '../dom.js';
+import { escAttr, fieldDomId, PLACEHOLDER_UNLIMITED } from '../dom.js';
 
 /**
- * 行 HTML：label 接一枚 input[type=number]。fd.zeroUnlimited 时把「0=无限」做成与自动打野攻打数量同款的交互——
+ * 行 HTML：div 行内 label(for) 接一枚 input[type=number]，点标题聚焦输入框、点行中空白不生效。
+ * fd.zeroUnlimited 时把「0=无限」做成与自动打野攻打数量同款的交互——
  * 值为 0 渲染成空输入 + placeholder「不限」，靠 change 委托在改值时对称回写（留空↔0）。
  * fd.prefix / fd.suffix（可选）：在输入框两侧拼只读端点片段（如端口字段的 http://127.0.0.1: 与 /log），
- *   完整地址随端口值直接可见；两片段都在 label 内，点片段同样聚焦输入框，存档键/事件链路不变。
+ *   完整地址随端口值直接可见；片段在 label 外，点片段不再聚焦输入框，存档键/事件链路不变。
  * @param {number} val 配置里的字段值（本类型直接读 c[fd.key]，val 仅占位对齐 module render 签名）
  * @param {object} fd 字段描述符（label / key / min / step / placeholder / zeroUnlimited / prefix / suffix）
  * @param {object} c 该功能当前配置
@@ -26,20 +27,21 @@ import { escAttr, PLACEHOLDER_UNLIMITED } from '../dom.js';
 function renderNumber(val, fd, c, fid) {
   void val;
   const v = c[fd.key];
+  const id = fieldDomId(fid, fd.key);
   const maxAttr = fd.max != null ? ` max="${fd.max}"` : '';
   const titleAttr = fd.title ? ` title="${escAttr(fd.title)}"` : '';
   let input;
   if (fd.zeroUnlimited) {
     const isZero = v == null || Number(v) === 0;
-    input = `<input type="number" data-id="${fid}" data-key="${fd.key}" min="${fd.min}" step="${fd.step}" placeholder="${escAttr(fd.placeholder || PLACEHOLDER_UNLIMITED)}" value="${isZero ? '' : v}" title="留空 = 不限">`;
+    input = `<input type="number" id="${id}" data-id="${fid}" data-key="${fd.key}" min="${fd.min}" step="${fd.step}" placeholder="${escAttr(fd.placeholder || PLACEHOLDER_UNLIMITED)}" value="${isZero ? '' : v}" title="留空 = 不限">`;
   } else {
-    input = `<input type="number" data-id="${fid}" data-key="${fd.key}" min="${fd.min}"${maxAttr} step="${fd.step}" placeholder="${escAttr(fd.placeholder || '')}"${titleAttr} value="${v == null ? '' : v}">`;
+    input = `<input type="number" id="${id}" data-id="${fid}" data-key="${fd.key}" min="${fd.min}"${maxAttr} step="${fd.step}" placeholder="${escAttr(fd.placeholder || '')}"${titleAttr} value="${v == null ? '' : v}">`;
   }
   const affix = !!(fd.prefix || fd.suffix);
   const body = affix
     ? `<span class="pc-affixwrap">${fd.prefix ? `<span class="pc-affix">${escAttr(fd.prefix)}</span>` : ''}${input}${fd.suffix ? `<span class="pc-affix">${escAttr(fd.suffix)}</span>` : ''}</span>`
     : input;
-  const row = `<label class="pc-row${affix ? ' pc-affixrow' : ''}"><span>${fd.label}</span>${body}</label>`;
+  const row = `<div class="pc-row${affix ? ' pc-affixrow' : ''}"><label class="pc-rlab" for="${id}">${fd.label}</label>${body}</div>`;
   // fd.hint（可选）：与 checkbox 同款整行说明（.pc-hintwrap > .pc-rnghint），长文案换行不省略
   return fd.hint
     ? `<div class="pc-hintwrap">${row}<div class="pc-rnghint">${escAttr(fd.hint)}</div></div>`
