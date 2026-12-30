@@ -3,8 +3,8 @@
  *
  * ⚠ 无 feat 用户（2026-12-30 批次4）：唯一用户 auto-farm 已切 dynlist 复杂档·两行式（规范 §2.1/§2.2，
  *   预设互斥/多选 chips/技能勾选/归还技能组2 由 fd.form+topBtn+onAdd/onDraft 承接，kind 定义迁 feat 侧），
- *   本类型仅留快照夹具占位，退役待用户定夺。注意 kvkark/kvkgather 仍复用本文件定义的 .pc-frkinds 类名族与 kindpop 生命周期，
- *   退役只删类型注册与 render/events，CSS 类名族与 kindpop.js 不动。
+ *   本类型仅留快照夹具占位，退役待用户定夺。kvkark/kvkgather 曾复用本文件的 .pc-frkinds 类名族与 kindpop 生命周期，已于 2026-12-30 迁 dynlist 退役，
+ *   现仅本类型是该类名族唯一用户：退役只删类型注册与 render/events，CSS 类名族与 kindpop.js 是否随之退役一并定夺。
  * T2（架构审查候选 1）：render 迁自 fields.js farmRulesInnerHTML（连同 FARM_KIND_DEFS / farmKindSummary /
  * farmFamilySummary 三个只服务本类型的 helper），数据事件迁自 wire.js farmrules 委托。
  * 「资源类型/种类」浮层是**面板级生命周期**（一次性探测 + panel 类名、scroll 捕获收起、toggle 事件同步箭头态；
@@ -381,7 +381,7 @@ export const farmrulesType = {
   ],
   /**
    * 面板级生命周期装配（一次性）：资源种类/类型多选的展开/收起浮层子系统。
-   * 与 kvkgather 的同类控件共用 `mountKindPopover`（面板级幂等闸，避免两处各挂一套监听）。
+   * 经 `mountKindPopover` 挂面板级生命周期（幂等闸；曾与 kvkgather 共用，后者已迁 dynlist）。
    * @param {Element} panel 面板根
    * @param {object} log 日志器（createLog 实例，降级时打 debug）
    */

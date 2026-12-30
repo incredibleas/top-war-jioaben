@@ -157,7 +157,7 @@ test('gather 4 行只读状态顺序/label 精确 + 设置区字段，未读/停
   );
   assert.deepEqual(
     spec.fields.filter((f) => !f.status).map((f) => f.type),
-    ['kvkgather'],
+    ['dynlist'],
   );
   assert.ok(!spec.fields.some((f) => f.type === 'note'));
   assert.ok(!spec.fields.some((f) => f.type === 'kvkmap'));

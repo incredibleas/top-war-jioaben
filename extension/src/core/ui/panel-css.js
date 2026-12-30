@@ -1296,36 +1296,6 @@ export const PANEL_CSS = `
       .pc-frskill{gap:2px;}
       .pc-frdel{width:16px;}
     }
-    /* KVK 中立区采集：队伍行（type:'kvkgather'）。
-       队伍行复用 farmrules 的 .pc-frline/.pc-frkinds/.pc-frkpop 骨架，仅追加队号/加速两段专属宽度。 */
-    .pc-kvkgather{display:flex;flex-direction:column;gap:6px;width:100%;margin:2px 0 6px;}
-    .pc-kvkgather .pc-fruletop .kvk-gadd{margin-left:auto;}
-    .kvk-grow .pc-frbox{padding:6px 7px;}
-    .kvk-gspeed{flex:0 0 auto;width:74px;padding:0 4px;}
-    @media (max-width:430px){
-      .kvk-gspeed{width:68px;--pc-ctl-px:2px;}
-      .pc-kvkgather .pc-frline{gap:3px;}
-      .kvk-grow .pc-frbox{padding:6px 5px;}
-    }
-    @media (max-width:340px){
-      .kvk-gspeed{width:62px;}
-      .pc-kvkgather .pc-frline{gap:2px;}
-      .kvk-grow .pc-frbox{padding:6px 4px;}
-    }
-    /* KVK 方舟争夺：队列行（type:'kvkark'）。
-       骨架同 kvkgather（.pc-frline/.pc-frkinds/.pc-frkpop），三格：[预设][目标方舟摘要][×]。 */
-    .pc-kvkark{display:flex;flex-direction:column;gap:6px;width:100%;margin:2px 0 6px;}
-    .pc-kvkark .pc-fruletop .kvk-aadd{margin-left:auto;}
-    .kvk-arow .pc-frbox{padding:6px 7px;}
-    @media (max-width:430px){
-      .pc-kvkark .pc-frline{gap:3px;}
-      .kvk-arow .pc-frbox{padding:6px 5px;}
-    }
-    @media (max-width:340px){
-      .pc-kvkark .pc-frline{gap:2px;}
-      .kvk-arow .pc-frbox{padding:6px 4px;}
-      .pc-kvkark .pc-frline .pc-frkbtn{--pc-ctl-px:2px;gap:3px;}
-    }
     /* KVK 方舟争夺：方舟位置小地图（type:'kvkarkmap'）。
        只读投影：底图只有坐标网格（无位图，远端体单文件不带资源），点位为真实坐标百分比；
        圆点/自身标记可悬停看 title，但不绑点击（cursor 保持 default，无 hover 高亮反馈）。 */
