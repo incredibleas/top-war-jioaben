@@ -126,7 +126,7 @@ function sortResolve(itemId) {
 
 /**
  * 候选道具里挑「背包持有量最多」的那一个（纯查询，无副作用、不消耗）：
- * 供「体力不足自动补药」这类「从一组等效道具里挑存量最大者」的场景复用（挑哪个/恢复多少属 feat 业务）。
+ * 供「体力低于下限自动补药」这类「从一组等效道具里挑存量最大者」的场景复用（挑哪个/恢复多少属 feat 业务）。
  * 只在 amount()>0 的候选间比较；并列取候选数组中靠前者（稳定，便于调用方按优先级排布）。
  * @param {number[]} itemIds 候选 itemId 列表
  * @returns {{itemId:number, amount:number}|null} 无一件持有回 null
