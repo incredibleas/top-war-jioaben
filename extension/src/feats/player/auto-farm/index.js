@@ -2283,9 +2283,6 @@ reactor.register({
       type: 'checkbox',
       // 面板分段：本行与下行「建造家族」自成一块，靠 section 头的上边框与上下两块隔开
       section: '机械田自动建造',
-      showIf: function () {
-        return !onKvkMap();
-      },
       hint: '需机械大师。同族恒保 1 座；受下田时段控制，时段外/取消勾选会撤回在建塔（已建成保留）；建成立即撤回单兵。关掉整卡不会取消在建。',
     },
     {
@@ -2294,7 +2291,7 @@ reactor.register({
       type: 'multiopts',
       options: familyOptions,
       showIf: function (c) {
-        return !onKvkMap() && !!c.mechBuildEnabled;
+        return !!c.mechBuildEnabled;
       },
       hint: '机械大师可选的资源家族；每族恒保 1 座，到期前自动补建。建造是联盟公共福利，与队伍配置互不牵连。',
     },
@@ -2304,9 +2301,6 @@ reactor.register({
       type: 'checkbox',
       // 面板分段：本行与下行「采集进度」自成一块，紧跟「机械田自动建造」之后
       section: '悬赏下田',
-      showIf: function () {
-        return !onKvkMap();
-      },
       hint: '仅石油/粮食两类采集悬赏。与机械田建造共享 1 个出征名额（机械田优先）；受下田时段控制。进度 = 游戏推送 + 在途采集量（按行军采速本地推算，与田详情同算法）；达标立即撤回，不足自动续采，已完成任务不再派兵。',
     },
     {
@@ -2315,7 +2309,7 @@ reactor.register({
       type: 'text',
       status: true,
       showIf: function (c) {
-        return !onKvkMap() && !!c.bountyFarmEnabled;
+        return !!c.bountyFarmEnabled;
       },
       get: function () {
         return bountyFarm.statusText();
@@ -2327,16 +2321,13 @@ reactor.register({
       type: 'checkbox',
       // 面板分段：时段字段（启用 / 时段）自成一块，与上面的机械田块再分一刀
       section: '下田时段',
-      showIf: function () {
-        return !onKvkMap();
-      },
     },
     {
       key: 'timeRanges',
       label: '下田时段',
       type: 'timeranges',
       showIf: function (c) {
-        return !onKvkMap() && !!c.timeWindowEnabled;
+        return !!c.timeWindowEnabled;
       },
       hint: '仅在所列时段内下田；时段外撤回机械/普通田，遗迹田不受限。开始>结束视为跨午夜。',
     },

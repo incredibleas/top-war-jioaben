@@ -1,4 +1,4 @@
-// autoFarm KVK 扩展单测：kinds、地图级字段显隐（不是赛季级）、farmrules 只灰遗迹、1463/1029/共享在途静态闸。
+// autoFarm KVK 扩展单测：kinds、地图级只灰遗迹（机械/悬赏/时段不按图收窄，20261230 更正）、rules 字段 dynlist 两行式、1463/1029/共享在途静态闸。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -70,7 +70,20 @@ function fieldByKey(spec, key) {
   return spec.fields.find((f) => f.key === key);
 }
 
-test('autoFarm 的 KVK 闸按地图口径：只有站在 KVK 图上才收窄字段', () => {
+/**
+ * feat spec rules 字段（dynlist 复杂档）kind 候选里遗迹的置灰位：
+ * KVK 图恒灰；本服图仅草稿只剩雷神时灰（口径同 normalizeRules）。
+ * @param {object} draft 弹层草稿
+ * @returns {boolean}
+ */
+function relicDis(draft) {
+  const fd = fieldByKey(getSpec(), 'rules');
+  const f2 = fd.form.find((x) => x.key === 'kinds');
+  const opts = f2.options({}, { arr: [], idx: -1, draft: draft || {} });
+  return !!opts.find((o) => o.value === 'relic').dis;
+}
+
+test('autoFarm 的 KVK 闸按地图口径：KVK 图只灰遗迹，机械/悬赏/时段字段照常可见', () => {
   const spec = getSpec();
   assert.ok(spec);
   assert.deepEqual(spec.kinds, ['homeland', 'kvk']);
@@ -79,22 +92,22 @@ test('autoFarm 的 KVK 闸按地图口径：只有站在 KVK 图上才收窄字�
   assert.ok(menu.children.some((c) => c.id === 'autoFarm'));
 
   withMap('kvk_c8', () => {
-    assert.equal(fieldByKey(spec, 'rules').kvkMap, true);
-    for (const k of [
-      'mechBuildEnabled',
-      'mechBuildFamilies',
-      'bountyFarmEnabled',
-      '_bountyFarmInfo',
-      'timeWindowEnabled',
-      'timeRanges',
-    ]) {
+    assert.equal(fieldByKey(spec, 'rules').type, 'dynlist');
+    assert.equal(relicDis({}), true);
+    assert.equal(relicDis({ families: [7] }), true);
+    // 机械建塔/悬赏/时段在 KVK 图同样有玩法（用户 20261230 更正，实证 C8 实录 pt=24 瓦片 + 1031 分服受理）：
+    // 六字段不再按图收窄，只剩「勾选联动」这一层显隐。
+    for (const k of ['mechBuildEnabled', 'bountyFarmEnabled', 'timeWindowEnabled']) {
+      assert.equal(fieldByKey(spec, k).showIf, undefined, k + ' 不再被 KVK 图隐藏');
+    }
+    for (const k of ['mechBuildFamilies', '_bountyFarmInfo', 'timeRanges']) {
       assert.equal(
         fieldByKey(spec, k).showIf({
           mechBuildEnabled: true,
           bountyFarmEnabled: true,
           timeWindowEnabled: true,
         }),
-        false,
+        true,
       );
     }
     assert.equal(fieldByKey(spec, '_skillInfo').showIf, undefined);
@@ -103,19 +116,20 @@ test('autoFarm 的 KVK 闸按地图口径：只有站在 KVK 图上才收窄字�
   // 赛季开着但人回了本服图：本服玩法（遗迹扫图/机械建造/悬赏/时段）照常可用
   withKvkSeason(true, () => {
     withMap('homeland', () => {
-      assert.equal(fieldByKey(spec, 'rules').kvkMap, false);
-      assert.equal(fieldByKey(spec, 'mechBuildEnabled').showIf({}), true);
+      assert.equal(relicDis({}), false);
+      assert.equal(relicDis({ families: [16] }), true); // 本服图只剩雷神：6 级田开不出，遗迹照旧置灰
+      assert.equal(fieldByKey(spec, 'mechBuildEnabled').showIf, undefined);
       assert.equal(fieldByKey(spec, 'mechBuildFamilies').showIf({ mechBuildEnabled: true }), true);
-      assert.equal(fieldByKey(spec, 'bountyFarmEnabled').showIf({}), true);
-      assert.equal(fieldByKey(spec, 'timeWindowEnabled').showIf({}), true);
+      assert.equal(fieldByKey(spec, 'bountyFarmEnabled').showIf, undefined);
+      assert.equal(fieldByKey(spec, 'timeWindowEnabled').showIf, undefined);
       assert.equal(fieldByKey(spec, 'timeRanges').showIf({ timeWindowEnabled: true }), true);
     });
   });
 
   // 地图读不出来（mapType 表外/未就绪）：按本服处理，派前 901 复验兜底
   withMap('', () => {
-    assert.equal(fieldByKey(spec, 'rules').kvkMap, false);
-    assert.equal(fieldByKey(spec, 'mechBuildEnabled').showIf({}), true);
+    assert.equal(relicDis({}), false);
+    assert.equal(fieldByKey(spec, 'mechBuildEnabled').showIf, undefined);
   });
 });
 
