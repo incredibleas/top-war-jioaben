@@ -15,11 +15,20 @@ nul
 .jscpd/
 .reviewtmp/
 .replaytmp/
+# UI 预览出图（无头截图 + 对照 HTML，跑一次换一批，结论进 docs/tests 快照基线即可）
+/artifacts/
+# 一次性预览/探针脚本（.tmp 前缀，用完即弃；可复用的取证脚本走 tools/**.devtools.js 入库）
+/tools/.tmp-*
+# 脚本里变量未展开误生成的文件名（正常产物落在 screens/ 目录内，不会带 $）
+extension/docs/mockups/**/screens$*.png
 
 # 本地 scratch（探针输出/日志/报文 dump），不入库
 /_*.out
 /_*.log
 /_*.txt
+
+# dashcam 报文仓库的整包归档（store/ 目录本身在 dashcam/.gitignore，打包外发的 zip 同理）
+dashcam/store.zip
 
 # 一次性终验/迁移脚本（带 .once 后缀，用完即弃），不入库
 *.once.mjs
