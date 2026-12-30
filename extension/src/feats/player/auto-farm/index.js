@@ -280,16 +280,28 @@ var kvkBlockedUntil = {};
 /** @type {number} 上次发 1029 的时刻（毫秒）：未加载时 60s 内不重发 */
 var lastHammerAt = 0;
 
+/** 嗅探 1029 应答（游戏自己每次开机都发一发）：嗅到即回填，本 feat 不再补发；嗅不到走补发兜底。 */
+function onHammerResp(ev) {
+  var d = ev && ev.data;
+  if (d && kvk.setSearchHammerInfo && kvk.setSearchHammerInfo(d)) {
+    log.debug('1029 state ingested from game response.');
+  }
+}
+
 /**
- * KVK 资源搜索前置 1029（只读）：拉雷神矿可见标记/最低等级。老服受 DATACONFIG 1341 限型时，
- * 未加载会让 minLevelForFamily fail-closed 到 6、906 直接无候选；已加载/非老服一律零发包。
- * 闸走赛季位而不是地图位：那是服务端搜索配置（与 RESOURCE 可见口径同轴），回本服图照样生效。
+ * KVK 资源搜索前置 1029（只读）：拉雷神矿可见标记 rs / 最低等级 rsMinLevel。
+ * 闸走形态位（eightServerType，实证只在连上 KVK 世界服时非空）：thorGatePass/minLevelForFamily
+ * 都只在 kvkMode 消费，本服图不过这道闸，自然无需此包。
+ * 旧实现多加的 isOriginServer 前置是死锁：进 KVK 连的就是世界服（ServerId≠OriginServerId），
+ * 「形态位为真」与「人在老服」从不同时成立 → 1029 从不发 → searchHammerState 恒空 →
+ * 雷神族每拍 fail-closed 零发包静默 no candidate（dashcam-rec-20261230T110352 实证）。
+ * 1341 限型的老服语义由 minLevelForFamily 自处理（!isOriginServer → 1），外层不再挡发。
+ * 已加载（含 ctx.on.resp 嗅到游戏应答回填的）一律零发包；未加载每页面会话最多补一发，60s 节流。
  */
 function ensureKvkSearchInfo() {
   if (!inKvkSeason() || !net || typeof net.sendGuarded !== 'function') return Promise.resolve();
   try {
     if (kvk.searchHammerInfo && kvk.searchHammerInfo()) return Promise.resolve();
-    if (!kvk.isOriginServer || !kvk.isOriginServer()) return Promise.resolve();
   } catch (e) {
     return Promise.resolve();
   }
@@ -1959,6 +1971,7 @@ function run(ctx) {
   normal.reset();
   ctx.on.push(tower.CMD_PUSH_RECORD, onAllianceRecordPush);
   ctx.on.push(relic.CMD_PUSH_MAIL, onRelicMailPush);
+  ctx.on.resp(CMD_SEARCH_HAMMER_MAXLEVEL, onHammerResp);
   if (offHomeReturn) offHomeReturn(); // 先退再挂，防 resume 重激活重复注册
   offHomeReturn = march.onHomeReturn(onFarmMarchHome);
   if (offGatherEdge) offGatherEdge();

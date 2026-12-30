@@ -162,6 +162,12 @@ test('autoFarm KVK 静态链路：1463 只读前置、1029 补状态、共享在
   );
   assert.ok(src.includes('CMD_KVK_JUDGE_CITY_IS_CONNECT'));
   assert.ok(src.includes('CMD_SEARCH_HAMMER_MAXLEVEL'));
+  // 1029 补状态双通道（用户 20261230 定案 A+B）：嗅游戏自己的应答优先，嗅不到补一发；
+  // 旧 isOriginServer 外层闸与形态位互斥（进 KVK 连世界服）是死锁，必须不在本函数体内
+  assert.ok(src.includes('ctx.on.resp(CMD_SEARCH_HAMMER_MAXLEVEL, onHammerResp)'));
+  const hammerFn = src.match(/function ensureKvkSearchInfo\(\)[\s\S]*?\n}/);
+  assert.ok(hammerFn, 'ensureKvkSearchInfo 在场');
+  assert.ok(!hammerFn[0].includes('isOriginServer'), '1029 补发不再被老服闸挡死');
   assert.ok(src.includes('judgeKvkConnect(cand.x, cand.y)'));
   assert.ok(src.includes('ensureKvkSearchInfo()'));
   assert.ok(src.includes("owner: 'autoFarm'"));
