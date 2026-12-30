@@ -41,8 +41,8 @@
  *   服务器拒绝的当日拉黑 blocked 严格分离）。军种只能走 hero.army_type（units armyId 含机甲推不出）；999/927 走旧 net.send
  *   且 ret.data 需 parse；我方战力未探到则 fail-open 退回旧行为、对方军种未知则 fail-closed 不打。
  *
- * 补打池（makeup pool）：主清单之外的「补打物品清单」（面板 dynlist，候选=扫描中见过的卡车货物，自动收集持久化；
- *   与主清单互斥按「当前在列」动态判——主清单是玩家自组组合档，不锚定静态池）。
+ * 补打池（makeup pool）：主清单之外的「补打物品清单」（面板 dynlist，候选与目标物品共用同一表推导货物池，
+ *   双向互斥：主清单候选剔补打在列项、补打候选剔主清单在列项；互斥按「当前在列」动态判——主清单是玩家自组组合档，不锚定静态池）。
  *   非补打窗口时段，扫描命中补打清单且不命中主清单的车「只记不打」入池（storage.data 键 truckIntercept.pool，
  *   跨日全清）；每条存 truckId 原样 POJO + 行驶有效期 escortTimeEnd + 战力/品级快照（捕获时过同一套
  *   品级/同联盟/战力粗筛）。补打窗口 = [面板「补打开始」时刻, 次日 0 点)（服务器本地钟口径，非法值回落 22:00）：
@@ -124,14 +124,8 @@ const DATA_NAME_STATS = 'truckIntercept.stats';
 /** @type {string} 补打池持久数据键（storage.data blob 内逻辑名；卡车 0 点统一刷新 → 跨日全清） */
 const DATA_NAME_POOL = 'truckIntercept.pool';
 
-/** @type {string} 扫描见过物品集合持久键（storage.data blob 内逻辑名；跨日保留，补打清单候选来源） */
-const DATA_NAME_SEEN = 'truckIntercept.seenItems';
-
 /** @type {number} 补打池条目上限（超出按「最快到期」淘汰：剩余寿命最短、补打价值最低） */
 const POOL_MAX = 150;
-
-/** @type {number} 扫描见过物品集合上限（超出停收；候选足够覆盖常见货物） */
-const SEEN_MAX = 200;
 
 /**
  * 常用货物 4 项（组合档默认清单 + 弹层「常用在前」锚点；itemId 直接来自 lootRewardResult，无需反解）。
@@ -333,10 +327,6 @@ var pool = { date: '', items: [] };
 var poolLoaded = false;
 /** 补打池读盘在途旗（面板懒加载防重入） */
 var poolLoading = false;
-/** @type {number[]} 扫描见过的卡车货物 itemId 全集（补打清单候选；跨日保留） */
-var seenItems = [];
-/** 见过物品集合是否已读回（未读回前不收集） */
-var seenLoaded = false;
 
 /**
  * 功能是否仍在运行（定时器与在飞流程的存活判定）
@@ -400,11 +390,9 @@ function configure(partial) {
   // （kickNow 会清 plannedPointMs，cycleRun 不把这次当分段醒，池子优先消费）。
   var mkRaw = (partial && partial.makeup) || {};
   var primarySet = new Set(order); // 互斥按「当前在列」动态判：主清单是玩家自组组合档，不再锚定静态池
-  var mkItems = (Array.isArray(mkRaw.items) ? mkRaw.items : [])
-    .map(Number)
-    .filter(function (n) {
-      return isFinite(n) && n > 0 && !primarySet.has(n);
-    });
+  var mkItems = (Array.isArray(mkRaw.items) ? mkRaw.items : []).map(Number).filter(function (n) {
+    return isFinite(n) && n > 0 && !primarySet.has(n);
+  });
   makeupSet = new Set(mkItems);
   var mkStart = hmToSec(mkRaw.start);
   makeupStartSec = mkStart == null ? 22 * 3600 : mkStart;
@@ -663,11 +651,9 @@ async function loadPool() {
 function savePool() {
   if (!poolLoaded) return;
   ensurePoolDay();
-  storage.data
-    .set(DATA_NAME_POOL, { date: pool.date, items: pool.items })
-    .catch(function (err) {
-      log.warn('persist makeup pool failed.', err);
-    });
+  storage.data.set(DATA_NAME_POOL, { date: pool.date, items: pool.items }).catch(function (err) {
+    log.warn('persist makeup pool failed.', err);
+  });
 }
 
 /** 出池一车并落盘
@@ -830,65 +816,30 @@ async function poolAttack() {
   }
 }
 
-// ── 扫描见过物品（补打清单候选来源）────────────────────────────────────
 /**
- * 读回见过物品集合（run 启动时一次）：跨日保留（知识型数据，与池子的当日性不同）。
- * @returns {Promise<void>}
- */
-async function loadSeen() {
-  var saved;
-  try {
-    saved = await storage.data.get(DATA_NAME_SEEN);
-  } catch (e) {
-    saved = null;
-  }
-  var arr =
-    saved && typeof saved === 'object' && Array.isArray(saved.items) ? saved.items : [];
-  seenItems = [];
-  (Array.isArray(arr) ? arr : []).forEach(function (v) {
-    var id = Number(v);
-    if (isFinite(id) && id > 0 && seenItems.indexOf(id) === -1 && seenItems.length < SEEN_MAX)
-      seenItems.push(id);
-  });
-  seenLoaded = true;
-}
-
-/**
- * 从一轮列表收集「见过物品」：lootRewardResult 里 itemCount>0 的 itemId 全集（含主清单池内物品，
- * 候选侧再剔除）。有新增才落盘（fire-and-forget）。未读回盘前不收集（避免覆掉盘上集合）。
- * @param {Array<object>} list lootTruckViewList
- */
-function collectSeen(list) {
-  if (!seenLoaded || !Array.isArray(list)) return;
-  var added = false;
-  for (var i = 0; i < list.length; i++) {
-    var loot = (list[i] && list[i].lootRewardResult) || [];
-    for (var j = 0; j < loot.length; j++) {
-      var id = Number(loot[j] && loot[j].itemId);
-      if (!isFinite(id) || id <= 0) continue;
-      if (Number(loot[j].itemCount) <= 0) continue;
-      if (seenItems.indexOf(id) !== -1) continue;
-      if (seenItems.length >= SEEN_MAX) continue; // 满了停收（候选已足够丰富）
-      seenItems.push(id);
-      added = true;
-    }
-  }
-  if (added) {
-    storage.data
-      .set(DATA_NAME_SEEN, { items: seenItems })
-      .catch(function (err) {
-        log.warn('persist seen items failed.', err);
-      });
-  }
-}
-
-/**
- * 补打物品 dynlist 候选：见过物品 − 主清单当前在列项（互斥纪律：补打清单不与现有目标物品重复）。
+ * 补打物品 dynlist 候选：与目标物品共用同一货物池（truckItemPool 表推导）− 主清单当前在列项
+ * （互斥纪律双向：主清单候选另剔补打在列项，同一物品不得同时挂两份清单）。
+ * 不再取「扫描见过物品」——lootRewardResult 含非货物奖励，直接作候选会混入钻石/经验书类杂质。
+ * @param {object} c 面板配置（读 order 在列项）
  * @returns {number[]}
  */
-function makeupCandidates() {
-  return seenItems.filter(function (id) {
-    return order.indexOf(id) === -1;
+function makeupCandidates(c) {
+  var ord = c && Array.isArray(c.order) ? c.order.map(Number) : [];
+  return truckItemPool().filter(function (id) {
+    return ord.indexOf(Number(id)) === -1;
+  });
+}
+
+/**
+ * 目标物品 dynlist 候选：货物池 − 补打清单当前在列项（互斥纪律双向，口径同 makeupCandidates）。
+ * @param {object} c 面板配置（读 makeupItems 在列项）
+ * @returns {number[]}
+ */
+function mainCandidates(c) {
+  var mk = c && Array.isArray(c.makeupItems) ? c.makeupItems.map(Number) : [];
+  if (!mk.length) return truckItemPool();
+  return truckItemPool().filter(function (id) {
+    return mk.indexOf(Number(id)) === -1;
   });
 }
 
@@ -1445,7 +1396,6 @@ async function doScan(resyncOnly) {
         queue.length = 0;
       } else {
         listOpened = true;
-        collectSeen(ret.data.lootTruckViewList); // 补打清单候选来源：见过物品全集（有新增才落盘）
         if (typeof ret.data.lootNum === 'number') daily.used = ret.data.lootNum; // 列表应答也带当日已用，随手校准
         skipRound = new Set(); // 新列表（重随机）→ 清上轮“打不过”跳过集
         if (!aliveFn()) return;
@@ -2004,7 +1954,7 @@ function run(ctx) {
   var seq = ++runSeq;
   statsLoaded = false; // 重激活重新读回当日计数，读回前不放行改写/落盘/抢跑
   statsLoading = true;
-  poolLoaded = false; // 补打池/见过物品同样重读（池子当日态不因重激活丢失，只做读回校准）
+  poolLoaded = false; // 补打池同样重读（池子当日态不因重激活丢失，只做读回校准）
   listOpened = false;
   lastReloadAt = 0;
   lastPointMs = 0;
@@ -2015,7 +1965,7 @@ function run(ctx) {
   powerProbing = false; // 冷启动作废战力缓存，首轮必真实探一次
   ctx.on.push(CMD_REFRESH_PUSH, onRefreshPush); // 订阅须挂 run：pause 会统一摘 triggers，install 只跑一次不重挂
   log.info('started.');
-  Promise.all([loadBlocked(), loadStats(), loadPool(), loadSeen()]).then(function () {
+  Promise.all([loadBlocked(), loadStats(), loadPool()]).then(function () {
     if (seq !== runSeq) return;
     statsLoading = false;
     if (!aliveFn()) return;
@@ -2114,14 +2064,43 @@ function poolStatusText() {
 
 /**
  * 向 reactor 注册本功能说明书：场景 Home/NWorldMap；6476 派兵出征 → offInCombat:true。
- *   面板两字段——目标物品 dynlist·sortable 组合档（在列=参与、拖拽=优先级、🗑 移出、「＋ 添加物品」弹层候选由表推导）
- *   + 攻击战斗预设 select(1-8)；
- *   扫描节奏用复合字段 scansched（默认/全天固定/自定义时段）；
- *   补打拦截折叠区 = makeupStart string(HH:MM) + makeupItems 清单（候选=扫描见过物品−主清单池）
- *   + 顶层状态行 _poolStatus（补打池未过期车数）；
+ *   面板设置区四组折叠（默认收起、折叠头带 secSummary 摘要）——
+ *   「拦截设定」= 目标品级 multiopts + 目标物品 dynlist·sortable 组合档（在列=参与、拖拽=优先级、🗑 移出、
+ *     「＋ 添加物品」弹层候选由表推导）+ 攻击战斗预设 select(1-8)；
+ *   「补打设定」= makeupStart string(HH:MM) + makeupItems 清单（候选=表推导货物全集 − 主清单在列项，
+ *     与目标物品同池双向互斥、弹层同款「常用在前 + 展开全部」）；
+ *   「扫描节奏」= scansched 复合字段（默认/全天固定/自定义时段）；
+ *   「拦截判定」= 只打能赢 + 三档战力比 + 刷新我方战力按钮；
+ *   状态行（fd.status）统一进顶部状态区（今日拦截/今日刷新列表/补打池/当前刷新频率）；
  *   其余间隔/池为内置常量，funcType 恒 1 不进配置。
  */
 var presetOptions = battlePresetOptions();
+
+// ── 折叠头摘要（secSummary，面板四组各一）───────────────────────────────
+/** 拦截设定摘要：品级（全勾/空=不限）· 目标物品数 · 战斗预设 */
+function secSummaryIntercept(c) {
+  var g = Array.isArray(c.grades) ? c.grades.length : 0;
+  var n = Array.isArray(c.order) ? c.order.length : 0;
+  return (
+    (g === 0 || g >= ALL_GRADES.length ? '品级不限' : '品级' + g) +
+    ' · 物品' +
+    n +
+    ' · 战斗' +
+    (Number(c.preset) || 1)
+  );
+}
+/** 补打设定摘要：补打物品数 + 窗口起点；清单空=未配置 */
+function secSummaryMakeup(c) {
+  var n = Array.isArray(c.makeupItems) ? c.makeupItems.length : 0;
+  return n ? '物品' + n + ' · ' + (c.makeupStart || '22:00') + '起' : '未配置';
+}
+/** 扫描节奏摘要：默认推荐 / 固定 N 秒 / 自定义 N 段 */
+function secSummaryScan(c) {
+  if (c.scanMode === 'fixed') return '固定' + (Number(c.scanFixedIv) || 30) + '秒';
+  if (c.scanMode === 'custom')
+    return '自定义' + (Array.isArray(c.scanSegs) ? c.scanSegs.length : 0) + '段';
+  return '默认推荐';
+}
 
 reactor.register({
   id: 'truckIntercept',
@@ -2179,10 +2158,12 @@ reactor.register({
     {
       key: 'grades',
       type: 'multiopts',
+      section: '拦截设定',
+      secCollapsible: true,
+      secCollapsed: true,
+      secSummary: secSummaryIntercept,
       label: '目标品级',
       hint: '勾选要拦截的运输车品级；全不勾=不限制品级',
-      gridMin: 48, // 5 个短标签（普通/高级/…）收进一行（默认 72px 列宽会排成 4+1 两行）
-      nowrap: true, // 两字标签不折字（列宽不够时撑开列）
       options: ALL_GRADES.map(function (g) {
         return { value: g, label: GRADE_LABELS[g] || '' + g };
       }),
@@ -2192,8 +2173,10 @@ reactor.register({
       type: 'dynlist',
       sortable: true,
       addNoun: '物品',
-      all: truckItemPool,
+      all: mainCandidates,
       common: TRUCK_ITEM_POOL,
+      section: '拦截设定',
+      secSummary: secSummaryIntercept,
       label: '目标物品',
       hint: '越靠上优先级越高，命中其一即视为可打目标；🗑 移出目标，「＋ 添加物品」从游戏配置候选中挑选',
       resolve: item.sortResolve,
@@ -2201,7 +2184,7 @@ reactor.register({
     {
       key: 'preset',
       label: '攻击战斗预设',
-      section: '拦截战斗预设',
+      section: '拦截设定',
       type: 'select',
       options: presetOptions,
     },
@@ -2229,9 +2212,10 @@ reactor.register({
     {
       key: 'makeupStart',
       type: 'string',
-      section: '补打拦截',
+      section: '补打设定',
       secCollapsible: true,
       secCollapsed: true,
+      secSummary: secSummaryMakeup,
       label: '补打开始',
       placeholder: 'HH:MM',
     },
@@ -2239,16 +2223,21 @@ reactor.register({
       key: 'makeupItems',
       type: 'dynlist',
       addNoun: '物品',
-      section: '补打拦截',
-      label: '补打物品',
-      hint: '白天命中只记不打入池，补打时段内优先攻打；候选来自扫描见过的卡车货物（启用后自动收集）；与主清单目标互不重复',
       all: makeupCandidates,
+      common: TRUCK_ITEM_POOL,
+      section: '补打设定',
+      secSummary: secSummaryMakeup,
+      label: '补打物品',
+      hint: '白天命中只记不打入池，补打时段内优先攻打；候选与目标物品同池（游戏配置货物全集），两份清单互斥、同一物品不可同时在列',
       resolve: item.sortResolve,
     },
     {
       key: 'scanMode',
       type: 'scansched',
       section: '扫描节奏',
+      secCollapsible: true,
+      secCollapsed: true,
+      secSummary: secSummaryScan,
       label: '扫描时段',
       // 时间条数据源：与调度同源的展开段表 + 服务器本地墙钟的当日秒偏移（游标基准）。
       // nowSec 经 dayStartMs 由服务器钟直算，不依赖 daily.refreshMs 是否已同步（否则未同步时会退化成

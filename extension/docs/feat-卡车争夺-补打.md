@@ -30,12 +30,12 @@
 - **收取时战力预筛**（用户拍板保留）：白天扫描时沿用既有的本地战力前筛（敌 > 我×1.5 不收录）。池车攻击时**不再**做 927 侦察（侦察报文有过期性，晚间的池车没意义）。
 - **池攻击与列表路径的拒单隔离**：池车被拒（过期 / 已被抢空）只移除该条目，**不计入**列表路径的 `rejectStreak`（两连拒停手）闸——池车被拒是预期常态，不应连坐主清单。
 - **日界清池**：卡车 0 点统一刷新，池记录的 `date !== todayStr()` 时整池清空重收（`ensurePoolDay`）。
-- **互斥纪律**：`configure` 与清单候选（`makeupCandidates` = 见过物品 − 当前 `order` 在列项）双重口径保证补打清单不含主清单物品。主清单自 2026-12-30 起是玩家自组 dynlist 组合档（远端 719e38a），互斥随之从「静态池」改为按当前在列项动态判——玩家把某物品移出主清单后即可转入补打清单。
+- **互斥纪律（双向）**：两份清单共用同一表推导货物池（`truckItemPool`），候选侧互相剔除——`makeupCandidates` = 货物池 − 主清单在列项、`mainCandidates` = 货物池 − 补打在列项；`configure` 侧再以当前 `order` 收敛补打集兜底。同一物品不允许同时挂两份清单。主清单自 2026-12-30 起是玩家自组 dynlist 组合档（远端 719e38a），互斥按「当前在列项」动态判——玩家把某物品移出主清单后即可转入补打清单。旧版「扫描见过物品」（`truckIntercept.seenItems`）不再作候选来源（lootRewardResult 含钻石/经验书等非货物奖励，会混入杂质），收集管道已移除。
 
 ## 4. 数据模型
 
 ```js
-// storage.data（UID 命名空间，key: truckIntercept.pool / truckIntercept.seenItems）
+// storage.data（UID 命名空间，key: truckIntercept.pool）
 pool  = { date: '2026-12-30', items: PoolItem[] }   // ≤ 150 条，溢出丢「最快过期」者
 PoolItem = {
   key,           // 去重键（车标识合成）
@@ -45,7 +45,6 @@ PoolItem = {
   escortEnd,     // bits.int64ToNum(escortTimeEnd)；0=未知
   battlePower,   // 收取时的敌军战力（仅记录，不再消费）
 }
-seenItems = [itemId, ...]  // ≤ 200，扫描时收集的见过的货物 id，供 dynlist 候选
 ```
 
 配置：`makeupItems: []`（id 数组）、`makeupStart: '22:00'`；`version` 4 → 5，`migrate` 回填两键；`toModuleCfg` 归一为运行时 `makeup.{items, start}`。
@@ -59,14 +58,14 @@ seenItems = [itemId, ...]  // ≤ 200，扫描时收集的见过的货物 id，�
       │ 命中=只记不打  │ 逐台串行   │
 ```
 
-- **收集期**：`doScan` 后 `collectSeen` 收货物 id；`buildCandidates` 三分支——主清单命中走原路；仅补打命中的车，若已在窗口内则就地打，否则 `capturePool`（刷新重见会更新 `escortEnd`）。
+- **收集期**：`buildCandidates` 三分支——主清单命中走原路；仅补打命中的车，若已在窗口内则就地打，否则 `capturePool`（刷新重见会更新 `escortEnd`）。
 - **窗口判定**：`inMakeupWindow()` = 配了补打清单 且 `serverNowMs/dayStartMs` 可用 且 `nowSec >= makeupStartSec`。玩家改早时间即刻生效（configure 指纹变化 `kickNow()`）。
 - **窗口内每拍**（`cycleRun`）：`poolAttack()` 先于列表 tick-hop 逻辑（池消费不受 hop 唤醒语义约束）——剪枝过期 → 配额闸 → `buildTroop` 探测 → 按 `escortEnd` 升序（0 视作 `Infinity` 排队尾）→ 逐台 `lootFlow`（合成占位 view `{truckId, lootNum:0, ..., lootRewardResult:[{itemId, itemCount:1}]}` 保证首发命中，应答即接管真相）→ 非 `notsent` 即移除条目 → 台间 `sleep cfg.poolGap`（默认 5s）→ 每轮上限 `poolRoundMax`（20 台）防长拍霸占。
 - **唤醒钳制**（`clampMakeupWake` 纯函数）：扫描排程可能睡过窗口起点（空时段表把下一拍排到远拍点/日界）→ 未到窗口时钳到「窗口起点 + 0.5s」；已到窗口且池未空按 `poolGap + 1s` 节奏续醒；池空 / 配额尽 / 时钟不可用不钳制（避免整夜 6s 空转）。
 
 ## 6. 面板（见预览）
 
-顶层状态区新增一行 `补打池`：`n 台（今日扫描收录、未过期）`；未配置显示「未配置」、读档前显示 `—`（lazy-load 模式与今日拦截一致，fire-and-forget 持久化）。折叠区「补打拦截」内两个字段：`补打开始`（HH:MM 文本，置前）→ `补打物品`（dynlist 简单档，候选 = 见过物品 − 主清单在列项）。
+顶层状态区新增一行 `补打池`：`n 台（今日扫描收录、未过期）`；未配置显示「未配置」、读档前显示 `—`（lazy-load 模式与今日拦截一致，fire-and-forget 持久化）。面板设置区为四组折叠（默认收起、折叠头带摘要）：`拦截设定`（品级/目标物品/战斗预设）、`补打设定`、`扫描节奏`、`拦截判定`。「拦截设定」的 `目标品级` 为胶囊多选档（`multiopts chips`，与堡垒电站「战斗预设」同款）。「补打设定」内两个字段：`补打开始`（HH:MM 文本，置前）→ `补打物品`（dynlist 组合档，候选 = 货物池 − 主清单在列项，与 `目标物品` 同池双向互斥；弹层同款「常用在前 + 展开全部」，常用四项全在主清单时整体退化为全量直列，见 dynlist `splitPool`）。
 
 ## 7. 待实证项与回退方案
 
