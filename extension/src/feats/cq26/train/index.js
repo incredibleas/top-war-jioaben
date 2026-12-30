@@ -43,8 +43,9 @@
  *     **窗未过**（主体车在窗止后仍可能报 state=30，只看枚举会成 20s 一次的 2373 空转）。
  *     基础奖励闸 `baseRewardGet!==1`，翻卡闸 `shareRewardHaveNum>保留数`（实测每日 3 次，2386 应答自带权威剩余次数，以其回填内存值）。
  *   - 翻卡是**盲翻**：实证 2385 的 cardInfoList 里未翻位**只有 {index}**（reward/userView 整个缺失），已翻位才带奖品与翻卡人，
- *     故「未翻位判据」取 `!reward.itemId`；挑哪一个在期望值上等价（奖池按车随机分配、270 张全服共享），实现按 index 升序取，
- *     且未翻位列表按**列车 uuid + TTL** 缓存复用（每翻一张重拉 1~9 页属纯浪费），被抢时靠 2386 被拒后摘掉该位自愈。
+ *     故「未翻位判据」取 `!reward.itemId`；挑哪一个在期望值上等价（奖池按车随机分配、全服共享，张数随期次变：20261111 为 270 张，20261229 为 1536 张），实现按 index 升序取，
+ *     且未翻位列表按**列车 uuid + TTL** 缓存复用（每翻一张重拉整本分页属纯浪费），被抢时靠 2386 被拒后摘掉该位自愈；
+ *     连续 `FLIP_STALE_MAX` 次 159995 拒即判定整表陈旧，作废缓存下拍重拉（实证 20261229：到站 6 分钟内浅位被全服抢光，旧口径逐位试错撞了 17 次拒）。
  *   - 2373 连续被拒 `REWARD_FAIL_MAX` 次即睡到窗末：这是「自己的车」，没有可拉黑的目标，只能靠次数闸止住空发
  *     （记账按列车 uuid，换车归零，否则上一车的失败会永久抵住后面的每一车）。
  *   - 2367 被拒按 `header.d` 的**原始多语言 key** 分三档（`rejectText()` 给的是 key 原文不是译文，按文案子串匹配会恒不命中）：
@@ -159,15 +160,18 @@ const REWARD_FAIL_MAX = 3;
 /** @type {number} 2367 同一列车 param 类（确定性预设配置）连续被拒上限：达阈停发本窗，换车/重启用归零 */
 const BOARD_FAIL_MAX = 3;
 /**
- * @type {string} 2367「编队/参数类」拒绝 key（header.d 原文；同一 key 在别的 cmd 语境语义不同，此处只按 2367 的实证处置）
- * 实证 dashcam 20261111：三连发逐字节相同皆吃它，换一支战斗预设即通过 → 判为配置/编队超库存的确定性拒绝。
+ * @type {string} 通用 param 拒绝 key（header.d 原文；同一 key 随 cmd 语境多义）：
+ *   2367 = 编队/参数类确定性拒绝（实证 dashcam 20261111：三连发逐字节相同皆吃它，换一支战斗预设即通过）；
+ *   2386 = 该卡位已被他人翻走（未翻位列表是缓存值，到站即全服抢翻，实证 dashcam 20261229）。
  */
-const ERR_BOARD_PARAM = 'common_159995';
+const ERR_COMMON_PARAM = 'common_159995';
 /** @type {string} 「行军队列已满」全局通用拒绝 key（实证真人手动 2367 也吃它；队列分钟级回收 → 可重试） */
 const ERR_QUEUE_FULL = 'world_130516';
-/** @type {number} 未翻卡位列表缓存 TTL（毫秒）：全服都在翻，陈旧列表只会多挨几次 2386 被拒，但重拉 9 页代价更高 */
+/** @type {number} 未翻卡位列表缓存 TTL（毫秒）：全服都在翻，陈旧列表多挨几次 2386 被拒可接受，每翻一张就重拉代价更高 */
 const CARD_CACHE_TTL_MS = 10 * 60 * 1000;
-/** @type {number} 2385 每页卡位数（实测应答 pageSize=32、allRewardNum=270 即 9 页） */
+/** @type {number} 2386 连续 159995 被拒达此数即视整表卡位陈旧：作废缓存，下拍重拉分页（实证 20261229：一份死列表 17 位逐位撞拒，白耗 5.7 分钟） */
+const FLIP_STALE_MAX = 3;
+/** @type {number} 2385 每页卡位数（实测应答 pageSize=32；卡池张数随期次变：20261111 为 270 张/9 页，20261229 为 1536 张/48 页） */
 const CARD_PAGE_SIZE = 32;
 /**
  * @type {number} 雪原列车「奖励预览」配置 id：data_config[此值] → REWARD 表行键，该行 item/num 列即列车可掠奖池物品清单。
@@ -261,19 +265,20 @@ var blocked = { day: '', uuids: [] };
 /** @type {{day:string, list:object[]}} 攻打决策样本 */
 var samples = { day: '', list: [] };
 /**
- * 当日攻打次数的**内存计数**（与 2369/2370 的权威 lootNum 取小使用，作第二道闸）。
- * 必要性：若碰上「打了但不烧配额」这一未实证分支（ack.lootNum 不推进），
- *   仅靠权威配额会形成 HIT_GAP_MS 死循环；自计数不依赖服务器就能封顶。
+ * 当日「服务器未入账」攻打次数的**内存计数**（配额闸的第二只眼）。
+ * 只统计打完 2370 后 lootNum 相比攻打前基线没有推进的攻打——服务器正常入账时恒为 0，
+ *   不与权威 lootNum 双计同一次攻打；若碰上「打了但不烧配额」这一未实证分支，
+ *   仅靠权威配额会形成 HIT_GAP_MS 死循环，该计数不依赖服务器就能封顶。
  * @type {number}
  */
-var hitsToday = 0;
-/** @type {string} hitsToday 所属日子（与 ensureDay 同口径重置）*/
-var hitsDay = '';
+var uncreditedHits = 0;
+/** @type {string} uncreditedHits 所属日子（与 ensureDay 同口径重置）*/
+var uncreditedDay = '';
 /** @type {number} 2373 连续被拒次数（成功归零；按列车 uuid 重置，防上一车的失败记账抵住下一车） */
 var rewardFails = 0;
 /** @type {string} rewardFails 所属列车（bits.int64Key） */
 var rewardFailKey = '';
-/** @type {number} 2367 ERR_BOARD_PARAM 类（确定性预设配置）连续被拒次数，同窗重试无意义；按列车 uuid 记账 */
+/** @type {number} 2367 ERR_COMMON_PARAM 类（确定性预设配置）连续被拒次数，同窗重试无意义；按列车 uuid 记账 */
 var boardParamFails = 0;
 /** @type {string} boardParamFails 所属列车（bits.int64Key） */
 var boardParamKey = '';
@@ -294,6 +299,10 @@ var refreshDaily = { day: '', spend: 0, count: 0, loaded: false };
  * @type {{localMs:number, uuidKey:string, list:number[]}|null}
  */
 var cardCache = null;
+/** @type {number} 2386 连续 159995 被拒次数（翻成功/换车/重启归零）：达 FLIP_STALE_MAX 作废卡位缓存重拉分页 */
+var flipRejects = 0;
+/** @type {string} flipRejects 所属列车（bits.int64Key）：上一车的拒账不抵下一车 */
+var flipRejectKey = '';
 /**
  * 当日持久化回读闸门：写盘（拉黑/样本）前必须 await 它。
  * 必要性：run() 的回读是异步的，而 cycle 可能当场就打完一次 2370 并 set；
@@ -392,6 +401,8 @@ function run(ctx) {
   boardSentKey = ''; // 受理锁属本窗事实：重启后允许按新配置重新上车
   refreshDaily = { day: '', spend: 0, count: 0, loaded: false }; // 强制走 startLoads 回读，防用内存 0 放行累计上限
   cardCache = null; // 未翻卡位不得跳运行复用（上一场可能已被人翻空）
+  flipRejects = 0; // 连拒记账属本次运行的局部事实，重启即归零
+  flipRejectKey = '';
   ctx.on.push(PUSH_TRAIN_INFO, onTrainInfoPush);
   ctx.on.push(PUSH_TRAIN_DATA, onTrainDataPush);
   ctx.on.push(PUSH_RED_POINTS, onRedPointsPush);
@@ -1029,7 +1040,7 @@ async function boardPass() {
   }
   if (!ret.ok) {
     var rej = rejectText(ret); // header.d 的**原始多语言 key**（不是译文），必须同帧取
-    var isParam = rej === ERR_BOARD_PARAM;
+    var isParam = rej === ERR_COMMON_PARAM;
     if (isParam) boardParamFails++;
     // 可预期业务拒绝走 info（判据第 3 条），不升 warn
     log.info('2367 rejected. code=%s reason=%s paramFails=%d', ret.code, rej, boardParamFails);
@@ -1182,16 +1193,17 @@ async function lootPass() {
   var used = Number(d.lootNum) || 0;
   s.dailyMax = cap;
   s.dailyUsed = used; // 2369 自带权威配额，就地并入快照
-  ensureDay(); // 先对齐日界（hitsToday/拉黑/样本同一口径），再读配额闸
+  ensureDay(); // 先对齐日界（未入账计数/拉黑/样本同一口径），再读配额闸
   var left = cap > 0 ? Math.max(0, cap - used) : 0;
   // 配额缺失（cap<=0）与配额耗尽同向处理：宁可不掠，也不能把「没读到上限」判成「无限可掠」而空烧 2375/2370；
-  //   再加一道自计数闸 hitsToday>=left，防「打了不烧 lootNum」的未实证分支形成 5s 死循环。
-  if (!(cap > 0) || left <= 0 || hitsToday >= left) {
+  //   再加一道未入账自计数闸 uncreditedHits>=left，防「打了不烧 lootNum」的未实证分支形成 5s 死循环；
+  //   服务器已入账的攻打不在此计数里，不会与权威 lootNum 双计同一次而把日配额误砍半。
+  if (!(cap > 0) || left <= 0 || uncreditedHits >= left) {
     log.debug(
-      'daily loot quota unavailable or exhausted (server %d/%d, hits %d), sleep to day boundary.',
+      'daily loot quota unavailable or exhausted (server %d/%d, uncredited %d), sleep to day boundary.',
       used,
       cap,
-      hitsToday,
+      uncreditedHits,
     );
     return sleepToDailyReset();
   }
@@ -1335,7 +1347,10 @@ async function lootPass() {
     reportId: ack.reportId ? bits.int64Decimal(ack.reportId) : '',
   };
   s.dailyUsed = res.lootToday || s.dailyUsed + 1; // lootNum = 今日已用（权威，胜负都会 +1）
-  hitsToday++; // 自计数不依赖服务器，作为上面那道配额闸的第二只眼
+  // 自计数只记「服务器未入账」的攻打（基线=本轮 2369 的 used）：推进即归零、未推进才 +1。
+  //   入账过的攻打权威 left 已体现，再计一次就是双计，会把日配额 2 误砍成 1。
+  if (res.lootToday > used) uncreditedHits = 0;
+  else uncreditedHits++;
   log.info(
     '2370 result. S%s win=%s winNum=%d lootNum=%d today=%d/%d percent=%d->%d',
     target.sid,
@@ -1363,7 +1378,8 @@ var lootCycle = createCycle({
  * 拉未翻卡位（2385 分页，只取标量 index，按列车 uuid + TTL 缓存）。
  * 未翻位判据（报文实证）：cardInfoList 里已翻项带 reward{itemId,itemCount}+userView，
  *   未翻项**只有 {index}**；盲翻下挑哪个 index 期望值等价，故只关心「哪些位还没人翻」。
- * 缓存必要性：奖池实测 270 张/9 页，每翻一张重拉分页属纯浪费；列表陈旧只会让 2386 被拒一次（被拒后该位已摘掉，下拍自然换下一个）。
+ * 缓存必要性：卡池最多上千张、几十页，每翻一张重拉分页属纯浪费；列表陈旧单点被拒靠摘位自愈，
+ *   连续 159995 达 `FLIP_STALE_MAX` 则由 settlePass 作废缓存立即重拉（不等 TTL）。
  * @param {object} s 快照（用 uuid 发包、shareHave 决定够用即止）
  * @returns {Promise<number[]>} 升序未翻 index；空数组 = 本轮没读到可用卡位（不写缓存）
  */
@@ -1550,8 +1566,28 @@ async function settlePass() {
     return cfg.backoffMs;
   }
   if (!fr.ok) {
+    var frej = rejectText(fr); // 同帧取 key 原文（rejectText 可能回落读池化 data）
     // 极可能是该位刚被全服其他人翻走（未翻位列表是缓存值）：可预期业务拒绝走 info，位已摘掉，下拍换下一个
-    log.info('2386 rejected. index=%d code=%s reason=%s', idx, fr.code, rejectText(fr));
+    log.info('2386 rejected. index=%d code=%s reason=%s', idx, fr.code, frej);
+    var fkey = bits.int64Key(s.settleUuid);
+    if (flipRejectKey !== fkey) {
+      flipRejectKey = fkey; // 换车即新一窗记账
+      flipRejects = 0;
+    }
+    if (frej === ERR_COMMON_PARAM) {
+      // 连拒达阈 = 整份列表已过期（实证 20261229：一份死列表 17 位逐位撞拒，20s/位白耗 5.7 分钟）：
+      //   作废缓存，下拍 loadUnflipped 重拉分页拿新鲜快照，把试错噪音压到阈内
+      if (++flipRejects >= FLIP_STALE_MAX) {
+        cardCache = null;
+        flipRejects = 0;
+        log.info(
+          '2386 param-rejected %d in a row, slot list deemed stale, re-paging next tick.',
+          FLIP_STALE_MAX,
+        );
+      }
+    } else {
+      flipRejects = 0; // 非 159995 的拒因不作列表过期证据
+    }
     return cfg.backoffMs;
   }
   var fd = fr.data || {};
@@ -1566,6 +1602,7 @@ async function settlePass() {
         ? Number(ritems[0].itemId) + 'x' + (Number(ritems[0].itemCount) || 0)
         : '-';
   s.shareHave = Number.isFinite(left) && left >= 0 ? left : Math.max(0, s.shareHave - 1);
+  flipRejects = 0; // 服务器受理即列表仍可信，连拒记账归零
   log.info('2386 flipped. index=%d reward=%s left=%d', idx, got, s.shareHave);
   return HIT_GAP_MS;
 }
@@ -1589,9 +1626,9 @@ function ensureDay() {
   if (blocked.day !== day) blocked = { day: day, uuids: [] };
   if (samples.day !== day) samples = { day: day, list: [] };
   if (refreshDaily.day !== day) refreshDaily = { day: day, spend: 0, count: 0, loaded: false };
-  if (hitsDay !== day) {
-    hitsDay = day;
-    hitsToday = 0;
+  if (uncreditedDay !== day) {
+    uncreditedDay = day;
+    uncreditedHits = 0;
   }
   return day;
 }
