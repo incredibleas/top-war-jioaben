@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>卡车争夺 · 补打拦截（挂单池）交互预览</title>
+<style>
+  :root{
+    --bg0:#0b0e14; --bg1:#12161e; --line:rgba(255,255,255,.16); --line2:rgba(255,255,255,.08);
+    --txt:#e8eef7; --muted:#8b96a7; --title:#cfe8ff;
+    --accent:rgba(70,140,255,.24); --accent-bd:rgba(90,155,255,.6); --accent-tx:#dbeaff;
+    --ok:#7ee2a8; --warn:#ffb38a; --dead:#7a8494;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;height:100%;}
+  body{
+    background:radial-gradient(1200px 700px at 50% -10%, #1a2436 0%, #0b0e14 60%) fixed;
+    color:var(--txt);
+    font:13px/1.6 system-ui,-apple-system,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif;
+    -webkit-font-smoothing:antialiased;
+    display:flex; align-items:flex-start; justify-content:center;
+    padding:24px 16px 60px;
+  }
+  .wrap{width:100%;max-width:520px;}
+  body.w360 .wrap{max-width:320px;}
+  body.w320 .wrap{max-width:280px;}
+  .caption{font-size:14px;font-weight:600;color:var(--title);letter-spacing:.4px;margin:0 0 4px;}
+  .caption2{color:var(--muted);font-size:12px;margin:10px 2px 0;line-height:1.7;}
+  .caption2 b{color:#c4d4ec;}
+
+  .panel{
+    background:rgba(18,22,30,.86);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+    border:1px solid var(--line);border-radius:12px;
+    box-shadow:0 10px 36px rgba(0,0,0,.55);
+    padding:14px;
+  }
+  .segbar{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px;}
+  .segbtn{
+    appearance:none;border:1px solid var(--line2);background:rgba(255,255,255,.03);
+    color:var(--txt);font:inherit;font-size:12px;padding:5px 10px;border-radius:8px;cursor:pointer;
+    transition:background .15s,border-color .15s,color .15s;white-space:nowrap;
+  }
+  .segbtn:hover{background:rgba(255,255,255,.08);}
+  .segbtn.active{background:var(--accent);border-color:var(--accent-bd);color:var(--accent-tx);font-weight:600;}
+
+  /* 字段行（仿真实面板 field 行） */
+  .frow{display:flex;align-items:center;gap:8px;margin:9px 0;}
+  .flabel{flex:0 0 108px;color:var(--muted);font-size:12px;}
+  .fval{flex:1;min-width:0;font-size:12px;color:var(--txt);}
+  .fval.hi{color:var(--ok);font-weight:600;}
+  .fval .sub{color:var(--muted);font-size:11px;}
+
+  /* 折叠区标题（仿 secCollapsible） */
+  .sec{
+    border:1px solid var(--line2);border-radius:10px;
+    margin:12px 0 4px;background:rgba(255,255,255,.02);
+    overflow:hidden;
+  }
+  .sec>summary{
+    list-style:none;cursor:pointer;padding:8px 10px;
+    font-size:12.5px;font-weight:600;color:var(--title);
+    display:flex;align-items:center;justify-content:space-between;
+    user-select:none;
+  }
+  .sec>summary::-webkit-details-marker{display:none;}
+  .sec>summary:after{content:"▸";color:var(--muted);transition:transform .15s;}
+  .sec[open]>summary:after{transform:rotate(90deg);}
+  .secbody{padding:2px 10px 10px;}
+
+  /* picklist（仿 pc-prow） */
+  .pc-prow{
+    display:flex;align-items:center;gap:8px;
+    padding:5px 8px;margin:4px 0;border:1px solid var(--line2);border-radius:8px;
+    background:rgba(255,255,255,.03);font-size:12px;
+  }
+  .pc-pname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .pc-rmv{
+    appearance:none;border:none;background:transparent;color:var(--muted);
+    font-size:14px;cursor:pointer;padding:0 4px;border-radius:6px;line-height:1;
+  }
+  .pc-rmv:hover{color:#ff8a7a;background:rgba(255,120,100,.12);}
+  select,input[type=text]{
+    font:inherit;font-size:12px;color:var(--txt);
+    background:rgba(255,255,255,.05);border:1px solid var(--line2);border-radius:8px;
+    padding:5px 8px;width:100%;
+    outline:none;
+  }
+  select:focus,input:focus{border-color:var(--accent-bd);}
+  .pc-rnghint{color:var(--muted);font-size:11.5px;margin-top:4px;}
+  .hint{color:var(--muted);font-size:11.5px;margin:4px 2px 0;line-height:1.55;}
+
+  /* 时间轴示意 */
+  .axis{
+    margin:10px 0 2px;border:1px solid var(--line2);border-radius:10px;
+    padding:10px 12px;background:rgba(255,255,255,.02);
+  }
+  .axis .tl{
+    position:relative;height:26px;margin:6px 0 10px;
+    border-radius:6px;overflow:hidden;
+    background:linear-gradient(90deg,#2f3542 0%,#2f3542 60%,rgba(126,226,168,.55) 60%,rgba(126,226,168,.75) 100%);
+    border:1px solid var(--line2);
+  }
+  .axis .tl .cursor{
+    position:absolute;top:-3px;bottom:-3px;width:2px;background:#fff;
+    box-shadow:0 0 6px rgba(255,255,255,.8);left:47%;
+  }
+  .axis .tl .winlab{
+    position:absolute;right:4px;top:4px;font-size:10.5px;color:#0d1f16;font-weight:700;
+  }
+  .axis .marks{display:flex;justify-content:space-between;color:var(--muted);font-size:10.5px;}
+  .axis .cap{font-size:11.5px;color:var(--muted);line-height:1.6;margin-top:6px;}
+  .axis .cap b{color:#c4d4ec;}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:6px;}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px;}
+
+  .flow{font-size:12px;line-height:1.8;color:#bcd0e8;margin-top:6px;}
+  .flow b{color:var(--title);}
+  .flow .arrow{color:var(--muted);}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="caption">卡车争夺 · 补打拦截（挂单池）</p>
+  <div class="segbar">
+    <button class="segbtn active" data-v="w520">全宽</button>
+    <button class="segbtn" data-v="w360">360 档</button>
+    <button class="segbtn" data-v="w320">320 档</button>
+  </div>
+
+  <div class="panel">
+
+    <!-- 既有字段的摘要（灰示，本预览聚焦新增区） -->
+    <div class="frow"><div class="flabel">目标物品</div><div class="fval"><span class="sub">✓ 高级催化剂&nbsp;&nbsp;✓ 橙色万能碎片&nbsp;&nbsp;<span class="sub">（主清单，不变）</span></span></div></div>
+    <div class="frow"><div class="flabel">今日拦截</div><div class="fval"><span class="sub">已拦截 3 / 10</span></div></div>
+    <div class="frow"><div class="flabel">今日刷新列表</div><div class="fval"><span class="sub">217 次</span></div></div>
+    <div class="frow"><div class="flabel">补打池</div><div class="fval hi">3 台 <span class="sub">（今日扫描收录、未过期）</span></div></div>
+
+    <!-- 新增折叠区：补打拦截 -->
+    <details class="sec" open>
+      <summary>补打拦截</summary>
+      <div class="secbody">
+
+        <div class="frow"><div class="flabel">补打开始</div><div class="fval"><input type="text" value="22:00" placeholder="HH:MM" /></div></div>
+        <p class="hint">当日 <b>22:00 – 24:00</b> 生效（服务器本地钟）；改早改晚立即生效，落在窗口内即刻开打</p>
+
+        <div class="frow"><div class="flabel">补打物品</div></div>
+        <div class="pc-prow"><span class="pc-pname" title="紫色万能碎片">紫色万能碎片</span><button class="pc-rmv" title="移除">×</button></div>
+        <div class="pc-prow"><span class="pc-pname" title="中级重装芯片宝箱">中级重装芯片宝箱</span><button class="pc-rmv" title="移除">×</button></div>
+        <select aria-label="添加补打物品">
+          <option value="">＋ 添加物品</option>
+          <option>绿色材料随机箱</option>
+          <option>装备改造图纸</option>
+          <option>技能抽卡券</option>
+        </select>
+        <p class="hint">候选 = 扫描中见过的卡车货物（自动收集）− 主清单已勾选物品；只补打、不影响白天的主清单拦截</p>
+      </div>
+    </details>
+
+    <!-- 时间轴：白天收集 → 窗口消费 -->
+    <div class="axis">
+      <div style="font-size:12px;color:var(--title);font-weight:600;">一日节奏</div>
+      <div class="tl">
+        <span class="winlab">补打窗口</span>
+        <div class="cursor"></div>
+      </div>
+      <div class="marks"><span>00:00 刷新</span><span>12:00</span><span>22:00 开闸</span><span>24:00 清池</span></div>
+      <div class="cap">
+        <b>白天</b>：扫描照旧，命中补打清单的车「只记不打」入池（存行驶有效期 escortEnd，不做任何预判发包）<br/>
+        <b>22:00 起</b>：池子按有效期剪枝后逐台串行攻打（6476 应答裁决存货与可打次数，被拒即出池）<br/>
+        <b>24:00</b>：卡车统一刷新，池子清空重收
+      </div>
+      <div class="legend">
+        <span><i style="background:#2f3542"></i>收集期</span>
+        <span><i style="background:rgba(126,226,168,.7)"></i>补打窗口</span>
+        <span><i style="background:#fff;width:2px"></i>当前时刻</span>
+      </div>
+    </div>
+
+    <div class="flow">
+      <b>消费顺序</b>：窗口内每轮 = 内存剪枝过期（escortEnd 比当前时刻）→ 补打池逐台 lootFlow（打到不能打为止）→ 配额尽 / 池子空 → 回到常规扫描消费主清单
+    </div>
+  </div>
+
+  <p class="caption2">
+    <b>待实证项</b>：对不在当前随机列表的 truckId 直发 6476 是否被服务端接受（dashcam 录一次即可）。
+    若被拒 → 回退方案：窗口内临时加密扫描间隔、命中补打物品就地打，池子退化为「见过什么」的记录簿。
+    <br/><b>配额提示</b>：补打与主拦截共用当日 lootNum，白天打满则晚间无配额——池状态行常显剩余配额供玩家留量。
+  </p>
+</div>
+
+<script>
+  document.querySelectorAll('.segbtn').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('.segbtn').forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      document.body.className = b.dataset.v === 'w520' ? '' : b.dataset.v;
+    });
+  });
+</script>
+</body>
+</html>
