@@ -1922,7 +1922,8 @@ reactor.register({
     },
     {
       key: 'exchangeOrder',
-      type: 'sortlist',
+      type: 'dynlist',
+      sortable: true,
       label: '兑换优先级',
       section: '领奖与兑换',
       checkable: true,
@@ -1931,7 +1932,7 @@ reactor.register({
         return AIRDROP_EXCHANGE_IDS.slice();
       },
       resolve: exchangeResolve,
-      hint: '只兑换勾选的商品，拖拽可调整优先级。结算时余额不足则跳过该商品。',
+      hint: '只兑换勾选的商品，拖拽或聚焦行按 ↑/↓ 调整优先级。结算时余额不足则跳过该商品。',
     },
     {
       key: '_airdropRewardNote',

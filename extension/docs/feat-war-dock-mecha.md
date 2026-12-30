@@ -51,7 +51,7 @@
 - **列表来源两级**：优先 `MechaController.getInstance().getMyMechaList(-1, false)`（不做主题段过滤，由本层按游戏口径处理）；subpack2 **Real 未接管时 `getInstance()` 恒 null**（门面类在 Script 核心包、实例由 subpack2 载入后接管，没进过机库的页面生命周期内可能一直 null）→ 用 `UserData.MechaList`/`MechaPartList` + `Mecha`/`Mecha_part` 表**本地复刻**同一判定。两级都过滤母舰 1008。
 - **主题机甲（>=1e4，含无双小队额外机甲）——游戏口径 `checkLegendTeamMechaExpired`**（LegendTeamController 源码实证）：`!(mechaId<1e4 || CrossUtils.isTeamLegendServer())`，即 mechaId>=1e4 的机甲**仅无双服（tmServerType===8）展示**，普通服即使数据存在也跳过（城市军队/预编队/防守列表同款过滤）。ACL `themeExpired()` 逐字复刻，CrossUtils 缺失/抛错时保守回 false（按普通服处理）；无双服开启后额外机甲自动进坞与面板选项。
 - **面板白名单**：`showIds` 多选（选项为 ACL 当前列表，与坞内同源）；空 = 全部显示，非空 = 只投影所选、按勾选顺序排列；`configure()` 即时生效。
-- **自动维修手段配置**：`autoOrder`（sortlist，行=城防/道具/圣杯/修理技能，勾选参与 + 拖拽/↑↓ 排序，`all` 补新手段）+ `autoOff`（不参与自动的 kind 集合）；`configure()` 归一后同时驱动自动首选（view）与降级候选链（index）。
+- **自动维修手段配置**：`autoOrder`（dynlist `sortable` 档，行=城防/道具/圣杯/修理技能，勾选参与 + 拖 ≡ 柄/聚焦行 ↑↓ 排序，`all` 补新手段）+ `autoOff`（不参与自动的 kind 集合）；`configure()` 归一后同时驱动自动首选（view）与降级候选链（index）。
 - **六态判定**（复刻 `getMechaStateByMecha`，逐行对拍）：`mechaId<1e4` 时校验安装部件——已安装且 `isBad===0` 的位置集合需满足数量 ≥ `Mecha.min_num` 且覆盖 `need_pos` 全部位置，否则 `CannotFight(2)`；`1008` 母舰恒 `CannotFight`；`marching` → `Marching(4)`；`cureCd > ServerTime` → `Damage(5)`；否则 `CanFight(3)`。原生实例可用时**以原生判定为准**（本地只作兜底）。
 - **部件归组**：`UserData.MechaPartList` 按 `Mecha_part.set_id===mechaId` 归组到 `position`，同 position 去重、已安装优先进 Map（同 getMyMechaList 的 installPartList 构建语义）。
 - **图标路径**：`image/mecha/<model>_icon_big`（getFullPathByMechaIdAndType 的 BigIcon 分支；`Mecha.model_name`，`Mecha_skin.skin_model_name` 有值时覆盖）。**不用 `_icon_small_fix|unfix`**——2026-12-07 真机探针实证：主 bundle `image/mecha/` 227 项无该系列（游戏代码亦无调用方），`_icon_big` 全部可载（126×136～130×158 立绘，圆形 disc `object-fit:cover` 裁切）；损坏态靠灰度滤镜区分不切图。经 `heroIcon.load(path, cb, {retry:true})` 取 bundle dataURL（失败不落 heroIcon 失败缓存），失败保留名字首字占位并由 tick 退避补试（5s/次，上限 120 次，每台首败 warn 日志带 path）。
@@ -69,9 +69,9 @@
 
 用户拍板「全自动」：点击损坏机甲弹确认气泡，默认只显示「将使用：X」（X = 优先级链里第一个可用手段），一次「确认维修」即发；「手动选择」展开四手段列表（不可用置灰保留可见，让用户知道路径存在但当前缺资源）。
 
-**顺序与参与项可在面板配置**（`sortlist` 字段 `autoOrder` + `autoOff`，用户拍板「修复技能得在配置留个菜单，让玩家可以选择和排序」）：
+**顺序与参与项可在面板配置**（`dynlist` `sortable` 档字段 `autoOrder` + `autoOff`，用户拍板「修复技能得在配置留个菜单，让玩家可以选择和排序」）：
 
-- 面板「自动维修手段（越靠上越优先）」逐行 = 四手段，勾选 = 允许自动使用（不勾选手动列表仍可选），拖手柄或 ↑↓ 调优先级；
+- 面板「自动维修手段（越靠上越优先）」逐行 = 四手段，勾选 = 允许自动使用（不勾选手动列表仍可选），拖 ≡ 柄或聚焦行按 ↑/↓ 调优先级；
 - 存储：`autoOrder` = 顺序数组（含全部 kind，`all` 补齐新手段）、`autoOff` = 不参与自动的 kind 集合；`normAutoOrder/normAutoOff` 归一脏数据；
 - 运行时：`configure` 归一存模块态，`autoCandidates` 与 view 的 `pickAutoOption` 同序消费——所有手段都不勾选时自动气泡退手动列表。
 

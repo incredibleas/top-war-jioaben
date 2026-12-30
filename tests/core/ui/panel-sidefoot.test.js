@@ -170,7 +170,7 @@ test('系统 pane：运行日志卡收回系统设置（默认调试等级），
   assert.ok(sys.includes('class="ms-dashfn ms-dashfn-realtime" data-fn="realtime"'));
   assert.ok(!sys.includes('class="ms-dashfn ms-dashfn-realtime is-off"'));
   assert.ok(!sys.includes('ms-dashfn-realtime is-off'), '实时上报行不随运行日志勾选置灰');
-  assert.ok(sys.includes('<label class="ms-portrow">'), '端口行不随运行日志勾选置灰');
+  assert.ok(sys.includes('<div class="ms-portrow">'), '端口行不随运行日志勾选置灰');
   assert.ok(!sys.includes('ms-portrow is-disabled'));
   assert.equal(sys.split('id="pc-dash-realtime"').length - 1, 1, '实时上报开关只在卡头出现一次');
   assert.ok(!sys.includes('id="pc-dash-auto"'), '自动导出开关已移除');
@@ -245,7 +245,7 @@ test('系统 pane：运行日志卡收回系统设置（默认调试等级），
 
 test('聊天窗口卡：标签改为时间戳格式，快捷切换多选与格式下拉共用等宽类', () => {
   const sys = paneOf(buildPanelHTML(), 'system');
-  assert.ok(sys.includes('<span>时间戳格式</span>'));
+  assert.ok(sys.includes('<label class="pc-rlab" for="chatTimeFmt">时间戳格式</label>'));
   assert.ok(!sys.includes('消息显示'));
   assert.match(
     sys,

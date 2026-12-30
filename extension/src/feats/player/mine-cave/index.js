@@ -149,6 +149,72 @@ function run(ctx) {
   log.info('started (mining + steal-pack).');
 }
 
+// ─────────── dynlist 复杂档表单选项（矿种/等级/星级候选，读 mineCave 表；迁自旧 minerules fd） ───────────
+
+/** 矿种选项：type 去重升序，label 走翻译表 */
+function mineTypeOptions() {
+  var specs = gameData.mineSpecs();
+  var list = [];
+  if (!specs || !specs.length) return list;
+  var seen = {},
+    keys = [];
+  for (var i = 0; i < specs.length; i++) {
+    var t = Number(specs[i].type);
+    if (seen[t] == null) {
+      seen[t] = specs[i];
+      keys.push(t);
+    }
+  }
+  keys.sort(function (a, b) {
+    return a - b;
+  });
+  for (var k = 0; k < keys.length; k++) {
+    var tt = keys[k];
+    list.push({ value: tt, label: l10n.text(seen[tt].name) || '矿种' + tt });
+  }
+  return list;
+}
+
+/** 等级选项：0=不限 + 表内等级去重升序 */
+function mineLevelOptions() {
+  var specs = gameData.mineSpecs();
+  var list = [{ value: 0, label: '不限' }];
+  if (!specs || !specs.length) return list;
+  var seen = {},
+    keys = [];
+  for (var i = 0; i < specs.length; i++) {
+    var l = Number(specs[i].level);
+    if (l > 0 && seen[l] == null) {
+      seen[l] = 1;
+      keys.push(l);
+    }
+  }
+  keys.sort(function (a, b) {
+    return a - b;
+  });
+  for (var k = 0; k < keys.length; k++) list.push({ value: keys[k], label: keys[k] + '级' });
+  return list;
+}
+
+/** 星级上限（表内最大 star，缺数据回 5） */
+function mineMaxStar() {
+  var specs = gameData.mineSpecs();
+  var m = 0;
+  if (specs)
+    for (var i = 0; i < specs.length; i++) {
+      var s = Number(specs[i].star) || 0;
+      if (s > m) m = s;
+    }
+  return m > 0 ? m : 5;
+}
+
+/** 星级选项：0=不限 + 1..maxStar 胶囊 */
+function mineStarOptions() {
+  var list = [{ value: 0, label: '不限' }];
+  for (var s = 1; s <= mineMaxStar(); s++) list.push({ value: s, label: s + '★' });
+  return list;
+}
+
 // ─────────── 注册 ───────────
 reactor.register({
   id: 'mineCave',
@@ -242,59 +308,49 @@ reactor.register({
     {
       key: 'rules',
       label: '采集规则',
-      type: 'minerules',
+      type: 'dynlist',
       section: '筛选',
-      hint: '每条精确匹配：矿种（必选）+ 等级 + 星级（等级/星级可选「不限」）；不添加规则=不采，行存在即生效',
-      options: function () {
-        var specs = gameData.mineSpecs();
-        var list = [];
-        if (!specs || !specs.length) return list;
-        var seen = {},
-          keys = [];
-        for (var i = 0; i < specs.length; i++) {
-          var t = Number(specs[i].type);
-          if (seen[t] == null) {
-            seen[t] = specs[i];
-            keys.push(t);
-          }
-        }
-        keys.sort(function (a, b) {
-          return a - b;
+      hint: '每条精确匹配：矿种（必选）+ 等级 + 星级（等级/星级可选「不限」）；不添加规则=不采，行存在即生效；加行会暂停总开关，需手动恢复',
+      addNoun: '规则',
+      // dynlist 复杂档（规范 §2.2）：单行摘要 + 表单弹层；存储仍是 [{type,level,star}] 对象数组，旧档零迁移（§2.5）
+      form: [
+        { key: 'type', label: '矿种', kind: 'chips', options: mineTypeOptions },
+        { key: 'level', label: '等级', kind: 'select', options: mineLevelOptions },
+        { key: 'star', label: '星级', kind: 'chips', options: mineStarOptions },
+      ],
+      // 新行默认取具体值而非「不限」（矿种=第一个真实矿种、等级=最高、星级=最高），同旧 minerules 口径
+      newRule: function () {
+        var first = mineTypeOptions().find(function (o) {
+          return Number(o.value) > 0;
         });
-        for (var k = 0; k < keys.length; k++) {
-          var tt = keys[k];
-          list.push({ value: tt, label: l10n.text(seen[tt].name) || '矿种' + tt });
+        var maxLv = 0;
+        var lv = mineLevelOptions();
+        for (var i = 0; i < lv.length; i++) {
+          var v = Number(lv[i].value) || 0;
+          if (v > maxLv) maxLv = v;
         }
-        return list;
+        return { type: first ? Number(first.value) : 0, level: maxLv, star: mineMaxStar() };
       },
-      levelOptions: function () {
-        var specs = gameData.mineSpecs();
-        var list = [{ value: 0, label: '不限' }];
-        if (!specs || !specs.length) return list;
-        var seen = {},
-          keys = [];
-        for (var i = 0; i < specs.length; i++) {
-          var l = Number(specs[i].level);
-          if (l > 0 && seen[l] == null) {
-            seen[l] = 1;
-            keys.push(l);
-          }
-        }
-        keys.sort(function (a, b) {
-          return a - b;
+      summary: function (r) {
+        var type = Number((r && r.type) || 0);
+        var hit = mineTypeOptions().find(function (o) {
+          return Number(o.value) === type;
         });
-        for (var k = 0; k < keys.length; k++) list.push({ value: keys[k], label: keys[k] + '级' });
-        return list;
+        var lv = Number((r && r.level) || 0);
+        var st = Number((r && r.star) || 0);
+        return {
+          name: hit ? hit.label : '矿种' + type,
+          val: (lv ? lv + '级' : '不限') + ' · ' + (st ? st + '★' : '不限'),
+        };
       },
-      maxStar: function () {
-        var specs = gameData.mineSpecs();
-        var m = 0;
-        if (specs)
-          for (var i = 0; i < specs.length; i++) {
-            var s = Number(specs[i].star) || 0;
-            if (s > m) m = s;
-          }
-        return m > 0 ? m : 5;
+      // 加行即暂停总开关：清 enabled/intentEnabled + 回写卡片勾选与组级联（新行未配好即生效会误采，语义迁自旧 minerules）
+      onAdd: function (c, ctx) {
+        c.enabled = false;
+        c.intentEnabled = false;
+        var sec = ctx.box.closest ? ctx.box.closest('.pc-sec') : null;
+        var enCb = sec ? sec.querySelector('.pc-en[data-id="' + ctx.fid + '"]') : null;
+        if (enCb) enCb.checked = false;
+        if (sec) ctx.syncChecks(sec);
       },
     },
   ],

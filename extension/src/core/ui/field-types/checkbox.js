@@ -14,10 +14,11 @@
  *
  * 依赖面 = ctx（dispatcher 传入）+ dom.escAttr；不反查 fields.js/wire.js。
  */
-import { escAttr } from '../dom.js';
+import { escAttr, fieldDomId } from '../dom.js';
 
 /**
- * 行 HTML：label 接一枚 .pc-fchk（data-id/data-key 镜像旧 schema），现值 = c[fd.key]。
+ * 行 HTML：div 行内 label(for) 接一枚 .pc-fchk（data-id/data-key 镜像旧 schema），现值 = c[fd.key]。
+ * 热区收窄：行根不再是 label，点标题文字或开关本身生效，点行中空白不再误触勾选。
  * 可选 fd.hint：默认在开关行下方渲染整行 .pc-rnghint（长说明完整换行，不省略）；
  *   fd.hintInline:true 时保留紧凑行（城市技能）——技能名作行标签，弱化小字说明与开关同排。
  * @param {boolean} val 配置里的字段值（本类型直接读 c[fd.key]，val 仅占位对齐 module render 签名）
@@ -28,14 +29,15 @@ import { escAttr } from '../dom.js';
  */
 function renderCheckbox(val, fd, c, fid) {
   void val;
+  const id = fieldDomId(fid, fd.key);
   const inlineHint = !!(fd.hint && fd.hintInline);
   const tight = inlineHint ? ' pc-frow' : '';
   const lab = inlineHint
-    ? `<span class="pc-flab"><span class="pc-fname">${fd.label}</span><i class="pc-fhint">${escAttr(fd.hint)}</i></span>`
-    : `<span>${fd.label}</span>`;
+    ? `<label class="pc-flab" for="${id}"><span class="pc-fname">${fd.label}</span><i class="pc-fhint">${escAttr(fd.hint)}</i></label>`
+    : `<label class="pc-rlab" for="${id}" title="${escAttr(fd.label)}">${fd.label}</label>`;
   const row =
-    `<label class="pc-row${tight}">${lab}` +
-    `<input type="checkbox" class="pc-fchk" data-id="${fid}" data-key="${fd.key}" ${c[fd.key] ? 'checked' : ''}></label>`;
+    `<div class="pc-row${tight}">${lab}` +
+    `<input type="checkbox" id="${id}" class="pc-fchk" data-id="${fid}" data-key="${fd.key}" ${c[fd.key] ? 'checked' : ''}></div>`;
   if (!fd.hint || inlineHint) return row;
   return `<div class="pc-cbhint">${row}<div class="pc-rnghint">${escAttr(fd.hint)}</div></div>`;
 }

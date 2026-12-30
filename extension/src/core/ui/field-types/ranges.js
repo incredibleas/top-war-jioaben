@@ -31,9 +31,9 @@ function rangesInnerHTML(list, fd) {
     .map((r, i) =>
       rngRow(
         [
-          `<input type="number" class="pc-rngn" data-part="from" min="0" step="1" value="${r.from | 0}" title="区间下界（含）">`,
-          `<input type="number" class="pc-rngn" data-part="to" min="0" step="1" value="${r.to | 0}" title="区间上界（不含）；填 0 = 不封顶">`,
-          `<input type="number" class="pc-rngn" data-part="count" min="0" step="1" value="${r.count | 0}" title="命中该区间的数值；填 0 = 该段不生效">`,
+          `<input type="number" class="pc-rngn" data-part="from" min="0" step="1" aria-label="第 ${i + 1} 档下界（含）" value="${r.from | 0}" title="区间下界（含）">`,
+          `<input type="number" class="pc-rngn" data-part="to" min="0" step="1" aria-label="第 ${i + 1} 档上界（不含）" value="${r.to | 0}" title="区间上界（不含）；填 0 = 不封顶">`,
+          `<input type="number" class="pc-rngn" data-part="count" min="0" step="1" aria-label="第 ${i + 1} 档数值" value="${r.count | 0}" title="命中该区间的数值；填 0 = 该段不生效">`,
           `<button class="pc-rngdel" type="button" title="删除此档" aria-label="删除此档">×</button>`,
         ],
         i,

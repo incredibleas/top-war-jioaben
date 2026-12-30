@@ -570,7 +570,7 @@ test('buildCandidates：st===2 / 余量 / b_end 安全边界 / 坐标 / 去重 /
   assert.deepEqual(logic.buildCandidates(rows, {}), []);
 });
 
-test('sortCandidates：剩余时间优先 / 距离最近优先 / 坐标缺失回退 / 不修改入参', () => {
+test('sortCandidates：剩余时间最多优先 / 距离最近优先 / 坐标缺失回退 / 不修改入参', () => {
   const list = [
     { id: 'b', bEnd: 500, x: 100, y: 100 },
     { id: 'a', bEnd: 500, x: 10, y: 10 },
@@ -2154,7 +2154,7 @@ test('descriptor：3 行只读状态 + 双模式设置字段/顺序/默认值与
   assert.equal(byKey.prior.type, 'select');
   assert.equal(byKey.prior.label, '候选站优先级');
   assert.deepEqual(byKey.prior.options, [
-    { value: 0, label: '剩余时间优先' },
+    { value: 0, label: '剩余时间最多优先' },
     { value: 1, label: '距离最近优先' },
   ]);
   assert.equal(byKey.prior.showIf, undefined);
@@ -2243,9 +2243,231 @@ test('field-types/number 支持可选 fd.title 且未提供时不改变旧 HTML 
     { maxTeams: 3 },
     'kvkAllianceTower',
   );
-  assert.ok(!withoutTitle.includes('title='));
+  assert.ok(!/<input[^>]*title=/.test(withoutTitle), '未提供 fd.title 时输入框不应带 title');
   assert.equal(
     withoutTitle,
-    '<label class="pc-row"><span>最多派几队</span><input type="number" data-id="kvkAllianceTower" data-key="maxTeams" min="1" max="20" step="1" placeholder="" value="3"></label>',
+    '<div class="pc-row"><label class="pc-rlab" for="pc-kvkAllianceTower-maxTeams" title="最多派几队">最多派几队</label><input type="number" id="pc-kvkAllianceTower-maxTeams" data-id="kvkAllianceTower" data-key="maxTeams" min="1" max="20" step="1" placeholder="" value="3"></div>',
   );
+});
+
+test('buildScanMap：不过滤 st/b_end/满容；capacity−army_size 原样入图；缺 id/army_size 跳过；非数组回空 Map', () => {
+  const rows = [
+    towerRow({ id: 11, army_size: 1990, b_end: SERVER_TIME - 5 }),
+    towerRow({ id: 12, army_size: 2000, pt: { x: 1, y: 2 } }),
+    towerRow({ id: 13, st: 1 }),
+    { bid: 9001, army_size: 5, pt: { x: 1, y: 1 } },
+    towerRow({ id: 14, army_size: -1 }),
+  ];
+  const m = logic.buildScanMap(rows, { buildingRows: defaultBuildingRows(), seasonId: 2 });
+  assert.equal(m.get('11'), 10);
+  assert.equal(m.get('12'), 0);
+  assert.equal(m.get('13'), 1900);
+  assert.equal(m.size, 3);
+  assert.equal(logic.buildScanMap('bad', {}).size, 0);
+  assert.equal(logic.buildScanMap([], null).size, 0);
+});
+
+test('hasTowerArrivedAt：仅 state=2 且同坐标 type 命中；在途/返程不计', () => {
+  const marches = [
+    { type: 40, state: 1, target: { x: 10, y: 20 } },
+    { type: 40, state: 3, target: { x: 10, y: 20 } },
+    { type: 41, state: 2, target: { x: 10, y: 20 } },
+  ];
+  assert.equal(logic.hasTowerArrivedAt(marches, 10, 20), false);
+  assert.equal(
+    logic.hasTowerArrivedAt([{ type: 40, state: 2, target: { x: 10, y: 20 } }], 10, 20),
+    true,
+  );
+  assert.equal(logic.hasTowerArrivedAt('bad', 10, 20), false);
+});
+
+test('settlePendingBounces：余量已降即弃；在途/入驻续观；返程到家即弹；超窗余量不降弹回；缺基线不误伤', () => {
+  const srv = 5;
+  const mk = (over) =>
+    Object.assign(
+      { towerId: 11, x: 100, y: 100, at: 1000, troops: 10, serverRemaining: srv },
+      over || {},
+    );
+  const inFlight = [{ type: 40, state: 1, target: { x: 100, y: 100 } }];
+  const arrived = [{ type: 40, state: 2, target: { x: 100, y: 100 } }];
+  const returning = [{ type: 40, state: 3, target: { x: 100, y: 100 } }];
+  const atHome = [{ type: 40, state: 4, target: { x: 100, y: 100 } }];
+  const map = (cur) => new Map([['11', cur]]);
+
+  // 1) 服务端已接收（余量下降）→ 丢弃不计弹回，优先于在途判断
+  let r = logic.settlePendingBounces([mk()], inFlight, map(3), 1500, 10000);
+  assert.deepEqual(r, { kept: [], bounced: [] });
+  // 2) 在途 / 已到站且余量未降 → kept
+  r = logic.settlePendingBounces([mk()], inFlight, map(srv), 1500, 10000);
+  assert.equal(r.kept.length, 1);
+  assert.equal(r.bounced.length, 0);
+  r = logic.settlePendingBounces([mk()], arrived, map(srv), 1500, 10000);
+  assert.equal(r.kept.length, 1);
+  // 3) 返程 / 到家铁证 → bounced（不待超窗）
+  r = logic.settlePendingBounces([mk()], returning, map(srv), 1500, 10000);
+  assert.equal(r.bounced.length, 1);
+  assert.equal(r.kept.length, 0);
+  r = logic.settlePendingBounces([mk()], atHome, map(srv), 1500, 10000);
+  assert.equal(r.bounced.length, 1);
+  // 4) 窗口内无信号 → kept；超窗余量未降 → bounced
+  r = logic.settlePendingBounces([mk()], [], map(srv), 10000 + 1000, 10000);
+  assert.equal(r.kept.length, 1);
+  r = logic.settlePendingBounces([mk()], [], map(srv), 10000 + 1001, 10000);
+  assert.equal(r.bounced.length, 1);
+  // 5) 超窗但缺基线/站点消失 → 丢弃不计（无法归因不误伤）
+  r = logic.settlePendingBounces(
+    [mk({ serverRemaining: null })],
+    [],
+    map(srv),
+    10000 + 1001,
+    10000,
+  );
+  assert.deepEqual(r, { kept: [], bounced: [] });
+  r = logic.settlePendingBounces([mk()], [], new Map(), 10000 + 1001, 10000);
+  assert.deepEqual(r, { kept: [], bounced: [] });
+  // 6) 无 scanMap（非 Map）时退化为状态信号 + 超窗不弹；畸形项丢弃；入参不变
+  r = logic.settlePendingBounces([mk()], [], null, 10000 + 1001, 10000);
+  assert.deepEqual(r, { kept: [], bounced: [] });
+  r = logic.settlePendingBounces([mk()], returning, null, 1500, 10000);
+  assert.equal(r.bounced.length, 1);
+  const list = [null, {}, { x: 1 }, mk()];
+  const before = list.slice();
+  r = logic.settlePendingBounces(list, [], map(srv), 1500, 10000);
+  assert.equal(r.kept.length, 1);
+  assert.deepEqual(list, before);
+});
+
+test('recordTowerBounce/towerCooldownActive/clearTowerBounce：累计、阈值窗口判定、清除，均不改入参', () => {
+  const src = { 7: { count: 9, last: 1 } };
+  let m = logic.recordTowerBounce(src, 11, 1000);
+  assert.deepEqual(src['7'], { count: 9, last: 1 });
+  assert.equal(m['11'].count, 1);
+  assert.equal(m['11'].last, 1000);
+  m = logic.recordTowerBounce(m, '11', 2000);
+  assert.equal(m['11'].count, 2);
+  assert.equal(logic.recordTowerBounce(m, null, 3000), m);
+  assert.equal(logic.recordTowerBounce(m, 11, null), m);
+
+  assert.equal(logic.towerCooldownActive(m, 11, 2000, 2, 10000), true);
+  assert.equal(logic.towerCooldownActive(m, 11, 2000, 3, 10000), false);
+  assert.equal(logic.towerCooldownActive(m, 11, 2000 + 10000, 2, 10000), false);
+  assert.equal(logic.towerCooldownActive(m, 11, 2000, 0, 10000), false);
+  assert.equal(logic.towerCooldownActive(null, 11, 2000, 2, 10000), false);
+
+  const cleared = logic.clearTowerBounce(m, '11');
+  assert.equal(cleared['11'], undefined);
+  assert.equal(cleared['7'], m['7']);
+  assert.equal(m['11'].count, 2);
+});
+
+test('isMarchRateTooFast：reason/data 命中 march_time_control_info001；成功与空值不误判', () => {
+  assert.equal(logic.isMarchRateTooFast(null), false);
+  assert.equal(logic.isMarchRateTooFast({ ok: true }), false);
+  assert.equal(
+    logic.isMarchRateTooFast({ ok: false, reason: constants.ERR_MARCH_RATE_CONTROL }),
+    true,
+  );
+  assert.equal(
+    logic.isMarchRateTooFast({ ok: false, data: { tips: [constants.ERR_MARCH_RATE_CONTROL] } }),
+    true,
+  );
+  assert.equal(logic.isMarchRateTooFast({ ok: false, reason: 'other_tip' }), false);
+});
+
+test('引擎频控：首次「操作过快」按抬升间隔重试成功，不记弹回不计冷却', async () => {
+  let n = 0;
+  const march = makeMarch({
+    attack: () => {
+      n++;
+      return n === 1
+        ? { ok: false, code: 1001, reason: constants.ERR_MARCH_RATE_CONTROL }
+        : { ok: true, code: 0, data: {} };
+    },
+  });
+  const s = setup({ march, cfg: { ...DEFAULT_CFG, mode: 'single' } });
+  const d = await s.engine.tickOnce();
+  const expectRetry = Math.min(
+    Math.max(constants.TOWER_RATE_RETRY_MS, constants.TOWER_FOLLOWUP_MS * 2),
+    constants.TOWER_RATE_RETRY_MAX_MS,
+  );
+  assert.equal(d, constants.TOWER_FOLLOWUP_MS);
+  assert.equal(march.calls.attack.length, 2);
+  assert.deepEqual(s.sleeps, [expectRetry]);
+  assert.equal(s.engine.pending.length, 1);
+  assert.equal(s.engine.watched.length, 1);
+  assert.deepEqual(Object.keys(s.engine.towerCooldowns), []);
+  assert.equal(s.engine.getReason(), 'attack-ok');
+});
+
+test('引擎频控：重试仍「操作过快」停批退避 30s，零 pending/watched、不发第三条', async () => {
+  const march = makeMarch({
+    attack: () => ({ ok: false, code: 1001, reason: constants.ERR_MARCH_RATE_CONTROL }),
+  });
+  const s = setup({ march, cfg: { ...DEFAULT_CFG, mode: 'single' } });
+  const d = await s.engine.tickOnce();
+  assert.equal(d, constants.TOWER_RETRY_MS);
+  assert.equal(march.calls.attack.length, 2);
+  assert.equal(s.engine.getReason(), 'march-rate-limited');
+  assert.equal(s.engine.pending.length, 0);
+  assert.equal(s.engine.watched.length, 0);
+});
+
+test('引擎弹回：同站两度弹回后进入冷却，本拍改派下一候选站', async () => {
+  const rows = [
+    towerRow({ id: 11, army_size: 1999, pt: { x: 100, y: 100 } }),
+    towerRow({ id: 12, army_size: 100, pt: { x: 200, y: 200 } }),
+  ];
+  const s = setup({
+    net: makeNet({ 1453: { ok: true, code: 0, data: { list: rows } } }),
+    march: makeMarch({ freeSlots: 1, marches: [] }),
+    cfg: { ...DEFAULT_CFG, mode: 'single', maxTeams: 20 },
+  });
+  s.engine.watched = [
+    {
+      towerId: 11,
+      x: 100,
+      y: 100,
+      at: SERVER_TIME - constants.TOWER_WATCH_MS - 1000,
+      troops: 1,
+      serverRemaining: 1,
+    },
+  ];
+  s.engine.towerCooldowns = { 11: { count: 1, last: SERVER_TIME - 1000 } };
+  const d = await s.engine.tickOnce();
+  assert.equal(d, constants.TOWER_FOLLOWUP_MS);
+  assert.deepEqual(
+    s.march.calls.attack.map((a) => a.target),
+    [{ x: 200, y: 200 }],
+  );
+  assert.equal(s.engine.towerCooldowns['11'].count, 2);
+  assert.deepEqual(
+    s.engine.watched.map((w) => w.towerId),
+    [12],
+  );
+});
+
+test('引擎弹回：全部候选冷却中则本拍零 902，note=tower-bounced 并按跟随拍重扫', async () => {
+  const rows = [towerRow({ id: 11, army_size: 1999, pt: { x: 100, y: 100 } })];
+  const s = setup({
+    net: makeNet({ 1453: { ok: true, code: 0, data: { list: rows } } }),
+    march: makeMarch({ freeSlots: 3, marches: [] }),
+    cfg: { ...DEFAULT_CFG, mode: 'single', maxTeams: 20 },
+  });
+  s.engine.watched = [
+    {
+      towerId: 11,
+      x: 100,
+      y: 100,
+      at: SERVER_TIME - constants.TOWER_WATCH_MS - 1000,
+      troops: 1,
+      serverRemaining: 1,
+    },
+  ];
+  s.engine.towerCooldowns = { 11: { count: 1, last: SERVER_TIME - 1000 } };
+  const d = await s.engine.tickOnce();
+  assert.equal(s.engine.getReason(), 'tower-bounced');
+  assert.equal(d, constants.TOWER_FOLLOWUP_MS);
+  assert.equal(s.march.calls.attack.length, 0);
+  assert.equal(s.engine.towerCooldowns['11'].count, 2);
+  assert.equal(s.engine.watched.length, 0);
 });

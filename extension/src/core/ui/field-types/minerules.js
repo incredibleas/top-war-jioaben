@@ -1,6 +1,8 @@
 /**
  * 采集规则字段类型 module（type:'minerules'，次元矿洞）。
  *
+ * ⚠ 无 feat 用户（2026-12-30 批次3）：唯一用户 mine-cave 已切 dynlist 复杂档（规范 §2.2，单行摘要 + chips 表单弹层），
+ *   本类型仅留快照夹具占位，退役待用户定夺。
  * T3（架构审查候选 1）：render 迁自 fields.js mineRulesInnerHTML，events 迁自 wire.js minerules 委托。
  * 每块单行「矿种▾ + 等级▾ + 星级▾」，× 删除；各维度 0 = 不限。行存在即生效（无行级开关，停某条只能 × 删除）。
  * 三个下拉 change 即落盘（不重刷，选中态由原生 select 自持）；增删行是结构变化，整块重刷。

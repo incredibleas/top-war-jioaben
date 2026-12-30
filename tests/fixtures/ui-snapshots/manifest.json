@@ -2,7 +2,10 @@
   "cases": [
     "ranges.html",
     "uidlist.html",
-    "sortlist.html",
+    "dynlist-sortable.html",
+    "dynlist-complex.html",
+    "dynlist-twoline.html",
+    "dynlist-uid.html",
     "multiopts.html",
     "itemlist.html",
     "infogrid.html",

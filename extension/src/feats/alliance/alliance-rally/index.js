@@ -80,6 +80,7 @@ import {
   CMD_PUSH_ASSEMBLY_CREATED,
   CMD_ASSEMBLY_JOIN,
   CMD_GET_JION_ALL_RCTIME,
+  CMD_USER_MARCH_INFO,
 } from './constants.js';
 import {
   parseServerCounts,
@@ -90,6 +91,8 @@ import {
   todayText,
   finishedTeams,
 } from './counts.js';
+import { createBreaker } from './breaker.js';
+import { createTeamLedger } from './team-ledger.js';
 
 /** @type {ReturnType<createLog>} 模块日志器（tag=ALLIANCE_RALLY） */
 const log = createLog('ALLIANCE_RALLY');
@@ -948,16 +951,29 @@ var dataCenter;
 var ctxRef = null;
 
 /**
- * 可调配置：targets[key] = { enabled:boolean, joinDelayMs:number, dailyLimit:number(0=无限), preset:number(0=单兵,1~8=编队) }
+ * 可调配置：maxRallyTeams(全局同时参与集结队伍上限，0=不限)；
+ *   targets[key] = { enabled:boolean, joinDelayMs:number, dailyLimit:number(0=无限), preset:number(0=单兵,1~8=编队) }
  * @type {object}
  */
 var cfg = {
+  maxRallyTeams: 0,
   targets: {
     warHammer: { enabled: true, joinDelayMs: 0, dailyLimit: 0, preset: 0 },
     fearStar: { enabled: true, joinDelayMs: 0, dailyLimit: 0, preset: 0 },
     refugeeCamp: { enabled: true, joinDelayMs: 0, dailyLimit: 0, preset: 0 },
   },
 };
+
+/**
+ * 集结队伍上限归一：非数字 / 负数 / 0 → 0（不限），其余向下取整。
+ * @param {*} v 面板/配置值
+ * @returns {number}
+ */
+function normalizeCap(v) {
+  var n = Number(v);
+  if (!isFinite(n) || n <= 0) return 0;
+  return Math.floor(n);
+}
 
 /**
  * 当日参与计数持久态：{ date:'YYYY-MM-DD', counts:{ <key>:number } }。
@@ -1026,11 +1042,18 @@ const pool = createSnapshotPool({
 /**
  * 注入面板配置（秒→毫秒在 registry.toModuleCfg 完成）
  * 先按当前目录补齐行（面板改配置时新出现的学习项/表行会在这里进 cfg.targets，默认未勾选），再逐键钳值。
- * @param {object} partial {targets:{<key>:{enabled,joinDelayMs,dailyLimit,preset}}}
+ * maxRallyTeams 独立于 targets：即使本次没有 targets 也要处理热更新；0→正数且运行中时补一次权威播种。
+ * @param {object} partial {maxRallyTeams:number, targets:{<key>:{enabled,joinDelayMs,dailyLimit,preset}}}
  * @returns {object} 当前 cfg
  */
 function configure(partial) {
   if (!partial) return cfg;
+  if (partial.maxRallyTeams !== undefined) {
+    var prevCap = cfg.maxRallyTeams | 0;
+    var nextCap = normalizeCap(partial.maxRallyTeams);
+    cfg.maxRallyTeams = nextCap;
+    if (prevCap <= 0 && nextCap > 0 && aliveFn()) syncTeamLedger('cap enabled', true);
+  }
   var targets = partial.targets;
   if (!targets) return cfg;
   syncTargets();
@@ -1045,6 +1068,107 @@ function configure(partial) {
     if (typeof t.preset === 'number') cfg.targets[key].preset = clampPreset(t.preset);
   });
   return cfg;
+}
+
+/** @type {number} 集结队伍上限跳过日志节流间隔（ms） */
+const CAP_SKIP_LOG_INTERVAL_MS = 30000;
+
+/** @type {ReturnType<createBreaker>} 单目标连败退避状态机（按目标 key 独立） */
+var breaker = createBreaker();
+
+/** @type {ReturnType<createTeamLedger>} 全局集结队伍上限账本（10019 推送 + 1204 响应维护） */
+var teamLedger = createTeamLedger();
+
+/** @type {number} 上次上限跳过 info 日志时刻（毫秒），同窗口内降 debug */
+var capSkipLoggedAt = 0;
+
+/**
+ * 权威同步集结队伍账本（march.list({cache:true, probe:true})，单飞 + 节流）：
+ *   force=true：run() 启动播种 / 上限从 0 开启时强制执行；
+ *   force=false：仅在上限已满且持续有推送时，距上次权威读 ≥120s 最多补一次 856。
+ * 读取失败沿用 fail-open：记 warn，不清空账本，后续靠 10019 推送继续维护。
+ * @param {string} reason 触发缘由（日志）
+ * @param {boolean} force 是否绕过对账间隔
+ */
+function syncTeamLedger(reason, force) {
+  if (!teamLedger.beginAuth(force)) return;
+  Promise.resolve()
+    .then(function () {
+      return march.list({ cache: true, probe: true });
+    })
+    .then(function (res) {
+      var ok = !!(res && res.ok && Array.isArray(res.list));
+      var applied = teamLedger.endAuth(ok, res && res.list);
+      if (applied) {
+        log.info(
+          'team cap ledger synced (%s). active=%d;reserved=%d;limit=%d',
+          reason,
+          teamLedger.activeCount(),
+          teamLedger.reservedCount(),
+          cfg.maxRallyTeams,
+        );
+      } else {
+        log.warn(
+          'team cap ledger read failed (%s), fail open until next sync. limit=%d',
+          reason,
+          cfg.maxRallyTeams,
+        );
+      }
+    })
+    .catch(function (err) {
+      teamLedger.endAuth(false);
+      log.warn(
+        'team cap ledger sync threw (%s), fail open until next sync. limit=%d;err=%s',
+        reason,
+        cfg.maxRallyTeams,
+        (err && err.message) || err,
+      );
+    });
+}
+
+/**
+ * 上限跳过节流日志：每个窗口首条 info，其余降 debug。
+ * @param {string} site 跳过点（push / recheck）
+ * @param {string} label 目标标签
+ * @param {string} teamId 集结队伍 id
+ */
+function logCapSkip(site, label, teamId) {
+  var now = Date.now();
+  var hit = now - capSkipLoggedAt >= CAP_SKIP_LOG_INTERVAL_MS;
+  if (hit) capSkipLoggedAt = now;
+  var msg = 'rally team cap reached, skip (%s). target=%s;teamId=%s;active=%d;reserved=%d;limit=%d';
+  if (hit) {
+    log.info(
+      msg,
+      site,
+      label,
+      teamId,
+      teamLedger.activeCount(),
+      teamLedger.reservedCount(),
+      cfg.maxRallyTeams,
+    );
+  } else {
+    log.debug(
+      msg,
+      site,
+      label,
+      teamId,
+      teamLedger.activeCount(),
+      teamLedger.reservedCount(),
+      cfg.maxRallyTeams,
+    );
+  }
+}
+
+/**
+ * 10019 本人行军状态推送：实时维护集结队伍账本（返程/到家删除，非集结类型由账本忽略）。
+ * @param {object} ev net.on 事件
+ */
+function onMarchPush(ev) {
+  if (!aliveFn()) return;
+  var m = march.decode(ev && ev.data);
+  if (!m) return;
+  teamLedger.ingest(m);
 }
 
 /**
@@ -1233,6 +1357,37 @@ function onAssemblyCreated(ev) {
     )
   ) {
     announceDailyLimit(target.key, target.label);
+    return;
+  }
+
+  // 全局集结队伍上限闸门（maxRallyTeams=0 不限）：已达上限则跳过新集结（不计退避失败/不扣每日次数/不写行为失败）
+  if (cfg.maxRallyTeams > 0 && !teamLedger.canAccept(cfg.maxRallyTeams)) {
+    logCapSkip('push', target.label, teamId);
+    // 满额且持续有推送时才做低频对账（账本内部 120s 节流 + 单飞，不会逐条打 856）
+    syncTeamLedger('reconcile', false);
+    return;
+  }
+
+  // 目标连续业务失败退避闸：冷却中/已有探测在飞则跳过本次推送（探测只由冷却到点后的真实推送触发）
+  var gate = breaker.pushGate(target.key);
+  if (!gate.allowed) {
+    if (gate.logSkip) {
+      log.info(
+        'rally breaker skip. target=%s;teamId=%s;reason=%s;retryIn=%dms',
+        target.label,
+        teamId,
+        gate.reason,
+        gate.retryInMs | 0,
+      );
+    } else {
+      log.debug(
+        'rally breaker skip. target=%s;teamId=%s;reason=%s;retryIn=%dms',
+        target.label,
+        teamId,
+        gate.reason,
+        gate.retryInMs | 0,
+      );
+    }
     return;
   }
 
@@ -1645,14 +1800,55 @@ async function joinFlow(key, teamId, expireTime, label) {
     return;
   }
 
+  // 发送前复查集结队伍上限并原子预占名额（延迟期间可能有队伍出发/返程；预占堵并发窗口）
+  var capTicket = teamLedger.tryReserve(cfg.maxRallyTeams);
+  if (!capTicket) {
+    logCapSkip('recheck', targetName, teamId);
+    return;
+  }
+
+  // 退避探测锁：冷却到点后的首个发包是一次探测；冷却中/已有探测在飞则本地放弃（不计失败、不写行为失败）
+  var gate = breaker.tryAcquire(key);
+  if (!gate.ok) {
+    teamLedger.releaseReservation(capTicket);
+    log.debug(
+      'rally breaker gate, abandon. target=%s;teamId=%s;reason=%s;retryIn=%dms',
+      targetName,
+      teamId,
+      gate.reason,
+      gate.retryInMs | 0,
+    );
+    return;
+  }
+
   sending[key] = (sending[key] || 0) + 1;
-  let ret;
+  var ret;
   try {
-    ret = await sendJoin(teamId, marchData);
+    try {
+      ret = await sendJoin(teamId, marchData);
+    } catch (err) {
+      teamLedger.releaseReservation(capTicket);
+      log.warn('join flow send threw. target=%s;teamId=%s', targetName, teamId, err);
+      return;
+    } finally {
+      breaker.release(key, gate.ticket);
+    }
   } finally {
     sending[key]--;
   }
   if (ret.ok) {
+    var resp = parseData(ret.data);
+    var joined = resp ? march.decode(resp) : null;
+    teamLedger.commitReservation(capTicket, joined);
+    var recovered = breaker.onSuccess(key);
+    if (recovered.recovered) {
+      log.info(
+        'rally breaker recovered. target=%s;teamId=%s;prevFailStreak=%d',
+        targetName,
+        teamId,
+        recovered.prevFailStreak,
+      );
+    }
     rollDateIfNeeded();
     if (REWARD_CAPS[key] && !(dailyState.rewards[key] >= REWARD_CAPS[key])) {
       dailyState.pending[teamId] = { key, at: Date.now() };
@@ -1680,6 +1876,43 @@ async function joinFlow(key, teamId, expireTime, label) {
         '）',
     );
   } else {
+    teamLedger.releaseReservation(capTicket);
+    if (ret.code !== -1) {
+      var br = breaker.onBusinessFailure(key);
+      if (br.opened) {
+        log.info(
+          'rally breaker opened. target=%s;teamId=%s;failStreak=%d;cooldown=%dms;until=%d',
+          targetName,
+          teamId,
+          br.failStreak,
+          br.cooldownMs,
+          br.openUntil,
+        );
+      } else if (br.extended) {
+        log.info(
+          'rally breaker extended. target=%s;teamId=%s;failStreak=%d;cooldown=%dms;until=%d',
+          targetName,
+          teamId,
+          br.failStreak,
+          br.cooldownMs,
+          br.openUntil,
+        );
+      } else {
+        log.debug(
+          'rally failure counted. target=%s;teamId=%s;failStreak=%d',
+          targetName,
+          teamId,
+          br.failStreak,
+        );
+      }
+    } else {
+      log.debug(
+        'join not sent, breaker unchanged. target=%s;teamId=%s;code=%d',
+        targetName,
+        teamId,
+        ret.code,
+      );
+    }
     // 加入被拒（目标已满/已过期/不可加入等 code=3）属预期业务态，非错误：降为 info（真实网络失败另由 sendJoin 的 join send error warn 兜底）
     log.info(
       'join rejected. target=%s;teamId=%s;code=%d;data=%s;today=%d;limit=%d',
@@ -1781,7 +2014,10 @@ function run(ctx) {
     refreshServerCounts();
   });
   ctx.on.resp(CMD_GET_JION_ALL_RCTIME, onServerCountsResp); // 复用游戏/其他功能发出的 1026 应答，跨设备计数即时落入面板
-  log.info('started, listening push=%d.', CMD_PUSH_ASSEMBLY_CREATED);
+  ctx.on.push(CMD_USER_MARCH_INFO, onMarchPush); // 集结队伍上限账本的 10019 实时维护
+  // 上限启用时权威播种账本（0=不限不白打 856；失败 fail-open，后续由 10019 推送与 120s 对账收敛）
+  if (cfg.maxRallyTeams > 0) syncTeamLedger('run', true);
+  log.info('started, listening push=%d/%d.', CMD_PUSH_ASSEMBLY_CREATED, CMD_USER_MARCH_INFO);
 }
 
 /**
@@ -1866,6 +2102,7 @@ reactor.register({
   offInCombat: true,
   defaults: {
     enabled: false,
+    maxRallyTeams: 0,
     warHammerEnabled: true,
     warHammerPreset: 0,
     warHammerDelaySec: 0,
@@ -1880,6 +2117,18 @@ reactor.register({
     refugeeCampDailyLimit: 0,
   },
   fields: [
+    {
+      // 全局集结队伍上限（模块级，位于目标表上方）：同时参与集结的队伍数上限，0/留空=不限；热更立即生效。
+      type: 'number',
+      key: 'maxRallyTeams',
+      label: '集结队伍上限',
+      min: 0,
+      step: 1,
+      zeroUnlimited: true,
+      placeholder: '不限',
+      suffix: '队',
+      hint: '参与集结达到上限后跳过新集结，不消耗每日次数；队伍返程即释放。留空 / 0 = 不限。',
+    },
     {
       // 联盟集结目标紧凑表：一行六列（目标名 · 战斗预设下拉 · 延迟入队(秒)输入 · 每日上限输入 · 今日已打文本 · 启用 checkbox）。
       // 行集不再写死：rows 是 getter，每次渲染实时取 catalogRows()（表反查 + 12003 自学习），于是赛季新增/下线集结目标自动增减行。
@@ -1928,7 +2177,7 @@ reactor.register({
         itemIds: ids,
       };
     }
-    return { targets: targets };
+    return { maxRallyTeams: normalizeCap(c.maxRallyTeams), targets: targets };
   },
   install: install,
   configure: configure,

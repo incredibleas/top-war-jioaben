@@ -272,6 +272,16 @@ var lastWantsSlot = false;
 var peerBusy = function () {
   return false;
 };
+/**
+ * @type {{onMap:function():boolean, pass:function(number,number):Promise<boolean>, claims:object}|null}
+ * 宿主注入的 KVK 闸组合（index kvkHost，20261230 批次③）：KVK 图 1033 前 1463 连通判 + 中立区在途去重；
+ * 未注入按非 KVK 处理（本服路径零影响）。
+ */
+var kvk = null;
+/** KVK 不通落点的短退避拉黑时长：与 index blockKvkPoint 的 5min 同口径（连通随图况变化，不用被拒族 30min 黑） */
+var KVK_SKIP_MS = 5 * 60 * 1000;
+/** @type {boolean|null} 上一拍的 KVK 图档（1031 分服：翻转即置脏 towerRefresh TTL，强制重拉活表） */
+var lastKvkMap = null;
 /** @type {Object<string, number>} bid → 塔存活时长秒缓存（MAP_BUILDING.duration；查不到存 0） */
 var lifeCache = {};
 
@@ -739,6 +749,21 @@ async function searchBuildPoint(family) {
     var bl = pointBlacklist[key];
     if (bl && bl > Date.now()) continue; // 该坐标已拉黑：换下一等级重搜
     if (!isFreeField(pt, family)) continue; // R2 谓词复核（ownerId/aid/allianceAreaOwner/pt）
+    // KVK 图（批次③）：他feat/自家在途已登记的点不重复建塔；1463 连通不过 → 5min 短黑该点、降级重搜（不通不猜发 1033）
+    if (kvk && kvk.onMap()) {
+      if (kvk.claims.claimed(pt.x | 0, pt.y | 0)) continue;
+      var passable = await kvk.pass(pt.x | 0, pt.y | 0);
+      if (!passable) {
+        log.info(
+          'kvk build point not connected, skip. family=%d x=%d y=%d',
+          family,
+          pt.x | 0,
+          pt.y | 0,
+        );
+        pointBlacklist[key] = Date.now() + KVK_SKIP_MS;
+        continue;
+      }
+    }
     searchLevel[family] = { level: lv, at: Date.now() };
     return { x: pt.x | 0, y: pt.y | 0, itemId: gid, level: lv };
   }
@@ -900,6 +925,10 @@ function dispatchBuild(family) {
           };
           rejectStreak = 0;
           persistLedger();
+          // KVK 图在途登记（批次③）：owner 'autoFarm' 复用宿主释放链——施工单兵到家边沿按 marchId 清、
+          // 回本服 run 时 releaseOwner 兜底；建成立即撤回后塔留活表，点自然不再被本引擎占住
+          if (kvk && kvk.onMap())
+            kvk.claims.claim({ x: pt.x, y: pt.y, owner: 'autoFarm', marchId: marchId });
           log.info(
             'build dispatched. family=%s bid=%d at (%d,%d) marchId=%s target.itemId=%d arrive=%s',
             FAMILY_LABEL[family],
@@ -1265,6 +1294,13 @@ async function cancelOneBuild(job) {
  */
 async function cyclePass() {
   lastWantsSlot = false; // 每拍重算：本拍是否「有可派建家族、但名额未到手」（供 bounty-farm 让路）
+  // 换图边沿（宿主 index 已踢醒本周期）：1031 分服、切图本区不留塔——TTL 未到点也得重拉新图活表，
+  // 否则「查无此塔→摘账」自愈与补建都要等旧表过期（实证睡到塔到期最坏 6h）
+  if (kvk) {
+    var onKvk = kvk.onMap();
+    if (lastKvkMap !== null && lastKvkMap !== onKvk) towersLoadedAt = 0;
+    lastKvkMap = onKvk;
+  }
   // 时段/启用闸（宿主 autoFarm 的「下田时段」）：子功能关闭、或时段生效且当前不在时段内 → 不新建，
   // 并把所有在建塔（st=2）逐座 1032 取消；**已建成（st=3）塔显式跳过**，保留给联盟采集。
   var allowed = MCFG.enabled && (!gate.active() || gate.isIn());
@@ -1490,7 +1526,7 @@ function cycleRun() {
  * 安装（宿主 autoFarm 在 install 中调用）：注入网络底座、运行态探针 alive、宿主取消信号取值器、下田时段闸 gate，
  * 以及共享名额对端探针 peer.busy（= bountyFarm.busy，机械田优先的互斥判据）。
  * 缺 net 即失败（不激活）；alive/gate 缺失时回退默认（恒不在场 / 全天在窗）。
- * @param {{net:object, alive:function():boolean, signal?:function():(AbortSignal|null), gate?:{active:Function,isIn:Function,msToStart:Function}, peer?:{busy:function():boolean}}} o
+ * @param {{net:object, alive:function():boolean, signal?:function():(AbortSignal|null), gate?:{active:Function,isIn:Function,msToStart:Function}, peer?:{busy:function():boolean}, kvk?:{onMap:function():boolean,pass:Function,claims:object}}} o
  * @returns {boolean}
  */
 function install(o) {
@@ -1508,6 +1544,7 @@ function install(o) {
     if (typeof o.gate.msToStart === 'function') gate.msToStart = o.gate.msToStart;
   }
   if (o.peer && typeof o.peer.busy === 'function') peerBusy = o.peer.busy; // 共享名额对端（bounty-farm）busy 探针
+  if (o.kvk) kvk = o.kvk; // KVK 闸组合（1463 连通 + neutralClaims 去重，宿主 index kvkHost）
   installed = true;
   log.info('installed.');
   return true;
@@ -1552,6 +1589,7 @@ function run(ctx) {
   searchLevel = {};
   rejectByPoint = {};
   lastPushWakeAt = 0;
+  lastKvkMap = kvk ? kvk.onMap() : null; // 起跑即对齐当前图档：run 本身不算「换图边沿」，不脏活表 TTL
   ctx.on.push(CMD_PUSH_TOWER, onTowerPushEvent);
   ctx.on.push(CMD_PUSH_ALLIANCE_RECORD, onAllianceRecordPush);
   log.info(

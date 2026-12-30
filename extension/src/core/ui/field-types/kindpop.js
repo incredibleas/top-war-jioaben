@@ -1,7 +1,7 @@
 /**
  * 面板级「多选下拉浮层」生命周期（Popover API 优先，老 Chrome 流内降级）。
  *
- * farmrules 与 kvkgather 两处都渲染 `.pc-frkinds/.pc-frkbtn/.pc-frkpop` 同构控件，
+ * farmrules 渲染 `.pc-frkinds/.pc-frkbtn/.pc-frkpop` 同构控件（kvkgather 曾共用，已迁 dynlist），
  * 监听必须挂在面板根且**只挂一次**（重复绑定会让同一次勾选提交两遍），故收口于此：
  * 以面板上的 `__pcKindPopBound` 做幂等闸，先装配者生效，后装配者直接返回。
  */

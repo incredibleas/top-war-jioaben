@@ -210,6 +210,29 @@ export function setupUidListRow(wrap, arr, commit) {
 }
 
 /**
+ * dynlist「UID 清单」表单三件套（2026-12-30 批次6 继任 uidlist，规范 §2.2/§2.6）：
+ * 唯一调用方是 dynlist 的 fd.uidItem 预设展开（applyUidPreset，core/ui 层内）；玩法只声明 { uidItem, rowCheck?, max? }，
+ * 不得 import 本文件（arch 闸 ui-only-boot-and-self）。返回 { addNoun, form, summary, newRule }，行对象仍是 {uid,name,on?}（§2.5 存储形状不变）。
+ * 弹层 = UID 输入（失焦反查昵称回显）+ 昵称备注（留空保存时顶替为反查名）；opts.check=true 时行首勾选写 .on（缺省入池）。
+ * @param {string} [itemLabel] 条目称呼名词（缺省「好友」，如「执政官」「玩家」）
+ * @param {{check?:boolean}} [opts] check=行首勾选框（fd.rowCheck 由 feat 侧一并声明）
+ * @returns {object}
+ */
+export function uidFormFields(itemLabel, opts) {
+  const item = itemLabel || '好友';
+  const check = !!(opts && opts.check);
+  return {
+    addNoun: item,
+    form: [
+      { key: 'uid', kind: 'uid', label: 'UID', placeholder: '请输入玩家UID' },
+      { key: 'name', kind: 'text', label: '昵称备注', placeholder: '选填，默认用反查昵称' },
+    ],
+    summary: (it) => ({ name: String((it && it.uid) || '—'), val: (it && it.name) || '' }),
+    newRule: () => (check ? { uid: '', name: '', on: true } : { uid: '', name: '' }),
+  };
+}
+
+/**
  * 标量 UID 复合行（type:'uid' 的 .pc-uidwrap）的值落点：configs[fid] 的 ukey/nkey 标量键。
  * 名字随 UID 一起持久化（fd.nameKey），下次开面板直接显缓存名、零查询。状态机见 bindUidRow。
  * 供 uid.js module 的 assemble 钩子调用（commit 收口 ctx.commit）。

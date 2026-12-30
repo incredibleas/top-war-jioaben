@@ -14,6 +14,7 @@
 import { createLog } from '../../../core/log.js';
 import { createDrain } from '../../../core/drain.js';
 import { gameData } from '../../../core/game-api.js';
+import { worldState } from '../../../core/world/state.js';
 import { idKey, rejectText } from './util.js';
 import { activeRules, matchSpec, specStar } from './match.js';
 
@@ -98,6 +99,12 @@ export class MiningEngine {
   #abandonOccupy = false;
   #dayStr = '';
 
+  // 7422 被 mine_cave105「与该盟友不在相同战区」拒过的行军礼包 id：KVK 图上领盟友矿产出必拒，
+  //   且每次 s=3 游戏 NetMgr 都弹 toast（吞不掉）→ 持有不再重发；回本服图或跨日后释放重试。
+  //   实证 dashcam-rec-20261230T110352（uid=11981629951662）：八国图上两条 collects 礼包每 5s 一轮拒环。
+  #rewardHeld = new Set();
+  #wasCrossMap = false;
+
   #drain;
   #pushHandler = () => this.#onPush();
 
@@ -140,6 +147,8 @@ export class MiningEngine {
     this.#abandonOccupy = false;
     this.#queue = [];
     this.#blockedToday.clear();
+    this.#rewardHeld.clear();
+    this.#wasCrossMap = false;
     this.#cachedSelf = null;
     this.#lastSelfTs = 0;
     this.#selfDirty = true;
@@ -328,7 +337,12 @@ export class MiningEngine {
           if (this.#dayStr !== ds) {
             this.#dayStr = ds;
             this.#blockedToday.clear();
+            this.#rewardHeld.clear();
           }
+          // 世界态沿记：KVK 图→本服图折回的一刻释放战区持有（回本服重试一次，产出不漏领）
+          var cross = worldState.crossMap();
+          if (this.#wasCrossMap && !cross) this.#rewardHeld.clear();
+          this.#wasCrossMap = cross;
           var tasks = [];
           this.#collectTasks(self, tasks); // 1. 回收
           try {
@@ -384,30 +398,41 @@ export class MiningEngine {
   //   - toOthers[]（我分享出去被采的行军项）：state∈{3,4} 才领（此前整块漏遍历）
   //   - toOtherCollects[]（我在他人矿上的行军项）：state∈{3,4} 才领（此前只认 3、漏 4）
   #collectTasks(self, tasks) {
+    var held = this.#rewardHeld;
     var infos = self.infos || [];
     for (var i = 0; i < infos.length; i++) {
       var si = infos[i].simpleInfo || {};
       var slot = gameData.mineSlotPos(Number(si.pos));
       if (slot && Number(slot.is_ally) === 1) continue;
-      if (si.state === STATE_FINISH && si.id != null) tasks.push({ k: 'reward_self', id: si.id });
+      if (si.state === STATE_FINISH && si.id != null && !held.has(idKey(si.id)))
+        tasks.push({ k: 'reward_self', id: si.id });
     }
     var cs = self.collects || [];
     for (var c = 0; c < cs.length; c++) {
       var ci = cs[c].simpleInfo || {};
-      if ((ci.state === STATE_FINISH || ci.state === STATE_STEAL_FINISH) && ci.id != null)
+      if (
+        (ci.state === STATE_FINISH || ci.state === STATE_STEAL_FINISH) &&
+        ci.id != null &&
+        !held.has(idKey(ci.id))
+      )
         tasks.push({ k: 'reward_self', id: ci.id });
     }
     var tos = self.toOthers || [];
     for (var a = 0; a < tos.length; a++) {
       var ti = tos[a].simpleInfo || {};
-      if ((ti.state === STATE_FINISH || ti.state === STATE_STEAL_FINISH) && ti.id != null)
+      if (
+        (ti.state === STATE_FINISH || ti.state === STATE_STEAL_FINISH) &&
+        ti.id != null &&
+        !held.has(idKey(ti.id))
+      )
         tasks.push({ k: 'reward_self', id: ti.id });
     }
     var ocs = self.toOtherCollects || [];
     for (var j = 0; j < ocs.length; j++) {
       var osi = ocs[j].simpleInfo || {};
       if (osi.state === STATE_FINISH || osi.state === STATE_STEAL_FINISH) {
-        if (osi.id != null) tasks.push({ k: 'reward_self', id: osi.id });
+        if (osi.id != null && !held.has(idKey(osi.id)))
+          tasks.push({ k: 'reward_self', id: osi.id });
       }
     }
     var og = self.otherGatherRewardNum || {};
@@ -599,6 +624,11 @@ export class MiningEngine {
 
   async #execRewardSelf(task) {
     var ret = await this.#env.ask(CMD_REWARD, { id: task.id }, 'reward-self');
+    if (!ret.ok && ret.reason === 'mine_cave105') {
+      // 异战区领取必拒且游戏无条件弹 toast（扩展吞不掉）→ 持有该 id，释放时机见 #rewardHeld。
+      this.#rewardHeld.add(idKey(task.id));
+      log.info('reward-self held (异战区 mine_cave105). id=%s', idKey(task.id));
+    }
     log.debug(
       ret.ok ? 'reward-self ok.' : 'reward-self rejected. code=%d;data=%s',
       ret.code,

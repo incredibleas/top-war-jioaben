@@ -31,7 +31,9 @@
  *   1 活动闸 `gameData.cq26IsOpen()`；
  *   2 快照闸 22007 push 或 ACL `cq26ArkState()` 引导读达（两路皆空只巡不派，绝不用臆测阶段发写请求）；
  *   3 阶段闸 `status ∈ {2 DEPLOY, 4 READY}`（FIGHT/其余阶段游戏禁点，同口径不派）；
- *   4 红点闸 `arkArmyRed===true`（false=服务器确认已在场，再发只是重复占位）；
+ *   4 红点闸 `arkArmyRed===true`（派兵窗内 false=服务器确认已在场，再发只是重复占位；
+ *     筹备/未开场期 false 只是催派窗未开，游戏侧红点仅 DEPLOY 且 arkArmyRed 才计入，
+ *     源码 CQ26ArkData.updateData / CQ26ArkWorldPop.refreshUI 实证——展示层不得据此断言在场）；
  *   5 重试帽 `MAX_DISPATCH_PER_EPISODE`（键 `status:round`，波次间红点复燃走同键续计）+ 被拒冷却 60s；
  *   6 在场闸 本人已有 306 在途/驻防（`march.list({cache:true})`）则等它到家（到家边沿会 kick 重判）；
  *   7 队列闸 `march.canMarch(1)`（306 只借队列数秒，但无空位时发了也只会被游戏侧拒）；
@@ -106,7 +108,7 @@ var installed = false;
  * @property {number} status 阶段（PBEnumSeriesFrostArkTrialStageStatus）
  * @property {number} round 当前波次（FIGHT 逐波推进）
  * @property {number} maxRound 波次上限（实录 20）
- * @property {boolean} armyRed 塔红点 arkArmyRed（true=催派/催补兵，false=已在场）
+ * @property {boolean} armyRed 塔红点 arkArmyRed（派兵窗内 true=催派/催补兵、false=已在场；窗外 false 仅表示未催派）
  * @property {number} endTimeSec 当前阶段结束（服务器秒，0=未知；面板倒计时用）
  */
 /** @type {ArkSnap|null} 22007 push（或 ACL 引导）状态快照（null=尚未读达） */
@@ -551,6 +553,16 @@ function noteSend(round, ok, troops, note) {
 }
 
 /**
+ * 驻守/红点两行的阶段口径（源码 CQ26ArkWorldPop.refreshUI：参战按钮与红点语义只在
+ *   DEPLOY/READY/FIGHT 存在；PREPARE 走 waitingNode 倒计时、NONE/END 无在场概念）。
+ * @param {number} st PBEnumSeriesFrostArkTrialStageStatus
+ * @returns {boolean} 是否派兵窗/战斗期（红点亮灭才有「在场/催派」语义）
+ */
+function inDispatchWindow(st) {
+  return st === ST.DEPLOY || st === ST.READY || st === ST.FIGHT;
+}
+
+/**
  * 阶段号 → 中文（面板展示；未知号如实给数字，不臆造语义，口径同 mammoth.statusName）。
  * @param {number} st PBEnumSeriesFrostArkTrialStageStatus
  * @returns {string}
@@ -654,10 +666,11 @@ function buildFields() {
       type: 'text',
       label: '驻守',
       status: true,
-      hint: '只读：红点亮=服务器催派/催补兵，灭=已确认在场',
+      hint: '只读：派兵窗（部署/间歇/战斗）内红点亮=催派/催补兵、灭=已确认在场；筹备/未开场/结束期红点无语义，如实报阶段',
       get: function () {
         var s = displaySnap();
         if (!s) return '—';
+        if (!inDispatchWindow(s.status)) return s.status === ST.END ? '已结束' : '未开场';
         return s.armyRed ? '待补兵' : '已在场';
       },
     },
@@ -666,10 +679,11 @@ function buildFields() {
       type: 'text',
       label: '红点',
       status: true,
-      hint: '只读：红点亮灭 + 本窗口派次（按「阶段:波次」记账，红点复燃开新窗重新计）',
+      hint: '只读：派兵窗内红点亮灭 + 本窗口派次（按「阶段:波次」记账，红点复燃开新窗重新计）；窗外只报阶段',
       get: function () {
         var s = displaySnap();
         if (!s) return '—';
+        if (!inDispatchWindow(s.status)) return statusName(s.status) + ' · —';
         var n = dispatchTries[s.status + ':' + s.round] || 0;
         return (s.armyRed ? '亮' : '灭') + ' · 本轮派 ' + n + ' 次';
       },

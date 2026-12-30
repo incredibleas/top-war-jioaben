@@ -36,7 +36,7 @@ function renderUid(val, fd, c, fid) {
     `<div class="pc-uidwrap" data-id="${fid}" data-ukey="${fd.key}" data-nkey="${fd.nameKey}" data-ekey="${fd.enableKey}">` +
     `<div class="pc-row${tight}">${lab}` +
     `<button type="button" class="pc-udisp" title="点击编辑 UID" aria-label="编辑目标 UID"><span class="pc-uedit">✎</span><span class="pc-uname">${escAttr(nmV || uidV)}</span></button>` +
-    `<input type="text" class="pc-uinput" inputmode="numeric" hidden placeholder="${escAttr(fd.placeholder)}">` +
+    `<input type="text" class="pc-uinput" inputmode="numeric" hidden aria-label="${escAttr(fd.label || '目标 UID')}" placeholder="${escAttr(fd.placeholder)}">` +
     `<input type="checkbox" class="pc-fchk" data-id="${fid}" data-key="${fd.enableKey}" aria-label="启用 ${escAttr(fd.label)}" ${c[fd.enableKey] ? 'checked' : ''}>` +
     `</div><div class="pc-uhint" hidden></div></div>`
   );

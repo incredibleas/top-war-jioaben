@@ -641,7 +641,8 @@ reactor.register({
   storageKey: 'pocketcc.feat.aureoleSlot',
   symbols: ['activityController', 'dataCenter?'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  // KVK 开放（2026-12-30 实机确认）：抽取走 9628/9630 活动协议，账号级不依赖本服世界图；不在期由 available 置灰兜底
+  kinds: ['homeland', 'kvk'],
   // 面板可用性：两套皮都严格未开启才整卡置灰（null=控制器未就绪无从判定，按可用放行，不误灰）
   available: function () {
     var allClosed = SLOT_FAMILIES.every(function (fam) {

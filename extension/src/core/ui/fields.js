@@ -26,7 +26,7 @@ export function cardHead(label, chkHTML, expandable, extraHTML, open) {
 }
 
 // 全部字段类型渲染器已迁 field-types/<type>.js module（T1~T5，strangler 终态）：
-//   容器型 ranges/multiopts/minerules/farmrules/timeranges/huntlist/presetpool/infogrid/uidlist/sortlist/itemlist，
+//   容器型 ranges/multiopts/minerules/farmrules/timeranges/huntlist/presetpool/infogrid/uidlist/dynlist/itemlist，
 //   内联型 checkbox/number/select/string/button/text/note/tripick/ctrlrow/uid/rallygrid。
 //   旧 FIELD_BOXES / FIELD_INLINE 两渲染表随之退役，渲染分发只查 module 注册表 + number 兜底。
 //   有状态清单的装配（mount*）迁各 module 的 assemble/sync 钩子，共享核落 uid-core.js / row-drag.js，widgets.js 删除。
@@ -38,7 +38,7 @@ export function cardHead(label, chkHTML, expandable, extraHTML, open) {
  * 就地重刷一个容器型字段（.pc-rng / .pc-mopts / .pc-mrule / .pc-frule / .pc-trule / .pc-igraphbox …）的内层 HTML：
  * 靠外壳上的 data-id + data-fkey 反查 descriptor，再按 type 走 module 注册表渲染，
  * 与 buildFieldsHTML 首次渲染严格同源（同一 render、同一参数顺序）。
- * 有状态的清单（uidlist/sortlist/itemlist）不走这里，由各 module 的 sync 钩子（mount*）重刷并重绑
+ * 有状态的清单（uidlist/dynlist/itemlist）不走这里，由各 module 的 sync 钩子（mount*）重刷并重绑
  *   （innerHTML 整块重刷会拆掉拖拽/勾选/行状态机监听）。
  * @param {Element} box 带 data-id/data-fkey 的字段容器
  * @returns {boolean} 是否刷了（功能/字段查不到、类型无 box module 时 false）
@@ -114,12 +114,16 @@ export function buildFieldsHTML(fid, f) {
         // 可折叠子分组（如卡车拦截「拦截判定」）：标题行带箭头可点，其后字段包进 .pc-fsec-body（secCollapsed 默认收起）
         const collapsed =
           typeof fd.secCollapsed === 'function' ? !!fd.secCollapsed(c) : !!fd.secCollapsed;
-        // fd.secSummary(cfg) 可选：折叠头右侧的计数摘要（如「4/4」），收起时也能一眼看到现状
-        const summary =
-          typeof fd.secSummary === 'function' ? String(fd.secSummary(c, fid) || '') : '';
+        // fd.secSummary(cfg) 可选：折叠头右侧的计数摘要（如「4/4」），收起时也能一眼看到现状。
+        //   声明了 secSummary 就固定渲染摘要 span（哪怕当前为空）并带 data-secsum 标记，
+        //   由 refreshFieldVisibility 随 cfg 就地回写——渲染是一次性的，不标记则勾选变更后摘要失真。
+        const hasSummary = typeof fd.secSummary === 'function';
+        const summary = hasSummary ? String(fd.secSummary(c, fid) || '') : '';
         out.push(
           `<button type="button" class="pc-fsec pc-fsectoggle${collapsed ? '' : ' open'}" aria-expanded="${collapsed ? 'false' : 'true'}"><span class="pc-fsecchev">▶</span><span>${fd.section}</span>${
-            summary ? `<span class="pc-fsecsum">${escAttr(summary)}</span>` : ''
+            hasSummary
+              ? `<span class="pc-fsecsum" data-secsum="${escAttr(fd.section)}" data-secsumfid="${fid}">${escAttr(summary)}</span>`
+              : ''
           }</button>`,
         );
         out.push(`<div class="pc-fsec-body"${collapsed ? ' hidden' : ''}>`);

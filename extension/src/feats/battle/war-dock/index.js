@@ -906,7 +906,8 @@ reactor.register({
     },
     {
       key: 'autoOrder',
-      type: 'sortlist',
+      type: 'dynlist',
+      sortable: true,
       checkable: true,
       offKey: 'autoOff',
       label: '维修手段优先级（越靠上越优先）',
@@ -932,7 +933,8 @@ reactor.register({
     },
     {
       key: 'unitRoutes',
-      type: 'sortlist',
+      type: 'dynlist',
+      sortable: true,
       checkable: true,
       offKey: 'unitRoutesOff',
       label: '补员渠道优先级（越靠上越优先）',

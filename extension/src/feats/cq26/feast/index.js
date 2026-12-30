@@ -1507,7 +1507,7 @@ function secretRewardPool() {
 
 /**
  * 面板 defaults：总开关默认关，三腿默认全开（启用即三腿齐跑，可单独关）；
- *   secretItems 空数组 = 巨熊宝藏全领（picklist「未添加=不过滤」语义，添加物品才启用白名单）。
+ *   secretItems 空数组 = 巨熊宝藏全领（dynlist「未添加=不过滤」语义，添加物品才启用白名单）。
  * @returns {object}
  */
 function buildDefaults() {
@@ -1598,7 +1598,7 @@ function chestStatusText() {
 }
 
 /**
- * 面板 fields：状态区四行（盛宴阶段 / 今日礼盒 / 今日巨熊宝藏 / 今日奖励宝箱）+ 三腿开关行 + 巨熊宝藏物品（picklist 动态添加，同雪原列车关键物品）。
+ * 面板 fields：状态区四行（盛宴阶段 / 今日礼盒 / 今日巨熊宝藏 / 今日奖励宝箱）+ 三腿开关行 + 巨熊宝藏物品（dynlist 动态添加，同雪原列车关键物品）。
  * @returns {object[]}
  */
 function buildFields() {
@@ -1636,8 +1636,9 @@ function buildFields() {
     { key: 'chest', type: 'checkbox', label: '自动奖励宝箱' },
     {
       key: 'secretItems',
-      type: 'picklist',
+      type: 'dynlist',
       label: '巨熊宝藏物品',
+      addNoun: '物品',
       all: function () {
         return secretRewardPool().map(function (p) {
           return p.id;

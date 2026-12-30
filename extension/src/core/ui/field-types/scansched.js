@@ -152,7 +152,7 @@ function modeHTML(c, fd) {
   if (mode === 'fixed') {
     body =
       `<div class="pc-sch-frow"><span class="pc-sch-flab">扫描间隔</span>` +
-      `<input type="number" class="pc-sch-iv" data-part="fixedIv" min="4" step="1" value="${escAttr(c.scanFixedIv)}">` +
+      `<input type="number" class="pc-sch-iv" data-part="fixedIv" min="4" step="1" aria-label="扫描间隔（秒）" value="${escAttr(c.scanFixedIv)}">` +
       `<span class="pc-sch-unit">秒</span></div>` +
       `<div class="pc-rnghint">全天统一节奏，最小 4 秒（游戏列表重随机节流下限 3 秒 + 1 秒请求往返余量）。</div>`;
   } else if (mode === 'custom') {
@@ -160,11 +160,11 @@ function modeHTML(c, fd) {
       .map(
         (r, i) =>
           `<div class="pc-sch-row">` +
-          `<input type="time" class="pc-tinp pc-sch-time" data-part="start" data-idx="${i}" value="${escAttr(hm(r && r.start, '00:00'))}">` +
+          `<input type="time" class="pc-tinp pc-sch-time" data-part="start" data-idx="${i}" aria-label="时段 ${i + 1} 开始" value="${escAttr(hm(r && r.start, '00:00'))}">` +
           `<span class="pc-tdash">~</span>` +
-          `<input type="time" class="pc-tinp pc-sch-time" data-part="end" data-idx="${i}" value="${escAttr(hm(r && r.end, '00:00'))}">` +
+          `<input type="time" class="pc-tinp pc-sch-time" data-part="end" data-idx="${i}" aria-label="时段 ${i + 1} 结束" value="${escAttr(hm(r && r.end, '00:00'))}">` +
           `<span class="pc-sch-ico" title="扫描间隔">▶</span>` +
-          `<input type="number" class="pc-sch-iv" data-part="iv" data-idx="${i}" min="4" step="1" value="${escAttr(r && r.iv)}">` +
+          `<input type="number" class="pc-sch-iv" data-part="iv" data-idx="${i}" min="4" step="1" aria-label="时段 ${i + 1} 扫描间隔（秒）" value="${escAttr(r && r.iv)}">` +
           `<span class="pc-sch-unit">秒</span>` +
           `<button type="button" class="pc-sch-del" data-idx="${i}" title="删除时段" aria-label="删除时段">×</button>` +
           `</div>`,
