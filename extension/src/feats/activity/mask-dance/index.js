@@ -1187,7 +1187,8 @@ reactor.register({
   label: '假面舞会',
   storageKey: 'pocketcc.feat.maskDance',
   symbols: ['dataCenter', 'tableManager', 'localManager'],
-  kinds: ['homeland'],
+  // KVK 开放：领取走 cityReward 协议按账上宝箱发，不依赖本服世界图；无箱即零发包
+  kinds: ['homeland', 'kvk'],
   places: ['base', 'world'],
   offInCombat: true,
   defaults: { enabled: false },

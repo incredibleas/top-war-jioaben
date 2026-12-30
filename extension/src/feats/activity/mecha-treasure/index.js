@@ -572,7 +572,8 @@ reactor.register({
   storageKey: 'pocketcc.feat.mechaTreasure',
   symbols: ['activityController', 'dataCenter?'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  // KVK 开放（2026-12-30 实机确认）：活动协议账号级，KVK 赛季照常参与；不在期由 available 置灰兜底
+  kinds: ['homeland', 'kvk'],
   // 面板可用性：活动不在期时整卡置灰（null=控制器未就绪无从判定，按可用放行，不误灰）
   available: function () {
     return gameData.activityIsOpen('showUiType', SHOW_UI_TYPE_MECHA_TREASURE) === false

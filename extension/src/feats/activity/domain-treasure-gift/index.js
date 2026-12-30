@@ -551,7 +551,8 @@ reactor.register({
   storageKey: 'pocketcc.feat.domainTreasureGift',
   symbols: ['activityController', 'dataCenter?'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  // KVK 开放：礼包兑换（9849）是账号级活动协议，不依赖本服世界图；活动在期由 available 兜底
+  kinds: ['homeland', 'kvk'],
   offInCombat: false,
   // 面板可用性：活动不在期时整行置灰（null=控制器未就绪无从判定，按可用放行，不误灰）
   available: function () {
