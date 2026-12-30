@@ -67,7 +67,7 @@ test('面板 HTML 渲染出 bargainShop 的砍价分享下拉、兑换开关与�
   assert.match(html, /data-key="shareChannel"/);
   assert.match(
     html,
-    /<div class="pc-row"><label class="pc-rlab" for="pc-bargainShop-shareChannel">砍价分享<\/label><select class="pc-fsel" id="pc-bargainShop-shareChannel"/,
+    /<div class="pc-row"><label class="pc-rlab" for="pc-bargainShop-shareChannel" title="砍价分享">砍价分享<\/label><select class="pc-fsel" id="pc-bargainShop-shareChannel"/,
   );
   assert.match(html, /data-key="autoExchange"/);
   assert.match(html, /data-fkey="_todayCut"/);

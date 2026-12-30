@@ -161,7 +161,10 @@ test('checkbox hint：默认整行渲染在开关下方，hintInline 保留城�
     'fid1',
   );
   assert.match(block, /<div class="pc-cbhint"><div class="pc-row">/);
-  assert.match(block, /<label class="pc-rlab" for="pc-fid1-flag">撤田腾队列<\/label>/);
+  assert.match(
+    block,
+    /<label class="pc-rlab" for="pc-fid1-flag" title="撤田腾队列">撤田腾队列<\/label>/,
+  );
   assert.match(block, /<input type="checkbox" id="pc-fid1-flag" class="pc-fchk"/);
   assert.match(block, /<div class="pc-rnghint">行军队列不足时撤回下田采集行军<\/div>/);
   assert.ok(!block.includes('pc-frow'));
@@ -185,7 +188,10 @@ test('number/select hint：fd.hint 时套 .pc-hintwrap 整行说明（与 checkb
     'fid1',
   );
   assert.match(hinted, /^<div class="pc-hintwrap"><div class="pc-row">/);
-  assert.match(hinted, /<label class="pc-rlab" for="pc-fid1-m">组队超时（分钟）<\/label>/);
+  assert.match(
+    hinted,
+    /<label class="pc-rlab" for="pc-fid1-m" title="组队超时（分钟）">组队超时（分钟）<\/label>/,
+  );
   assert.match(hinted, /<div class="pc-rnghint">到点放弃点名回池<\/div><\/div>$/);
   const plain = numberType.render(null, { key: 'm', label: '数量', min: 0 }, { m: 1 }, 'fid1');
   assert.match(plain, /^<div class="pc-row">/);
@@ -212,7 +218,7 @@ test('number/select hint：fd.hint 时套 .pc-hintwrap 整行说明（与 checkb
     'fid1',
   );
   assert.match(selPlain, /^<div class="pc-row">/);
-  assert.match(selPlain, /<label class="pc-rlab" for="pc-fid1-s">方式<\/label>/);
+  assert.match(selPlain, /<label class="pc-rlab" for="pc-fid1-s" title="方式">方式<\/label>/);
   assert.ok(!selPlain.includes('pc-hintwrap'));
 });
 
@@ -2210,7 +2216,7 @@ test('dynlist sortable 组合档（addNoun）：≡柄+🗑 行（无 ☑）+「
   const html = buildFieldsHTML('ft-dladd', f);
   assert.match(html, /pc-dlist-n">共 2 项</);
   assert.match(html, /pc-dlist-grip/);
-  assert.match(html, /aria-label="移除「物品1」"><svg/);
+  assert.match(html, /aria-label="删除「物品1」"><svg/);
   assert.doesNotMatch(html, /pc-dlist-ck/);
   assert.match(html, /class="pc-dlist-add"[^>]*>＋ 添加物品/);
   assert.match(html, /aria-label="添加目标物品"/);
@@ -2355,7 +2361,7 @@ test('dynlist 复杂档走 module：摘要行「名 …… 值 ✎ 🗑」+ 表�
   assert.match(html, /<button type="button" class="pc-dlact" aria-label="编辑「铁矿」"><svg /); // 行尾铅笔=原生按钮（批次B 唯一编辑入口）
   assert.match(html, /aria-label="删除「铁矿」"><svg /); // 行尾垃圾桶（批次6 替换 ×）
   assert.match(html, /class="pc-dlchip on" aria-pressed="true" data-fk="type" data-fv="1">铁</);
-  assert.match(html, /<select class="pc-fsel" data-fk="level"/);
+  assert.match(html, /<select class="pc-fsel" id="pc-dlf-level" data-fk="level"/);
   assert.match(html, /<option value="5" selected>5级/);
   assert.match(html, /class="pc-dl-cancel">取消/);
   assert.match(html, /class="pc-dl-add">＋ 添加规则/);
@@ -2499,9 +2505,9 @@ test('dynlist uid 档渲染：UID 主体行 + rowCheck 勾选灰显 + kind:uid/t
   assert.match(html, /pc-dlist-row pc-dl-sum pc-dlist-off/);
   assert.match(
     html,
-    /class="pc-dlinput pc-dluid" inputmode="numeric" maxlength="20" autocomplete="off" data-fk="uid"/,
+    /class="pc-dlinput pc-dluid" id="pc-dlf-uid" inputmode="numeric" maxlength="20" autocomplete="off" data-fk="uid"/,
   );
-  assert.match(html, /class="pc-dlinput" autocomplete="off" data-fk="name"/);
+  assert.match(html, /class="pc-dlinput" id="pc-dlf-name" autocomplete="off" data-fk="name"/);
   assert.match(html, /昵称备注/);
   configs['ft-dluid'] = {
     friends: [
@@ -2714,7 +2720,7 @@ test('itemlist pickMode 装配：弹层点候选即登记 {on:1} 追加序尾并
   box.__pcIlOps({
     closest: (sel) =>
       sel === '.pc-dlist-item'
-        ? { dataset: { did: 'b' }, classList: { contains: () => false } }
+        ? { dataset: { did: 'b' }, classList: { contains: () => false }, querySelector: () => null }
         : null,
   });
   assert.deepEqual(configs['ft-ilev'].pick.b, { on: 1 });
@@ -3523,7 +3529,7 @@ test('dockslots 图标与详情：序号角标、圆形 ×、无更换；选中�
   assert.match(html, /class="pc-dnum">1</);
   assert.match(html, /class="pc-dnum">2</);
   assert.match(html, /class="pc-dxdot"/);
-  assert.match(html, /aria-label="移除「猛虎机甲」"/);
+  assert.match(html, /aria-label="删除「猛虎机甲」"/);
   assert.equal(html.includes('更换'), false);
   // 选中槽详情：名称/类型/等级/序号 + 机甲状态；兵种槽不在详情里
   assert.match(html, /class="pc-dname">猛虎机甲</);
@@ -3735,6 +3741,6 @@ test('dockslots 分组卡片：一组一行、组内独立编号、添加落到�
     },
   );
   assert.match(solo, /class="pc-dgroup" data-gid="g1"/);
-  assert.match(solo, /data-gact="up" title="上移分组" disabled/);
+  assert.match(solo, /data-gact="up" title="上移分组" aria-label="上移分组" disabled/);
   assert.match(solo, /data-gact="del" title="删除分组（槽移到首个分组）" disabled/);
 });
