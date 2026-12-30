@@ -39,9 +39,25 @@ export async function mountTheme(panel, btn) {
       ? window.matchMedia('(prefers-color-scheme: light)')
       : null;
 
+  /** 主题切换瞬间抑制全部过渡（批次D：否则深浅色所有 color/background 过渡齐发、整屏拖影）：注入 transition:none → 强制刷新 → 双 rAF 移除 */
+  function suppressTransitions() {
+    const root = typeof panel.getRootNode === 'function' ? panel.getRootNode() : null;
+    if (!root || !root.createElement) return;
+    const st = root.createElement('style');
+    st.textContent = '.pc-panel,.pc-panel *{transition:none !important;}';
+    if (!root.head) return;
+    root.head.appendChild(st);
+    void panel.offsetHeight; // 强制样式落地，确保 data-theme 切换不走过渡
+    const done = () => st.remove();
+    if (typeof requestAnimationFrame === 'function')
+      requestAnimationFrame(() => requestAnimationFrame(done));
+    else setTimeout(done, 32);
+  }
+
   /** 解析偏好并在面板根上落 data-theme，同时同步按钮图标与说明 */
   function apply() {
     const resolved = pref === 'auto' ? (mql && mql.matches ? 'light' : 'dark') : pref;
+    if (panel.dataset.theme && panel.dataset.theme !== resolved) suppressTransitions();
     panel.dataset.theme = resolved;
     btn.innerHTML = ICONS[pref];
     const cur = pref === 'auto' ? `（当前${resolved === 'light' ? '浅色' : '深色'}）` : '';
