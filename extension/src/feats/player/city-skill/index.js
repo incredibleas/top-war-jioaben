@@ -35,7 +35,9 @@
  * 调度由 core/cycle.js 提供单飞闸门与异常 fallback（tick 内部 1752/1753 均已自内堆异常，cycle 仅作为防御兼停摆护栏）；
  *   pause 后 alive()=false，cycle 自然停摆，resume 时 run 重新 kick。
  *
- * 生命周期由 reactor 托管：install/configure/run 三个钩子，places 门控限定 base/world（Home/NWorldMap），战斗态暂停。
+ * 生命周期由 reactor 托管：install/configure/run 三个钩子，places 门控限定 base/world（Home/NWorldMap），战斗态暂停；
+ *   kinds 含 kvk（2026-12-30）：KVK 赛季图照常自动释放。与战备坞城皮技能槽（cross、手动点按）双入口已核对——
+ *   一自动一手动，冷却同源 1752/1753 应答且服务端裁决，送礼形态（skill_type 7）战备坞不覆盖，无顶掉冲突。
  */
 import { sleep } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
@@ -405,7 +407,7 @@ function run(ctx) {
 }
 
 /**
- * 向 reactor 注册本功能说明书：places 限定 base/world（Home/NWorldMap），战斗态暂停（offInCombat）。
+ * 向 reactor 注册本功能说明书：places 限定 base/world（Home/NWorldMap），kinds 含 KVK 赛季，战斗态暂停（offInCombat）。
  */
 reactor.register({
   id: 'citySkill',
@@ -413,7 +415,7 @@ reactor.register({
   storageKey: 'pocketcc.feat.citySkill',
   symbols: ['dataCenter'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  kinds: ['homeland', 'kvk'],
   offInCombat: true,
   defaults: {
     enabled: false,

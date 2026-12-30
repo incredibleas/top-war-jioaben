@@ -378,12 +378,15 @@ if (cmdName === 'sessions') {
   let msWin = null;
   if (st && st.isDirectory()) {
     files = logSegments(dir, hourPrefix);
-  } else if (st && /^(?:dashcam-log-)?\d{8}(T\d{2})?(-\d{2})?\.ndjson$/.test(path.basename(abs))) {
+  } else if (
+    st &&
+    /^(?:dashcam-log-)?\d{8}(T\d{2})?(-\d{2})?\.ndjson(\.gz)?$/.test(path.basename(abs))
+  ) {
     files = [abs];
     dir = path.dirname(abs);
   } else if (st) {
     // 报文会话文件 → 同目录 dashcam-rec-index.ndjson 查 logRef（软引用配对，业务窗口在报文侧）
-    const base = path.basename(abs).replace(/\.ndjson$/, '');
+    const base = path.basename(abs).replace(/\.ndjson(\.gz)?$/, '');
     const indexPath = path.join(path.dirname(abs), 'dashcam-rec-index.ndjson');
     let ref = null;
     if (fs.existsSync(indexPath)) {

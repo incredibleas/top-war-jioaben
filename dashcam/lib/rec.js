@@ -7,13 +7,27 @@
  * 红线：本模块只认报文格式，**不 import extension 侧任何业务常量**——
  *   cmd→语义由调用方（CLI 参数 / 上层脚本）决定；信封拆包做成通用形态而非按 cmd 分支。
  */
-import { createReadStream, readdirSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { createGunzip } from 'node:zlib';
 
-/** 流式逐行解析；坏行静默跳过（录制里偶发截断行）。 */
+/**
+ * 流式逐行解析；坏行静默跳过（录制里偶发截断行）。
+ * 归档兼容：`.ndjson.gz` 直接解压读取；传 `.ndjson` 但文件已被归档只剩 `.gz` 时自动回退。
+ */
 export async function* entries(file) {
-  const rl = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+  const raw = String(file);
+  let src = raw;
+  let gz = false;
+  if (/\.ndjson\.gz$/.test(raw)) {
+    gz = true;
+  } else if (/\.ndjson$/.test(raw) && !existsSync(raw) && existsSync(raw + '.gz')) {
+    src = raw + '.gz';
+    gz = true;
+  }
+  const input = gz ? createReadStream(src).pipe(createGunzip()) : createReadStream(src);
+  const rl = createInterface({ input, crlfDelay: Infinity });
   for await (const line of rl) {
     if (!line) continue;
     let o;
@@ -109,6 +123,7 @@ export function trimJson(o, max = 160) {
 /**
  * 日志段选段（store/log/<uid>/ 命名属本工程落盘格式）：
  *   现规范带 dashcam-log- 前缀、按天轮转 dashcam-log-YYYYMMDD[-NN].ndjson（如 dashcam-log-20261104 / -20261104-01）；
+ *   已归档段为同名 .ndjson.gz（与服务端自动归档对应，entries() 会透明解压）；
  *   历史两种形态仍兼容读取，历史数据不丢：
  *     无前缀按天 YYYYMMDD[-NN].ndjson（如 20261104）；
  *     无前缀按小时 YYYYMMDDTHH[-NN].ndjson（如 20261104T17）。
@@ -125,9 +140,9 @@ export function logSegments(dir, prefix) {
   } catch {
     return [];
   }
-  // 剥离 dashcam-log- 前缀后提取时间键（兼容无前缀旧文件），再判 prefix 与排序
+  // 剥离 dashcam-log- 前缀后提取时间键（兼容无前缀旧文件与 .gz 归档段），再判 prefix 与排序
   const key = (n) => {
-    const m = /^(?:dashcam-log-)?(\d{8}(?:T\d{2})?)(?:-(\d{2}))?\.ndjson$/.exec(n);
+    const m = /^(?:dashcam-log-)?(\d{8}(?:T\d{2})?)(?:-(\d{2}))?\.ndjson(\.gz)?$/.exec(n);
     return m ? { t: m[1], seq: m[2] === undefined ? -1 : Number(m[2]) } : null;
   };
   return names

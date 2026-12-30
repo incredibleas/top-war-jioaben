@@ -88,7 +88,7 @@ pocketcc-dashcam-cli --apply-update <plan.json>   （内部更新助手入口）
 | `serve`                              | 前台运行接收服务。`Ctrl+C` / `SIGINT` / `SIGTERM` 优雅退出并定稿活动会话。后台在启动 15 秒后检查更新、此后每 12 小时检查一次，发现新版会下载校验并暂存；优雅退出时由更新助手替换。 |
 | `status [--json]`                    | 探测健康检查接口。服务在跑退出码 `0`；未运行或端口被其他服务占用退出码 `1`（`--json` 便于脚本读取，含 `running`、`url`、`port`、`out`、`activeSessions`、`configPath`）。 |
 | `config show [--json]`               | 查看配置文件路径、生效数据目录与全部配置项。                                                                                                                             |
-| `config set <key> <value>`           | 修改配置并写回 `config.json`：`port`、`out-dir`（传 `-` 恢复默认目录）、`log-max-seg-mb`、`auto-start`、`auto-receive`。运行中的服务需重启后生效。                         |
+| `config set <key> <value>`           | 修改配置并写回 `config.json`：`port`、`out-dir`（传 `-` 恢复默认目录）、`log-max-seg-mb`、`auto-start`、`auto-receive`、`archive-days`（1–3650）、`archive-enabled`（`true`/`false`）。运行中的服务需重启后生效。          |
 | `update check [--json]`              | 按当前构建通道/目标平台读取 OSS 清单并验签，输出 `available` / `upToDate` / `unsupported`。                                                                              |
 | `update download [--json]`           | 下载、校验并解压暂存更新，生成 `plan.json`。                                                                                                                             |
 | `update apply [--json]`              | 拉起更新助手，在当前进程退出后替换可执行文件；**不自动重启**服务。请先停止 `serve` 再执行，之后重新启动。                                                                 |
@@ -139,6 +139,8 @@ pocketcc-dashcam-cli --config /etc/dashcam/config.json config set port 17391
   "logMaxSegMb": 32,
   "autoStart": false,
   "autoReceive": true,
+  "archiveEnabled": true,
+  "archiveDays": 3,
   "updateDismissed": ""
 }
 ```
@@ -150,6 +152,8 @@ pocketcc-dashcam-cli --config /etc/dashcam/config.json config set port 17391
 | `logMaxSegMb`     | `32`    | 日志单段上限（MB，1–1024），超限滚下一序号段                                                   |
 | `autoStart`       | `false` | 托盘程序开机自启（由桌面程序同步到系统自启项）                                                 |
 | `autoReceive`     | `true`  | 托盘程序启动时自动启动接收服务                                                                 |
+| `archiveEnabled`  | `true`  | 自动归档开关（见「自动归档」小节；CLI `config set` 改后需重启，托盘面板即时生效）              |
+| `archiveDays`     | `3`     | 定稿超过该天数的 `.ndjson` 自动压缩为同名 `.gz`（1–3650，非法值回退 3）                        |
 | `updateDismissed` | `""`    | 托盘面板已忽略提醒的更新身份（仅隐藏该版本的提醒，不阻止退出时应用已就绪更新）                 |
 
 配置文件缺失时使用默认值；解析失败或读取失败会打印告警并回退默认值。保存采用临时文件 + 原子重命名。
@@ -248,6 +252,22 @@ store/log/<uid>/dashcam-log-<YYYYMMDD>[-NN].ndjson
 > `file` / `logRef.dir` 均为相对数据目录（store 根）的路径：录制在 `rec/<uid>/…`，日志在 `log/<uid>/…`。
 >
 > `end` / `durMs` 取的是**服务端最后一批到达时刻**（`session.lastSeen`），不是末条报文的 `ts`——空闲兜底定稿时两者会差出一个静默期，跨源对时请以报文行的 `ts` 为准。
+
+## 自动归档（.ndjson.gz）
+
+接收服务内置归档线程：启动 30 秒后首扫，此后每小时扫描一次（配置变更后 5 秒内重扫）。凡**文件名日期**（= 内容所属日）距今达到 `archiveDays`（默认 3）的 `.ndjson` 定稿文件，会被压缩为同目录同名 `.gz` 后删除原文件：
+
+```
+store/rec/<uid>/dashcam-rec-20261104T093000-打钱.ndjson
+  → dashcam-rec-20261104T093000-打钱.ndjson.gz
+store/log/<uid>/dashcam-log-20261104.ndjson
+  → dashcam-log-20261104.ndjson.gz
+```
+
+- **安全边界**：进行中的 `.part.ndjson`、索引 `dashcam-rec-index.ndjson` 永不归档；压缩先写临时文件并完整回读校验（CRC + 字节数）后才原子重命名、再删原文件；若压缩结果不小于原文件则放弃归档保留原文件；任何失败都保留原文件为权威数据。
+- **分析透明**：`cli.js` / `lib/rec.js` 直接读取 `.ndjson.gz`；传入 `.ndjson` 但只剩 `.gz` 时自动回退解压，`logSegments` 也收录 `.gz` 段——归档对分析无感，历史数据不丢。
+- **关闭与缩减**：`archiveEnabled=false` 或 `archiveDays` 调大只停止新归档，已归档的 `.gz` 保留不动。托盘面板改这两项即时生效（运行中服务 5 秒内重扫）；CLI `config set` 只写配置，需重启 `serve`。
+- **手工解包**：如需把某份 `.gz` 还原为 `.ndjson`，`gunzip -k` 即可；注意 `repair-store.js` 的定稿命名冲突检测不感知 `.gz`，同名 `.ndjson` 已归档时它会另起 `-NN` 序号，属安全方向（不覆盖、只多序号）。
 
 ## 落盘格式
 

@@ -78,6 +78,8 @@ fn run() {
             set_out_dir,
             set_auto_start,
             set_auto_receive,
+            set_archive_enabled,
+            set_archive_days,
             open_dir,
             pick_directory,
             check_update,
@@ -168,6 +170,28 @@ fn set_auto_receive(
     state.set_auto_receive(enabled)?;
     tray::refresh(&app);
     Ok(enabled)
+}
+
+#[tauri::command]
+fn set_archive_enabled(
+    app: AppHandle,
+    state: State<'_, Arc<Runtime>>,
+    enabled: bool,
+) -> Result<bool, String> {
+    state.set_archive_enabled(enabled)?;
+    tray::refresh(&app);
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn set_archive_days(
+    app: AppHandle,
+    state: State<'_, Arc<Runtime>>,
+    days: u32,
+) -> Result<u32, String> {
+    state.set_archive_days(days)?;
+    tray::refresh(&app);
+    Ok(days)
 }
 
 #[tauri::command]
