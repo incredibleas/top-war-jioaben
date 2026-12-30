@@ -34,10 +34,12 @@ function multiOptsInnerHTML(selected, fd, cfg) {
     `<button class="pc-moptnone" type="button">清空</button></span>` +
     `</div>`;
   const hint = fd.hint ? `<div class="pc-rnghint">${escAttr(fd.hint)}</div>` : '';
+  // 达上限回弹的可见解释（批次D-7）：refresh 重刷后此行即时出现，勾选不再「被无声吞掉」
+  const capMsg = full ? `<div class="pc-rnghint">最多选 ${cap} 项，先取消一项再选</div>` : '';
 
   // 矩阵布局：带行列头的 grid
   if (fd.matrix && Array.isArray(fd.matrix.cols) && Array.isArray(fd.matrix.rows)) {
-    return top + matrixInnerHTML(opts, sel, full, fd.matrix) + hint;
+    return top + matrixInnerHTML(opts, sel, full, fd.matrix) + capMsg + hint;
   }
 
   // 平铺布局（原有）
@@ -66,6 +68,7 @@ function multiOptsInnerHTML(selected, fd, cfg) {
   return (
     top +
     `<div class="pc-moptgrid${fd.chips ? ' pc-moptgridchips' : ''}"${gridStyle ? ` style="${gridStyle}"` : ''}>${cells || '<div class="pc-rnghint">暂无可选项</div>'}</div>` +
+    capMsg +
     hint
   );
 }

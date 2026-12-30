@@ -9,7 +9,7 @@
  *
  * 依赖面 = dom（escAttr/findFieldDescriptor）+ row-drag（attachRowDrag）+ registry（configs/findFeature）+ ctx。
  */
-import { escAttr, findFieldDescriptor } from '../dom.js';
+import { escAttr, findFieldDescriptor, srAnnounce } from '../dom.js';
 import { configs, findFeature } from '../../registry.js';
 import { attachRowDrag } from './row-drag.js';
 
@@ -125,7 +125,7 @@ function ilModel(items, state, fd, order, cfgForSummary, fid) {
     const rowOff = pickOff && !ch2 ? !on : pickOff ? !ch2On : ch2 ? !on && !ch2On : !on;
     const mainChk = pickMode
       ? `<span class="pc-ichklbl pc-ichkpush">` +
-        `<button type="button" class="pc-rmv pc-idel" data-ik="${escAttr(key)}" aria-label="移除「${escAttr(label)}」">×</button>` +
+        `<button type="button" class="pc-rmv pc-idel" data-ik="${escAttr(key)}" aria-label="删除「${escAttr(label)}」">×</button>` +
         `<span></span></span>`
       : `<label class="pc-ichklbl pc-ichkpush" title="${pickOff ? '该物品无掉落来源，不可拾取' : escAttr((fd && fd.chkTitle) || '是否自动拾取')}">` +
         `<input type="checkbox" class="pc-ichk" data-ik="${escAttr(key)}" aria-label="${escAttr(label)}：${escAttr((fd && fd.chkTitle) || '是否自动拾取')}"${on && !pickOff ? ' checked' : ''}${pickOff ? ' disabled' : ''}>` +
@@ -145,11 +145,12 @@ function ilModel(items, state, fd, order, cfgForSummary, fid) {
       ? `<input type="number" class="pc-imax${maxCol ? ' pc-imaxcap' : ''}" data-ik="${escAttr(key)}" min="0" step="1"` +
         (cap > 0 ? ` max="${cap}" data-cap="${cap}"` : '') +
         ` value="${num > 0 ? num : ''}" placeholder="${cap > 0 ? cap : (fd && (fd.numPlaceholder || fd.maxPlaceholder)) || '无上限'}"` +
+        ` aria-label="${escAttr(label)}：目标数量"` +
         ` title="${escAttr(
           (fd && (fd.numTitle || fd.maxTitle)) ||
             (cap > 0
-              ? '目标持有量，0=补/拾到上限 ' + cap + '（超出会被自动修正）'
-              : '目标持有量，0=无上限'),
+              ? '目标持有量，留空 = 补/拾到上限 ' + cap + '（超出会被自动修正）'
+              : '目标持有量，留空 = 无上限'),
         )}">`
       : '';
     // 只读已抢列（值每次渲染现取，数据变化由 refreshTexts 就地回写，与 stockText 同通路）
@@ -252,7 +253,7 @@ function itemListInnerHTML(items, state, fd, order, cfgForSummary, fid) {
           : '取消勾选=不抢；红色数字 = 单件钻石价'
         : hideNumCol
           ? '取消勾选=不拾'
-          : '取消勾选=不拾；数字=背包上限，0=无上限；超出游戏携带上限会被自动修正');
+          : '取消勾选=不拾；数字=背包上限，留空 = 无上限；超出游戏携带上限会被自动修正');
   const nounLabel = fd.label || '物品';
   // 弹层 id 与 dynlist 同一命名域（fid+key 唯一；两种类型不会共用同一 fid+key）
   const popId = 'pc-ilpop-' + String(fid || '') + '-' + String((fd && fd.key) || '');
@@ -473,11 +474,17 @@ function mountItemList(box, ctx) {
           if (order && order.map(String).indexOf(k) < 0) order.push(k);
           refreshAdded();
           commit();
+          srAnnounce(
+            box,
+            `已添加「${((item.querySelector('.pc-dlinm') || {}).textContent || '').trim()}」`,
+          );
         }
       };
       box.querySelectorAll('.pc-idel').forEach((btn) => {
         btn.addEventListener('click', () => {
           const k = btn.dataset.ik;
+          const rowEl = btn.closest('.pc-irow');
+          const nm = ((rowEl && rowEl.querySelector('.pc-iname')) || {}).textContent || k;
           delete state[k];
           if (order) {
             for (let i = order.length - 1; i >= 0; i--) {
@@ -486,6 +493,7 @@ function mountItemList(box, ctx) {
           }
           rerender();
           commit();
+          srAnnounce(box, `已删除「${String(nm).trim()}」`);
         });
       });
     }

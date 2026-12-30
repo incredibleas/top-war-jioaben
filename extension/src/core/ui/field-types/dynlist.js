@@ -30,7 +30,7 @@
  *   q = { arr, idx, draft }（编辑行下标与当前草稿，供互斥/联动候选计算）。
  *   依赖面 = dom + registry + picklist(fullPool/nameOf) + row-drag(attachRowDrag) + uid-core(lookupPlayerName/uidFormFields)。
  */
-import { escAttr, findFieldDescriptor } from '../dom.js';
+import { escAttr, findFieldDescriptor, srAnnounce } from '../dom.js';
 import { configs, findFeature } from '../../registry.js';
 import { fullPool, nameOf } from './picklist.js';
 import { attachRowDrag } from './row-drag.js';
@@ -52,6 +52,9 @@ const DL_X = '.pc-dlist-px';
 const SROW = '.pc-dlist-srow';
 /** 复杂档摘要行（✎ 按钮=唯一编辑入口，批次B） */
 const CSUM = '.pc-dl-sum';
+/** 弹层打开后的首个落焦控件（批次D-10）：表单输入 → 候选项 → 底栏按钮；跳过页头 × 与勾选框 */
+const DL_FIRST_FOCUS =
+  '.pc-dlform input:not([type="checkbox"]),.pc-dlform select,.pc-dlchip,.pc-dlist-item,.pc-dlfoot button:not([disabled])';
 /** 行尾图标（feather 风格描边、currentColor 随主题；14px 视觉 + 20px 钮位，命中经 ::before 补到 24px，编辑/删除视觉间距 10px） */
 const ICON_EDIT =
   '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
@@ -77,7 +80,7 @@ function rowsHTML(fd, c, arr) {
       return (
         `<div class="pc-dlist-row" data-dkey="${escAttr(String(id))}">` +
         `<span class="pc-dlname">${escAttr(nm)}</span>` +
-        `<button type="button" class="pc-dlist-x" aria-label="移除「${escAttr(nm)}」">${ICON_DEL}</button>` +
+        `<button type="button" class="pc-dlist-x" aria-label="删除「${escAttr(nm)}」">${ICON_DEL}</button>` +
         `</div>`
       );
     })
@@ -110,7 +113,7 @@ function sortRowsHTML(fd, c, arr) {
         ? `<input type="checkbox" class="pc-dlist-ck" data-dc="${escAttr(String(id))}" aria-label="启用「${escAttr(nm)}」"${isOff ? '' : ' checked'}>`
         : '';
       const del = fd.addNoun
-        ? `<button type="button" class="pc-dlist-x" aria-label="移除「${escAttr(nm)}」">${ICON_DEL}</button>`
+        ? `<button type="button" class="pc-dlist-x" aria-label="删除「${escAttr(nm)}」">${ICON_DEL}</button>`
         : '';
       return (
         `<div class="pc-dlist-row ${SROW.slice(1)}${isOff ? ' pc-dlist-off' : ''}" data-dkey="${escAttr(String(id))}" tabindex="0">` +
@@ -332,7 +335,7 @@ function complexRowsHTML(fd, c, arr) {
       return (
         `<div class="pc-dlist-row pc-dl-sum${two ? ' pc-dl-sum2' : ''}${off ? ' pc-dlist-off' : ''}" data-didx="${i}">` +
         chk +
-        `<span class="pc-dlname">${escAttr(s.name)}</span>` +
+        `<span class="pc-dlname" title="${escAttr(s.name)}">${escAttr(s.name)}</span>` +
         (s.badge ? `<span class="pc-dlbadge">${escAttr(s.badge)}</span>` : '') +
         (two ? '' : `<span class="pc-dlval" title="${escAttr(s.val)}">${escAttr(s.val)}</span>`) +
         `<button type="button" class="pc-dlact" aria-label="编辑「${escAttr(s.name)}」">${ICON_EDIT}</button>` +
@@ -346,7 +349,9 @@ function complexRowsHTML(fd, c, arr) {
 
 /** 复杂档单个表单字段：chips 单选 / multichips 多选胶囊（≤8 短名枚举，§2.2）、select 原生下拉（长候选/互斥置灰）、check 布尔勾选行、text 自由文本、uid 数字 UID（失焦反查昵称回显） */
 function formFieldHTML(f2, draft, c, q) {
-  const label = `<span class="pc-dlflab">${escAttr(f2.label || '')}</span>`;
+  // 批次D-9：真实 <label for> 绑定控件，替换 title-as-name（title 不可靠、hover-only、读屏忽略）
+  const ctrlId = 'pc-dlf-' + escAttr(f2.key);
+  const label = `<label class="pc-dlflab" for="${ctrlId}">${escAttr(f2.label || '')}</label>`;
   const opts = formOptions(f2, c, q);
   const cur = draft[f2.key];
   if (f2.kind === 'select') {
@@ -359,7 +364,7 @@ function formFieldHTML(f2, draft, c, q) {
         return `<option value="${escAttr(String(o.value))}"${sel ? ' selected' : ''}${dis}${title}>${escAttr(String(o.label))}</option>`;
       })
       .join('');
-    return `<div class="pc-dlfrow">${label}<select class="pc-fsel" data-fk="${escAttr(f2.key)}" title="${escAttr(f2.label || '')}">${html}</select></div>`;
+    return `<div class="pc-dlfrow">${label}<select class="pc-fsel" id="${ctrlId}" data-fk="${escAttr(f2.key)}">${html}</select></div>`;
   }
   if (f2.kind === 'text' || f2.kind === 'uid') {
     const v = cur == null ? '' : String(cur);
@@ -373,14 +378,14 @@ function formFieldHTML(f2, draft, c, q) {
         ? `<span class="pc-dluidhint" data-uhint="${escAttr(f2.key)}"${draft._lk ? '' : ' hidden'}>${escAttr(String(draft._lk || ''))}</span>`
         : '';
     return (
-      `<div class="pc-dlfrow">${label}<input type="text" class="${cls}"${im} data-fk="${escAttr(f2.key)}" value="${escAttr(v)}"` +
-      ` placeholder="${escAttr(String(f2.placeholder || ''))}" title="${escAttr(String(f2.title || f2.label || ''))}">${hint}</div>`
+      `<div class="pc-dlfrow">${label}<input type="text" class="${cls}" id="${ctrlId}"${im} data-fk="${escAttr(f2.key)}" value="${escAttr(v)}"` +
+      ` placeholder="${escAttr(String(f2.placeholder || ''))}"${f2.title ? ` title="${escAttr(String(f2.title))}"` : ''}>${hint}</div>`
     );
   }
   if (f2.kind === 'check') {
     const text = String(f2.text || f2.label || '');
     return (
-      `<div class="pc-dlfrow">${label}<label class="pc-dlcheck" title="${escAttr(String(f2.title || ''))}">` +
+      `<div class="pc-dlfrow"><span class="pc-dlflab">${escAttr(f2.label || '')}</span><label class="pc-dlcheck" title="${escAttr(String(f2.title || ''))}">` +
       `<input type="checkbox" data-fk="${escAttr(f2.key)}"${cur ? ' checked' : ''}><span>${escAttr(text)}</span></label></div>`
     );
   }
@@ -398,7 +403,11 @@ function formFieldHTML(f2, draft, c, q) {
       return `<button type="button" class="pc-dlchip${on ? ' on' : ''}"${dis}${title} aria-pressed="${on}" data-fk="${escAttr(f2.key)}" data-fv="${escAttr(String(o.value))}">${escAttr(String(o.label))}</button>`;
     })
     .join('');
-  return `<div class="pc-dlfrow">${label}<span class="pc-dlchips">${chips}</span></div>`;
+  // chips 是一组按钮，非单个控件：span label + role=group aria-label 承载整组名（label[for] 不适用按钮组）
+  return (
+    `<div class="pc-dlfrow"><span class="pc-dlflab">${escAttr(f2.label || '')}</span>` +
+    `<span class="pc-dlchips" role="group" aria-label="${escAttr(f2.label || '')}">${chips}</span></div>`
+  );
 }
 
 /** 复杂档弹层主体：fd.form 逐字段渲染（草稿驱动，改动只回写 draft，保存才落 arr） */
@@ -448,7 +457,7 @@ function complexInnerHTML(fd, c, arr, popId) {
       atMax ? ' disabled title="已达上限 ' + max + ' 项，先删除再加"' : ''
     }>＋ 添加${escAttr(noun)}</button>` +
     `<div class="pc-dlist-pop" id="${escAttr(popId)}" popover="auto" role="dialog" aria-label="添加${escAttr(label)}">` +
-    `<div class="pc-dlist-hd"><span>添加${escAttr(label)}</span><button type="button" class="pc-dlist-px" popovertarget="${escAttr(popId)}" popovertargetaction="hide" aria-label="关闭">×</button></div>` +
+    `<div class="pc-dlist-hd"><span>添加${escAttr(label)}</span><button type="button" class="pc-dlist-px" popovertarget="${escAttr(popId)}" popovertargetaction="hide" aria-label="取消添加">×</button></div>` +
     `<div class="pc-dlist-bd">${formBodyHTML(fd, c, draft, { arr, idx: -1, draft })}</div>` +
     complexFootHTML(false, noun) +
     '</div>';
@@ -525,7 +534,10 @@ function mountDList(box, ctx) {
     if (el.closest(DL_X)) {
       box.classList.remove(OPEN_CLS);
       const a = box.querySelector(DL_ADD);
-      if (a) a.setAttribute(ARIA_EXP, 'false');
+      if (a) {
+        a.setAttribute(ARIA_EXP, 'false');
+        if (a.focus) a.focus(); // 降级档焦点归还（主路径由 toggle 监听归还，批次D-10）
+      }
       return;
     }
     const del = el.closest('.pc-dlist-x');
@@ -538,6 +550,7 @@ function mountDList(box, ctx) {
       }
       update();
       ctx.commit();
+      srAnnounce(box, `已删除「${nameOf(fd, k)}」，共 ${arr.length} 项`);
       return;
     }
     const more = el.closest('.pc-dlist-more');
@@ -559,6 +572,7 @@ function mountDList(box, ctx) {
       valByStr.set(k, orig);
       update();
       ctx.commit();
+      srAnnounce(box, `已添加「${nameOf(fd, orig)}」，共 ${arr.length} 项`);
     }
   };
 }
@@ -734,7 +748,10 @@ function mountSortMode(box, ctx, f, fd, c, fid) {
       if (el.closest(DL_X)) {
         box.classList.remove(OPEN_CLS);
         const a = box.querySelector(DL_ADD);
-        if (a) a.setAttribute(ARIA_EXP, 'false');
+        if (a) {
+          a.setAttribute(ARIA_EXP, 'false');
+          if (a.focus) a.focus(); // 降级档焦点归还（主路径由 toggle 监听归还，批次D-10）
+        }
         return;
       }
       const del = el.closest('.pc-dlist-x');
@@ -819,6 +836,8 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
     const hd = pop.querySelector('.pc-dlist-hd > span');
     if (hd) hd.outerHTML = `<span>${title}</span>`;
     pop.setAttribute('aria-label', editIdx >= 0 ? `编辑${label}` : `添加${label}`);
+    const px = pop.querySelector(DL_X);
+    if (px) px.setAttribute('aria-label', editIdx >= 0 ? '取消编辑' : '取消添加');
     const bd = pop.querySelector(DL_BD);
     if (bd) bd.innerHTML = formBodyHTML(fd, c, draft, qNow());
     const foot = pop.querySelector('.pc-dlfoot');
@@ -836,7 +855,13 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
       box.classList.remove(OPEN_CLS);
     }
     const a = box.querySelector(DL_ADD);
-    if (a) a.setAttribute(ARIA_EXP, 'false');
+    if (a) {
+      a.setAttribute(ARIA_EXP, 'false');
+      const aeNode = box.getRootNode ? box.getRootNode() : document;
+      const ae = aeNode && aeNode.activeElement;
+      const popEl = box.querySelector(DL_POP);
+      if (ae && popEl && popEl.contains && popEl.contains(ae) && a.focus) a.focus(); // 降级档焦点归还（批次D-10）
+    }
     editIdx = -1;
     draft = newDraft(fd, c, -1, arr);
   };
@@ -898,7 +923,8 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
       return;
     }
     const row = finalizeDraft(draft);
-    if (editIdx >= 0 && editIdx < arr.length) arr[editIdx] = row;
+    const wasEdit = editIdx >= 0 && editIdx < arr.length;
+    if (wasEdit) arr[editIdx] = row;
     else {
       const max = Number(fd.max) > 0 ? Number(fd.max) : 0;
       if (max > 0 && arr.length >= max) {
@@ -911,6 +937,10 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
     closePop();
     rerenderRows();
     ctx.commit();
+    srAnnounce(
+      box,
+      `${wasEdit ? '已保存' : '已添加'}「${row.name || row.type || ''}」，共 ${arr.length} 条`,
+    );
   };
   /** 表单控件取值 → draft（option 原值保数字类型，脱表值原样存字符串；multichips 按成员增删、保持声明序无关的原序追加） */
   const setDraftValue = (key, raw) => {
@@ -976,10 +1006,12 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
       return;
     }
     if (el.closest('.pc-dl-del')) {
+      const nm0 = editIdx >= 0 ? complexSummary(fd, arr[editIdx] || {}, c).name : '';
       if (editIdx >= 0 && editIdx < arr.length) arr.splice(editIdx, 1);
       closePop();
       rerenderRows();
       ctx.commit();
+      srAnnounce(box, `已删除「${nm0}」，共 ${arr.length} 条`);
       return;
     }
     if (el.closest('.pc-dl-add') || el.closest('.pc-dl-save')) {
@@ -998,9 +1030,11 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
     if (del) {
       const row = del.closest(CSUM);
       if (!row) return;
+      const nm0 = (row.querySelector('.pc-dlname') || {}).textContent || '';
       arr.splice(Number(row.dataset.didx), 1);
       rerenderRows();
       ctx.commit();
+      srAnnounce(box, `已删除「${nm0}」，共 ${arr.length} 条`);
       return;
     }
     // 批次B：编辑入口收窄到 ✎ 钮（整行点击路径退役）
@@ -1192,6 +1226,21 @@ function mountDListPop(panel, log) {
         root.classList.toggle(OPEN_CLS, open);
         const a = root.querySelector(DL_ADD);
         if (a) a.setAttribute(ARIA_EXP, String(open));
+        // 焦点进出（批次D-10）：开→移入首个控件（读屏/键盘跟得上 top-layer），关→仅当焦点仍悬空/滞留弹层才归还触发器
+        const node = pop.getRootNode ? pop.getRootNode() : document;
+        const active = () => (node && node.activeElement) || document.activeElement;
+        if (open) {
+          pop.__pcDlPrev = active();
+          const first = pop.querySelector(DL_FIRST_FOCUS);
+          if (first && first.focus) first.focus();
+        } else {
+          const prev = pop.__pcDlPrev;
+          pop.__pcDlPrev = null;
+          const ae = active();
+          const idle =
+            !ae || ae === document.body || ae === node || (pop.contains && pop.contains(ae));
+          if (idle && prev && prev.isConnected && prev.focus) prev.focus();
+        }
       },
       true,
     );
