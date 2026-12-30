@@ -159,7 +159,7 @@
 
 #### C. 本期直接加 `kvk`（2026-12-24 定稿：原 A/B/C 之外全部开放，逐项依据见下）
 
-> 口径：以下 feat 的 `kinds` 均已改为 `['homeland', 'kvk']`，**本服行为零变化**；开放依据是游戏入口在 KVK 无条件保留 / `isKVK()` 显式放行，协议与本服同构（dashcam 录制 `GET_MY_HEADFRAMES` / `ALLIANCE_SHOP` / `EC_SHOP_INIT` / `ARENA_PVE_MAIN_REQUEST`(1661) / `SELF_MINE_CAVE_INFO2` 等在 KVK 录制内均可见）。**唯一例外见 D 类 `relicReward`（KVK 无遗迹奖励玩法）与 `citySkill`（与战备坞城皮技能同域，需另行核对双入口）。**
+> 口径：以下 feat 的 `kinds` 均已改为 `['homeland', 'kvk']`，**本服行为零变化**；开放依据是游戏入口在 KVK 无条件保留 / `isKVK()` 显式放行，协议与本服同构（dashcam 录制 `GET_MY_HEADFRAMES` / `ALLIANCE_SHOP` / `EC_SHOP_INIT` / `ARENA_PVE_MAIN_REQUEST`(1661) / `SELF_MINE_CAVE_INFO2` 等在 KVK 录制内均可见）。**唯一例外见 D 类 `relicReward`（KVK 无遗迹奖励玩法）。`citySkill` 曾列例外，2026-12-30 双入口核对完成后已加 `kvk`（见 C3）。**
 
 **C1 联盟日常（游戏源码明确允许 / 支持 KVK）**
 
@@ -188,7 +188,7 @@
 **C3 城市养成 / 生产（主城系统，KVK 城仍在 base）**
 
 - `armoryMaterial` 军火库生产、`potionCraft` 机械制药、`beastBreed` 异能兽培育：已加 `kvk`，作用对象是主城建筑，KVK 赛季 `places` 仍为 `base`/`world`。
-- `citySkill` 城市技能：**本期不动**。与战备坞城皮技能（已按 `cross` 放行 KVK）同域，开放前须先核对双入口是否重复或冲突。
+- `citySkill` 城市技能：已加 `kvk`（2026-12-30，有玩家反馈 KVK 图不自动释放）。双入口核对结论：战备坞城皮技能槽是**手动**点按（`cross` + places world），本 feat 是自动轮询；冷却同源 1752/1753 应答、服务端裁决 + `isSending` 去重与退避阶梯，送礼形态（skill_type 7）战备坞不覆盖——无重复发包或冷却顶掉冲突。
 
 **C4 原「有 KVK 线索、待实机验证」项（均已加 `kvk`，实机回归见待验证清单）**
 
@@ -232,7 +232,7 @@
 | CQ26 征服者赛季线（11） | `arkEnergy` 保卫能量 / `cq26EnergyConvoy` 能量补充车队 / `cq26Excav` 战区宝藏发掘 / `cq26Feast` 巨兽盛宴 / `cq26IceShake` 急速解冻 / `cq26Mammoth` 猛犸突袭 / `cq26Shop` 霜之密所抢购 / `cq26Train` 雪原列车 / `cq26WlBeast` 冰原巨熊 / `cq26WlChest` 遗失之箱 / `cq26WlMine` 荒芜冰原矿区 | CQ26 专属活动线，与 KVK 互斥；菜单 `TAB_GATES.cq26Open` 亦只认 CQ26                                                                                                                                                                                                                                                                                                                                                                                            |
 | 本服限时活动（1）       | `launchSilo` 占领发射井                                                                                                                   | 游戏源码 `ifLaunchTowerStatus() && !isKVK()` 显式屏蔽，KVK 赛季内无入口，保持关闭。原同列的摇摇机/领域寻宝/重装母舰/海上夺宝已于 2026-12-30 按用户实机确认移入 C6（原判据误归因：`ActivityAllianceDuel/V2` 对应联盟对决、`isActivityThroneOpen` 对应王座、`EmpireTreasure` 为 KVK 帝国宝藏档，均不映射这些 feat；其玩法协议实际账号级，「还没到档期」与「KVK 屏蔽」是两回事，不在期由各 feat `available` 置灰） |
 | 本服联盟玩法（2）       | `allianceBehemoth` 联盟守卫 / `allianceDefender` 联盟保卫战                                                                                                                                                                                                                                 | 实体只在本服图 / 本服世界 BOSS，KVK 图不存在；KVK 联盟建筑与集结另由 `kvkAllianceTower`（§3.2）、`autoHunt` KVK 模式（§3.4）与 C1 `allianceRally` 承载。`allianceBoss` 已移入 C5（带 pointSid 闸门开放）                                                                                                                                                                                                                                                     |
-| 城市技能（1）           | `citySkill` 城市技能                                                                                                                                                                                                                                                                       | 与战备坞城皮技能（已按 `cross` 放行 KVK）同域，两个入口可能重复或互相顶掉冷却；核对完成前保持 `homeland`（见 C3）                                                                                                                                                                                                                                                                                                                                               |
+| 城市技能（1）           | `citySkill` 城市技能                                                                                                                                                                                                                                                                       | ~~与战备坞城皮技能同域，核对前保持 `homeland`~~ → 2026-12-30 双入口核对完成，已移出 D 类、加 `kvk`（见 C3）                                                                                                                                                                                                                                                                                                                                               |
 | 本服图坐标工具（2）     | `globalMap` 全局地图（`kinds: ['homeland', 'adp_war', 'csb']`，places world）/ `quickJump` 镜头跳转（`kinds: ['homeland']`，places world）                                                                                                                                                 | 依赖本服 `NWorldMap` 坐标与分组口径；KVK 图用独立分组与联盟色号（`WorldMapController` 走 `SUBPACK_EIGHT_COUNTRY_MY_COLOR_INDEX`），须按 §2.2 只读投影重做坐标口径后另行立项                                                                                                                                                                                                                                                                                    |
 
 #### 替代关系速查（本服侧 → KVK 侧）
