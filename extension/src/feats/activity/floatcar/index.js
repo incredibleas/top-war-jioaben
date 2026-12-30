@@ -49,7 +49,8 @@
  *   登录全量 + 10053 增量、含手动/跨页/前序领取；与 WorldItemDropPop.getInfoLimit 同源），逐类型读、任一读不到整组回退本地日账；
  *   本地到账账仍由 21653 FLOAT_PARADE_REWARD_LUCKY_BAG 维护（只认 synType=2 增量，synType=1 登录全量避开；
  *   num 是数组须逐元素按 marchId+箱序号去重，归属表反查分类型），作权威不可读时的回退与日志对账；
- *   派遣计 902 受理分类型（仅内部对账不上面板）；加速消耗取本地日账（maybeAccelerate 920 受理即 bump accel520001/accel520002）；
+ *   派遣计 902 受理分类型（仅内部对账不上面板）；加速消耗取本地日账（maybeAccelerate 920 受理即按实际 itemId bump：
+ *   本服图 accel520001/accel520002，KVK 图 accel140005 池解析出的专属 id）；
  *   core/daily-stats 日账跨页持久；面板「今日」为单行 text 标准格式 `芯10/弹0 · 加速 普0/高1`
  *   （规范见 extension/docs/daily-status.md），未读回前显示 '—'。
  *   实证来源：dashcam store 全量扫描（.reviewtmp/daily-mail-probe.mjs / daily-float-probe.mjs）。
@@ -69,6 +70,7 @@ import { chatApi } from '../../../core/chat.js';
 import { gameData, gameConf, l10n } from '../../../core/game-api.js';
 import { payloadOf } from '../../../core/net-payload.js';
 import { march } from '../../../core/march.js';
+import { speedUpItems, speedUpLedgerIds } from '../../../core/speed-up.js';
 import { item } from '../../../core/item.js';
 import { createDailyLedger } from '../../../core/daily-stats.js';
 
@@ -161,7 +163,7 @@ for (var fidx = 0; fidx < FLOATS.length; fidx++) FLOAT_BY_ID[FLOATS[fidx].id] = 
 var GET_TYPE_FALLBACK = {};
 for (var g = 0; g < FLOATS.length; g++) GET_TYPE_FALLBACK[FLOATS[g].getType] = true;
 
-/** @type {import('../../../core/daily-stats.js').DailyLedger} 当日日账（arrive=21653 到账按 marchId+箱序号逐箱去重 / arrive_<floatId>=同事件分类型到账（两者均为权威不可读时的回退与日志对账） / send_<floatId>=902 受理分类型（仅内部对账） / accel520001、accel520002=扩展自动加速 920 受理逐道具） */
+/** @type {import('../../../core/daily-stats.js').DailyLedger} 当日日账（arrive=21653 到账按 marchId+箱序号逐箱去重 / arrive_<floatId>=同事件分类型到账（两者均为权威不可读时的回退与日志对账） / send_<floatId>=902 受理分类型（仅内部对账） / accel<itemId>=扩展自动加速 920 受理逐道具（本服 520001/520002；KVK 图按 140005 专属 id 记，面板求和读）） */
 const dailyLedger = createDailyLedger('pocketcc.daily.floatCar');
 
 /** @type {Map<string,string>} 到账归属表：聊天卡 marchIdStr → floatId（21653 rewardedLuckyBags 的 key 与 8852 marchIdStr 同源）；
@@ -2022,8 +2024,12 @@ async function maybeAccelerate(marchIdStr, arriveSec, getType, floatId) {
   if (!accelEnabled) return; // 面板未勾选「启用行军加速」：不消耗任何道具
   var target = accelTargetSec | 0;
   if (target <= 0) return;
-  var normal = march.ITEM_SPEED_UP_NORMAL,
-    advanced = march.ITEM_SPEED_UP_ADVANCED;
+  // 道具按当前地图选池（core/speed-up.js）：本服图 520001/520002，KVK 图读 140005 专属池。
+  // KVK 图上池子读不出时两支皆 0 → 整轮不发，不回落本服池（拿本服道具打 KVK 行军必错）。
+  var sel = speedUpItems();
+  var normal = sel.normal,
+    advanced = sel.advanced;
+  if (!normal && !advanced) return;
   var arrive = arriveSec;
   var applied = 0;
   var MAX_SHOTS = 15;
@@ -2228,6 +2234,19 @@ export function todayText(snap) {
 }
 
 /**
+ * 当日某档加速已消耗枚数：日账按 `accel<itemId>` 逐道具记，本服池与本季 KVK 池（140005）都要汇总，
+ * 否则赛季里换图跑一天，面板只显示其中一套池子的消耗。
+ * @param {'normal'|'advanced'} kind 加速档
+ * @returns {number}
+ */
+function accelCount(kind) {
+  var ids = speedUpLedgerIds(kind);
+  var sum = 0;
+  for (var i = 0; i < ids.length; i++) sum += Number(dailyLedger.get('accel' + ids[i])) || 0;
+  return sum;
+}
+
+/**
  * 采集今日状态快照：先踢日账懒加载（读回成功会 poke 面板），未读回返回 null（面板各行显示 '—'）；
  * 读回后权威到账逐类型采集（gameData.itemDropReceivedNum）并配本地加速账交给 todaySnapshot。
  * @returns {{byId:Object<string,number>, normal:number, advanced:number}|null}
@@ -2243,8 +2262,8 @@ function todaySnap() {
   }
   return todaySnapshot(auth, {
     arriveBy: arriveBy,
-    normal: dailyLedger.get('accel' + march.ITEM_SPEED_UP_NORMAL),
-    advanced: dailyLedger.get('accel' + march.ITEM_SPEED_UP_ADVANCED),
+    normal: accelCount('normal'),
+    advanced: accelCount('advanced'),
   });
 }
 

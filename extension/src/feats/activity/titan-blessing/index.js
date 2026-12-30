@@ -52,8 +52,8 @@
  *
  * 当日次数口径（定稿，1116 对账修正）：到账读服务器权威 rec_other_record 按日界过滤（含手动/脚本窗外到账），
  *   与 left 同源可对账（首日 到账+left=200）；13227 日账计数仅作台账读回前兜底；
- *   加速消耗计 920 受理（code=0 即扣道具，报文实证 resp 空 {}）逐道具分计 520001/520002，
- *   core/daily-stats 日账跨页持久；面板只读行「到账 N · 加速 普x/高y」，未读回前显示 '—'。
+ *   加速消耗计 920 受理（code=0 即扣道具，报文实证 resp 空 {}）逐道具分计（本服 520001/520002；KVK 图按 140005
+ *   专属 id，面板按 core/speed-up 的档位映射求和），core/daily-stats 日账跨页持久；面板只读行「到账 N · 加速 普x/高y」，未读回前显示 '—'。
  */
 import { createLog } from '../../../core/log.js';
 import { createBehaviorLog } from '../../../core/behavior-log.js';
@@ -64,6 +64,7 @@ import { getUid } from '../../../core/player.js';
 import { game } from '../../../core/game.js';
 import { payloadOf } from '../../../core/net-payload.js';
 import { march } from '../../../core/march.js';
+import { speedUpItems, speedUpLedgerIds } from '../../../core/speed-up.js';
 import { item } from '../../../core/item.js';
 import { createDailyLedger } from '../../../core/daily-stats.js';
 import { activityHub } from '../../../core/activity-hub.js';
@@ -790,6 +791,19 @@ function todayArrive() {
 }
 
 /**
+ * 当日某档加速已消耗枚数：日账按 `accel<itemId>` 逐道具记，本服池与本季 KVK 池（140005）都要汇总，
+ * 否则赛季里换图跑一天，面板只显示其中一套池子的消耗。
+ * @param {'normal'|'advanced'} kind 加速档
+ * @returns {number}
+ */
+function accelCount(kind) {
+  var ids = speedUpLedgerIds(kind);
+  var sum = 0;
+  for (var i = 0; i < ids.length; i++) sum += Number(dailyLedger.get('accel' + ids[i])) || 0;
+  return sum;
+}
+
+/**
  * 拍拾取行军（零部队九键 body，含 ext:{}）→ 走 core/march.pickUp；永不 reject（异常回 Ret(NOT_SENT)）
  * @param {number} x 箱子坐标
  * @param {number} y 箱子坐标
@@ -848,7 +862,9 @@ async function waitArriveDrop(marchIdStr, prevArrive) {
 
 /**
  * 对刚派出的泰坦祝福拾取行军**循环**使用加速道具，直到剩余行军时间 ≤ 面板目标秒数（早拿箱/省队列位），或道具耗尽/被拒/到达结算超时即停。
- * 语义（同花车空投，真机报文实证）：普通 520001 剩余缩短 25%、高级 520002 缩短 50%；削减对当时剩余逐次生效。
+ * 语义（同花车空投，真机报文实证）：本服图普通 520001 剩余缩短 25%、高级 520002 缩短 50%；削减对当时剩余逐次生效。
+ * KVK 图上两支都换成本季专属池（kvk_data_config 140005，普通/高级同序，见 core/speed-up.js）：同一张图上
+ * 拿本服池发 920 是用错道具；池子读不出就整轮不发，不回落本服池。
  * 每拍先核背包：普通一发可达标(remain×0.75≤目标)就用普通（更省），否则用高级逼近；首选缺货回退另一支，两支皆缺即停。
  * 发一支后等 10019 把新到达并进快照再据剩余判下一支，绝不盲连发。收敛护栏：单次拾取最多连发 MAX_SHOTS 支。
  * fire-and-forget：内部异常由调用侧 catch，绝不影响领取主流程。
@@ -859,8 +875,12 @@ async function maybeAccelerate(marchIdStr, arriveSec) {
   if (!accelEnabled) return; // 面板未勾选「启用行军加速」：不消耗任何道具
   var target = accelTargetSec | 0;
   if (target <= 0) return;
-  var normal = march.ITEM_SPEED_UP_NORMAL,
-    advanced = march.ITEM_SPEED_UP_ADVANCED;
+  // 道具按当前地图选池（core/speed-up.js）：本服图 520001/520002，KVK 图读 140005 专属池；
+  // KVK 图上池子读不出时两支皆 0 → 整轮不发（不回落本服池）
+  var sel = speedUpItems();
+  var normal = sel.normal,
+    advanced = sel.advanced;
+  if (!normal && !advanced) return;
   var arrive = arriveSec;
   var applied = 0;
   var MAX_SHOTS = 15;
@@ -1050,7 +1070,7 @@ reactor.register({
       get: function () {
         dailyLedger.ensureLoaded();
         if (!dailyLedger.loaded()) return '—';
-        return String(dailyLedger.get('accel' + march.ITEM_SPEED_UP_ADVANCED));
+        return String(accelCount('advanced'));
       },
     },
     {
@@ -1061,7 +1081,7 @@ reactor.register({
       get: function () {
         dailyLedger.ensureLoaded();
         if (!dailyLedger.loaded()) return '—';
-        return String(dailyLedger.get('accel' + march.ITEM_SPEED_UP_NORMAL));
+        return String(accelCount('normal'));
       },
     },
     {
