@@ -21,7 +21,7 @@ function renderString(val, fd, c, fid) {
   void val;
   const id = fieldDomId(fid, fd.key);
   return (
-    `<div class="pc-row"><label class="pc-rlab" for="${id}">${fd.label}</label>` +
+    `<div class="pc-row"><label class="pc-rlab" for="${id}" title="${escAttr(fd.label)}">${fd.label}</label>` +
     `<input type="text" id="${id}" class="pc-fstr" data-id="${fid}" data-key="${fd.key}" placeholder="${escAttr(fd.placeholder)}" value="${escAttr(c[fd.key])}"></div>`
   );
 }

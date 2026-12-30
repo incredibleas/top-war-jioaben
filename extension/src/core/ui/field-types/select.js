@@ -48,7 +48,7 @@ function renderSelect(val, fd, c, fid) {
   //   不先判类型直接 .map 会在游戏表未就绪时抛「(fd.options || []).map is not a function」。
   const opts = (typeof fd.options === 'function' ? fd.options(c) : fd.options) || [];
   const row =
-    `<div class="pc-row"><label class="pc-rlab" for="${id}">${fd.label}</label>` +
+    `<div class="pc-row"><label class="pc-rlab" for="${id}" title="${escAttr(fd.label)}">${fd.label}</label>` +
     `<select class="pc-fsel${fd.cls ? ' ' + fd.cls : ''}" id="${id}" data-id="${fid}" data-key="${fd.key}">${optionsHTML(opts, cur)}</select></div>`;
   // fd.hint（可选）：与 checkbox 同款整行说明（.pc-hintwrap > .pc-rnghint），长文案换行不省略
   return fd.hint

@@ -41,7 +41,7 @@ function renderNumber(val, fd, c, fid) {
   const body = affix
     ? `<span class="pc-affixwrap">${fd.prefix ? `<span class="pc-affix">${escAttr(fd.prefix)}</span>` : ''}${input}${fd.suffix ? `<span class="pc-affix">${escAttr(fd.suffix)}</span>` : ''}</span>`
     : input;
-  const row = `<div class="pc-row${affix ? ' pc-affixrow' : ''}"><label class="pc-rlab" for="${id}">${fd.label}</label>${body}</div>`;
+  const row = `<div class="pc-row${affix ? ' pc-affixrow' : ''}"><label class="pc-rlab" for="${id}" title="${escAttr(fd.label)}">${fd.label}</label>${body}</div>`;
   // fd.hint（可选）：与 checkbox 同款整行说明（.pc-hintwrap > .pc-rnghint），长文案换行不省略
   return fd.hint
     ? `<div class="pc-hintwrap">${row}<div class="pc-rnghint">${escAttr(fd.hint)}</div></div>`

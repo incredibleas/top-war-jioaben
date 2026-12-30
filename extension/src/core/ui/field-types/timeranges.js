@@ -22,9 +22,9 @@ function timeRangesInnerHTML(list, fd) {
       const e = String((r && r.end) || '');
       return (
         `<div class="pc-trow" data-idx="${i}">` +
-        `<input type="time" class="pc-tinp" data-part="start" value="${escAttr(s)}" title="下田时段开始时刻">` +
+        `<input type="time" class="pc-tinp" data-part="start" aria-label="时段 ${i + 1} 开始" value="${escAttr(s)}" title="下田时段开始时刻">` +
         `<span class="pc-tdash">~</span>` +
-        `<input type="time" class="pc-tinp" data-part="end" value="${escAttr(e)}" title="下田时段结束时刻（开始>结束=跨午夜）">` +
+        `<input type="time" class="pc-tinp" data-part="end" aria-label="时段 ${i + 1} 结束" value="${escAttr(e)}" title="下田时段结束时刻（开始>结束=跨午夜）">` +
         `<button class="pc-tdel" type="button" title="删除此时段" aria-label="删除此时段">×</button>` +
         `</div>`
       );

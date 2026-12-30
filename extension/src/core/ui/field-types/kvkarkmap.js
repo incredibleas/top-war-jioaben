@@ -239,7 +239,7 @@ function render(val, fd, c, fid) {
     '<span class="pc-rngtitle">方舟位置</span>' +
     `<span class="kvk-mcount">${count}</span>` +
     `<button type="button" class="kvk-mtoggle" aria-expanded="${collapsed ? 'false' : 'true'}"` +
-    ` aria-controls="${escAttr(bodyId)}" title="${collapsed ? '展开地图' : '收起地图'}">${collapsed ? '▸' : '▾'}</button>` +
+    ` aria-controls="${escAttr(bodyId)}" aria-label="${collapsed ? '展开地图' : '收起地图'}" title="${collapsed ? '展开地图' : '收起地图'}">${collapsed ? '▸' : '▾'}</button>` +
     '</div>' +
     `<div class="kvk-mapbody" id="${escAttr(bodyId)}"${collapsed ? ' hidden' : ''}>` +
     bodyHTML(c) +

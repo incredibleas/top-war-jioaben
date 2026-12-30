@@ -48,7 +48,7 @@ const CSS = `
   .pcl-count{flex:0 0 auto;font-size:11px;color:#9fb6d4;white-space:nowrap;font-variant-numeric:tabular-nums;}
   .pcl-close{border:none;background:transparent;color:#e8eef7;font:inherit;font-size:14px;
     cursor:pointer;padding:2px 5px;opacity:.7;}
-  .pcl-close:hover{opacity:1;}
+  @media (hover:hover){.pcl-close:hover{opacity:1;}}
   .pc-loglist{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;
     padding:8px 10px;font-family:inherit;font-size:13px;line-height:1.6;
     user-select:text;-webkit-user-select:text;}

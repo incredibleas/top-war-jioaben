@@ -34,7 +34,7 @@ function renderCheckbox(val, fd, c, fid) {
   const tight = inlineHint ? ' pc-frow' : '';
   const lab = inlineHint
     ? `<label class="pc-flab" for="${id}"><span class="pc-fname">${fd.label}</span><i class="pc-fhint">${escAttr(fd.hint)}</i></label>`
-    : `<label class="pc-rlab" for="${id}">${fd.label}</label>`;
+    : `<label class="pc-rlab" for="${id}" title="${escAttr(fd.label)}">${fd.label}</label>`;
   const row =
     `<div class="pc-row${tight}">${lab}` +
     `<input type="checkbox" id="${id}" class="pc-fchk" data-id="${fid}" data-key="${fd.key}" ${c[fd.key] ? 'checked' : ''}></div>`;
