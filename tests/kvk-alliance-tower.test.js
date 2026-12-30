@@ -699,23 +699,7 @@ test('reconcilePending：按 baseObserved 确认 / TTL 过期 / 多队不递减 
   );
 });
 
-test('英雄占用/拒因：isPresetHeroBusy 排除 state=4，isHeroBusy 匹配 hero_mutually_exclusive_tip', () => {
-  const busy = [
-    {
-      state: 1,
-      raw: {
-        heroStateInfo: { heroIds: [7] },
-        heroInfoList: [],
-      },
-    },
-    { state: 2, raw: { heroInfoList: [{ id: 8 }] } },
-    { state: 4, raw: { heroStateInfo: { heroIds: [9] }, heroInfoList: [{ id: 9 }] } },
-  ];
-  assert.equal(logic.isPresetHeroBusy(busy, [7]), true);
-  assert.equal(logic.isPresetHeroBusy(busy, [8]), true);
-  assert.equal(logic.isPresetHeroBusy(busy, [9]), false);
-  assert.equal(logic.isPresetHeroBusy([], [7]), false);
-  assert.equal(logic.isPresetHeroBusy(busy, []), false);
+test('拒因：isHeroBusy 匹配 hero_mutually_exclusive_tip', () => {
   assert.equal(logic.isHeroBusy({ ok: true, reason: 'hero_mutually_exclusive_tip' }), false);
   assert.equal(logic.isHeroBusy({ ok: false, reason: 'hero_mutually_exclusive_tip' }), true);
   assert.equal(
@@ -1505,7 +1489,7 @@ test('指定队列模式成功：preset+adjust、按容量裁剪主阵列与 ext
   assert.deepEqual(battle.state.presets, [1]);
   assert.equal(battle.state.adjustCalls, 1);
   assert.equal(battle.state.minimalCalls, 0);
-  assert.equal(battle.state.heroStatusCalls, 1);
+  assert.equal(battle.state.heroStatusCalls, 0);
   assert.equal(march.calls.attack.length, 1);
   const atk = march.calls.attack[0];
   assert.equal(atk.marchType, 40);
@@ -1535,7 +1519,16 @@ test('指定队列模式成功：preset+adjust、按容量裁剪主阵列与 ext
   });
 });
 
-test('指定队列：多预设依次尝试（空计划/英雄不可用/缺席/缺席英雄/占用）并成功于可用预选', async () => {
+test('指定队列：空计划跳过，英雄全不在家按残军裸队出征，满编预选照常派', async () => {
+  const bare = {
+    armyListNew: [{ armyPos: 1, armyId: 22, armyNum: 50 }],
+    heroList: [],
+    trapList: [],
+    formationV2: 0,
+    extraArmy: {},
+    presetHasHeroes: true,
+    presetHeroIds: [],
+  };
   const good = {
     armyListNew: [{ armyPos: 1, armyId: 31, armyNum: 80 }],
     heroList: [{ id: 3 }],
@@ -1549,16 +1542,9 @@ test('指定队列：多预设依次尝试（空计划/英雄不可用/缺席/�
     battle: makeBattleFactory({
       planByPreset: {
         1: { armyListNew: [], heroList: [], extraArmy: {} },
-        2: {
-          armyListNew: [{ armyPos: 1, armyId: 22, armyNum: 50 }],
-          heroList: [],
-          extraArmy: {},
-          presetHasHeroes: true,
-          presetHeroIds: [],
-        },
+        2: bare,
         3: good,
       },
-      heroStatusByPreset: { 2: null, 3: { expected: 1, ready: 1, missing: [] } },
     }),
     march: makeMarch({
       marches: [
@@ -1571,27 +1557,57 @@ test('指定队列：多预设依次尝试（空计划/英雄不可用/缺席/�
   assert.equal(d, constants.TOWER_FOLLOWUP_MS);
   assert.equal(engine.getReason(), 'attack-ok');
   assert.deepEqual(battle.state.presets, [1, 2, 3]);
-  assert.equal(march.calls.attack.length, 1);
+  assert.equal(battle.state.heroStatusCalls, 0);
+  assert.equal(march.calls.attack.length, 2);
   assert.deepEqual(march.calls.attack[0].data.armyListNew, [
+    { armyPos: 1, armyId: 22, armyNum: 50 },
+  ]);
+  assert.deepEqual(march.calls.attack[0].data.heroList, []);
+  assert.equal(march.calls.attack[0].data.presetHasHeroes, true);
+  assert.equal(engine.pending.length, 2);
+  assert.deepEqual(engine.pending[0].heroIds, []);
+  assert.deepEqual(march.calls.attack[1].data.armyListNew, [
     { armyPos: 1, armyId: 31, armyNum: 80 },
   ]);
+  assert.deepEqual(engine.pending[1].heroIds, [3]);
   assert.equal(engine.heroBusyUntil, 0);
 });
 
-test('指定队列英雄闸门：heroes-missing/hero-busy-march/hero-status-unavailable/threw/unreadable 全跳过', async () => {
-  // heroes-missing
+test('残军出征：英雄全不在家/heroStatus 异常/856 英雄在外均不拦截，按 plan 实际英雄随军', async () => {
+  // 英雄全不在家（heroList 空、预设含英雄）→ 裸队照派
   let s = setup({
     battle: makeBattleFactory({
-      heroStatus: { expected: 2, ready: 1, missing: [9] },
+      plan: {
+        armyListNew: [{ armyPos: 1, armyId: 22, armyNum: 50 }],
+        heroList: [],
+        trapList: [],
+        formationV2: 0,
+        extraArmy: {},
+        presetHasHeroes: true,
+        presetHeroIds: [1, 2],
+      },
     }),
     cfg: { ...DEFAULT_CFG, mode: 'preset', team: [1] },
   });
   let d = await s.engine.tickOnce();
-  assert.equal(s.engine.getReason(), 'heroes-missing');
-  assert.equal(d, constants.TOWER_TICK_MS);
-  assert.equal(s.march.calls.attack.length, 0);
+  assert.equal(d, constants.TOWER_FOLLOWUP_MS);
+  assert.equal(s.engine.getReason(), 'attack-ok');
+  assert.equal(s.march.calls.attack.length, 1);
+  assert.deepEqual(s.march.calls.attack[0].data.heroList, []);
+  assert.equal(s.engine.pending.length, 1);
+  assert.deepEqual(s.engine.pending[0].heroIds, []);
 
-  // hero-busy-march（856 读到未到家行军持有预设英雄）
+  // heroStatus 报 missing → 不再本地预检
+  s = setup({
+    battle: makeBattleFactory({ heroStatus: { expected: 2, ready: 1, missing: [9] } }),
+    cfg: { ...DEFAULT_CFG, mode: 'preset', team: [1] },
+  });
+  await s.engine.tickOnce();
+  assert.equal(s.engine.getReason(), 'attack-ok');
+  assert.equal(s.march.calls.attack.length, 1);
+  assert.equal(s.battle.state.heroStatusCalls, 0);
+
+  // 856 读到未到家行军持有预设英雄 → 仍派（英雄互斥以 902 服务端拒因为准）
   s = setup({
     march: makeMarch({
       marches: [
@@ -1601,35 +1617,23 @@ test('指定队列英雄闸门：heroes-missing/hero-busy-march/hero-status-unav
     cfg: { ...DEFAULT_CFG, mode: 'preset', team: [1] },
   });
   await s.engine.tickOnce();
-  assert.equal(s.engine.getReason(), 'hero-busy-march');
-  assert.equal(s.march.calls.attack.length, 0);
+  assert.equal(s.engine.getReason(), 'attack-ok');
+  assert.equal(s.march.calls.attack.length, 1);
 
-  // hero-status-unavailable（planner 缺少 heroStatus 方法）
-  s = setup({
-    battle: makeBattleFactory({ noHeroStatus: true }),
-    cfg: { ...DEFAULT_CFG, mode: 'preset', team: [1] },
-  });
-  await s.engine.tickOnce();
-  assert.equal(s.engine.getReason(), 'hero-status-unavailable');
-  assert.equal(s.march.calls.attack.length, 0);
-
-  // hero-status-threw
-  s = setup({
-    battle: makeBattleFactory({ heroStatusThrow: true }),
-    cfg: { ...DEFAULT_CFG, mode: 'preset', team: [1] },
-  });
-  await s.engine.tickOnce();
-  assert.equal(s.engine.getReason(), 'hero-status-threw');
-  assert.equal(s.march.calls.attack.length, 0);
-
-  // hero-status-unreadable
-  s = setup({
-    battle: makeBattleFactory({ heroStatus: { ready: 1 } }),
-    cfg: { ...DEFAULT_CFG, mode: 'preset', team: [1] },
-  });
-  await s.engine.tickOnce();
-  assert.equal(s.engine.getReason(), 'hero-status-unreadable');
-  assert.equal(s.march.calls.attack.length, 0);
+  // planner 缺 heroStatus / heroStatus threw / 形态不可读 → 不再 fail-closed
+  for (const opt of [
+    { noHeroStatus: true },
+    { heroStatusThrow: true },
+    { heroStatus: { ready: 1 } },
+  ]) {
+    s = setup({
+      battle: makeBattleFactory(opt),
+      cfg: { ...DEFAULT_CFG, mode: 'preset', team: [1] },
+    });
+    await s.engine.tickOnce();
+    assert.equal(s.engine.getReason(), 'attack-ok', JSON.stringify(opt));
+    assert.equal(s.march.calls.attack.length, 1, JSON.stringify(opt));
+  }
 });
 
 test('服务端英雄互斥拒因：退避 180s，冷却内不再尝试 902，成功后清除冷却', async () => {
@@ -1697,6 +1701,74 @@ test('攻击结果分类：not-sent/rejected 退避 30s，零 904/speedUp，不�
     assert.equal(s.march.calls.recall, 0, name);
     assert.equal(s.march.calls.speedUp, 0, name);
   }
+});
+
+test('902 拒单不中止整拍：被拒站冷却降权，后续队列继续派；冷却到期后重试', async () => {
+  let now = SERVER_TIME;
+  const rows = [
+    towerRow({ id: 11, pt: { x: 100, y: 100 } }),
+    towerRow({ id: 12, pt: { x: 200, y: 100 } }),
+  ];
+  const attackLog = [];
+  const { engine, march } = setup({
+    now: () => now,
+    net: makeNet({ 1453: { ok: true, code: 0, data: { list: rows } } }),
+    battle: makeBattleFactory({
+      planByPreset: {
+        1: {
+          armyListNew: [{ armyPos: 1, armyId: 21, armyNum: 60 }],
+          heroList: [],
+          trapList: [],
+          formationV2: 0,
+          extraArmy: {},
+          presetHasHeroes: true,
+          presetHeroIds: [],
+        },
+        2: {
+          armyListNew: [{ armyPos: 1, armyId: 22, armyNum: 70 }],
+          heroList: [],
+          trapList: [],
+          formationV2: 0,
+          extraArmy: {},
+          presetHasHeroes: true,
+          presetHeroIds: [],
+        },
+      },
+    }),
+    march: makeMarch({
+      attack: async (arg) => {
+        const armyId = arg.data.armyListNew[0].armyId;
+        attackLog.push(armyId);
+        if (armyId === 21 && attackLog.filter((v) => v === 21).length === 1) {
+          return { ok: false, code: 400, data: { reason: 'defend_alliance_15' } };
+        }
+        return { ok: true, code: 0, data: {} };
+      },
+    }),
+    cfg: { ...DEFAULT_CFG, mode: 'preset', team: [1, 2], more: false },
+  });
+  let d = await engine.tickOnce();
+  // 第 1 队被拒不中止：第 2 队同拍继续派出并成功
+  assert.deepEqual(attackLog, [21, 22]);
+  assert.equal(engine.getReason(), 'attack-ok');
+  assert.equal(d, constants.TOWER_FOLLOWUP_MS);
+  assert.equal(engine.pending.length, 1);
+  assert.equal(engine.pending[0].preset, 2);
+  assert.equal(Object.keys(engine._rejectAt).length, 1);
+  assert.equal(march.calls.attack.length, 2);
+
+  // 被拒站冷却内整拍跳过（成功站已占用、more=false 每站一队）
+  now += 1000;
+  d = await engine.tickOnce();
+  assert.equal(march.calls.attack.length, 2);
+  assert.equal(d, constants.TOWER_RETRY_MS);
+
+  // 冷却到期后重新派出被拒站
+  now += constants.TOWER_RETRY_MS + 1000;
+  d = await engine.tickOnce();
+  assert.deepEqual(attackLog, [21, 22, 21]);
+  assert.equal(engine.pending.length, 2);
+  assert.equal(d, constants.TOWER_FOLLOWUP_MS);
 });
 
 test('more/prior/占用引擎联动：more=true 不拦同站在途/已入驻、more=false 每站一队、prior=1 选最近', async () => {
