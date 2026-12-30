@@ -387,6 +387,17 @@ test('migrate(v3→v4)：删 refreshCap/refreshPreset 与静默旧键，战力�
   assert.deepEqual(out.scanSegs, [{ start: '09:00', end: '18:00', iv: 60 }]);
 });
 
+test('migrate(v4→v5)：目标物品组合档——旧勾选停用项从 order 剔除、off 键废弃；无 off 存档 order 原样', () => {
+  const spec = reactor.list().find((s) => s.id === 'truckIntercept');
+  assert.equal(spec.version, 5);
+  const out = spec.migrate({ order: [820016, 69359, 1600029], off: [69359, 1600029] });
+  assert.deepEqual(out.order, [820016], '停用项剔除，保留项维持相对顺序');
+  assert.equal('off' in out, false);
+  const keep = spec.migrate({ order: [820016, 777] });
+  assert.deepEqual(keep.order, [820016, 777], '池外新 id（表推导）不被清洗');
+  assert.equal('off' in keep, false);
+});
+
 // ── troopFromPlan：6476 载荷投影（含狂鲨补位格 extraArmyPos）─────────────
 test('troopFromPlan：无兵（九宫格与补位格皆空）返回 null', () => {
   assert.equal(troopFromPlan(null), null);

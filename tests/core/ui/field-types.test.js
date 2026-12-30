@@ -2191,6 +2191,88 @@ test('dynlist sortable 档走 module：pc-dlist-box 容器 + ≡柄排序行（�
   assert.match(html, /pc-dlist-off/);
 });
 
+test('dynlist sortable 组合档（addNoun）：≡柄+🗑 行（无 ☑）+「共 N 项」计数 + ＋添加弹层（常用在前+展开全部，已添加置灰✓）', () => {
+  configs['ft-dladd'] = { order: [1, 2] };
+  const f = {
+    fields: [
+      {
+        key: 'order',
+        type: 'dynlist',
+        sortable: true,
+        addNoun: '物品',
+        label: '目标物品',
+        all: [1, 2, 3, 4, 5],
+        common: [2, 1],
+        resolve: (id) => [{ id: Number(id), name: '物品' + id }],
+      },
+    ],
+  };
+  const html = buildFieldsHTML('ft-dladd', f);
+  assert.match(html, /pc-dlist-n">共 2 项</);
+  assert.match(html, /pc-dlist-grip/);
+  assert.match(html, /aria-label="移除「物品1」"><svg/);
+  assert.doesNotMatch(html, /pc-dlist-ck/);
+  assert.match(html, /class="pc-dlist-add"[^>]*>＋ 添加物品/);
+  assert.match(html, /aria-label="添加目标物品"/);
+  const bd = html.slice(html.indexOf('pc-dlist-bd'));
+  assert.match(bd, /展开全部 5 项/);
+  assert.ok(bd.indexOf('data-did="2"') < bd.indexOf('data-did="1"'), '常用按 common 序在前');
+  assert.match(bd, /class="pc-dlist-item pc-dlist-on"[^>]*data-did="1"/); // 已添加置灰
+});
+
+test('dynlist 组合档装配：fd.all 不补尾（清单=已添加）、弹层候选点击追加/行内 🗑 移除即落盘', () => {
+  reactor.register({
+    id: 'ft-dladd-ev',
+    label: '组合档',
+    storageKey: 'pocketcc.ft-dladd-ev.config',
+    defaults: { order: [1, 2] },
+    toModuleCfg: (cfg) => cfg,
+    fields: [
+      {
+        key: 'order',
+        type: 'dynlist',
+        sortable: true,
+        addNoun: '物品',
+        all: [1, 2, 3],
+        resolve: (id) => [{ id: Number(id), name: '物品' + id }],
+      },
+    ],
+  });
+  configs['ft-dladd-ev'] = { order: [1] };
+  const commits = [];
+  const box = {
+    dataset: { id: 'ft-dladd-ev', fkey: 'order' },
+    innerHTML: '',
+    classList: { add() {}, remove() {}, toggle: () => false },
+    addEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+  };
+  dynlistType.sync(box, {
+    commit() {
+      commits.push(1);
+    },
+  });
+  assert.deepEqual(configs['ft-dladd-ev'].order, [1], '组合档跳过 fd.all 全量补尾');
+  box.__pcDlistOps({
+    closest: (sel) =>
+      sel === '.pc-dlist-item'
+        ? { dataset: { did: '3' }, classList: { contains: () => false } }
+        : null,
+  });
+  assert.deepEqual(configs['ft-dladd-ev'].order, [1, 3]);
+  assert.equal(commits.length, 1);
+  box.__pcDlistOps({
+    closest: (sel) =>
+      sel === '.pc-dlist-x'
+        ? { closest: (s2) => (s2 === '.pc-dlist-srow' ? { dataset: { dkey: '1' } } : null) }
+        : null,
+  });
+  assert.deepEqual(configs['ft-dladd-ev'].order, [3]);
+  assert.equal(commits.length, 2);
+});
+
 test('dynlist 复杂档走 module：摘要行「名 …… 值 ✎ 🗑」+ 表单弹层（chips/下拉/添加态底栏，无删除钮）', () => {
   configs['ft-dlcplx'] = {
     rules: [

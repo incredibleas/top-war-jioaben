@@ -9,7 +9,7 @@
 - `amount(itemId)`：背包持有量的唯一入口（带 guard，读不到回 0）。
 - `label(itemId, rawName?)`：itemId → 中文展示名，三级回退。
 - `fromReward(rewardId)`：奖励配置 id → 主道具 `{itemId, rawName}`。
-- `sortResolve(itemId)`：面板 `sortlist` 字段的 resolve 复用件。
+- `sortResolve(itemId)`：面板 sortable 清单字段（dynlist `sortable` 档）的 resolve 复用件。
 - `ITEM_NAMES`：itemId → 中文名静态登记表。
 
 **明确不管**：
@@ -60,7 +60,7 @@ for (var si = 0; si < select.length; si++) {
 
 **背包判定是否够捐**：`var have = item.amount(ITEM_SHARD); if (have < plan) 放弃本轮;`。
 
-**面板 sortlist 字段**：`{ key:'order', type:'sortlist', resolve: item.sortResolve }`（relic/truck 共用，替代各自复制的 resolve 闭包）。
+**面板 sortable 清单字段**：`{ key:'order', type:'dynlist', sortable:true, resolve: item.sortResolve }`（relic/truck 共用，替代各自复制的 resolve 闭包）。
 
 ## 5. 数据流与降级
 

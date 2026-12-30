@@ -114,7 +114,7 @@ function fromReward(rewardId) {
 }
 
 /**
- * sortlist 面板字段的 resolve 复用：itemId → [{id,name}]（登记表 → ITEM 表译名）；两处都无回 null（面板据此不展示该选项）。
+ * 清单类面板字段（dynlist·sortable）的 resolve 复用：itemId → [{id,name}]（登记表 → ITEM 表译名）；两处都无回 null（面板据此不展示该选项）。
  * @param {number|string} itemId 道具 id
  * @returns {Array<{id:number,name:string}>|null}
  */
