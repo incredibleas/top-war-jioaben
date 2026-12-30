@@ -808,6 +808,11 @@ export default [
     usages: [
       {
         name: 'CMD_USER_MARCH_INFO',
+        feat: 'alliance-rally',
+        file: 'feats/alliance/alliance-rally/constants.js',
+      },
+      {
+        name: 'CMD_USER_MARCH_INFO',
         feat: 'march',
         file: 'core/march.js',
       },

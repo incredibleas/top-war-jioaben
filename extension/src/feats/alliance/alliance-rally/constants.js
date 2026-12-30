@@ -8,3 +8,5 @@
 export const CMD_PUSH_ASSEMBLY_CREATED = 12003;
 /** @type {number} RequestId.ALLIANCE_Assembly_Join，加入集结请求 */
 export const CMD_ASSEMBLY_JOIN = 1204;
+/** @type {number} ResponseId.USER_MARCH_INFO，本人行军状态推送（集结队伍上限账本实时维护源） */
+export const CMD_USER_MARCH_INFO = 10019;
