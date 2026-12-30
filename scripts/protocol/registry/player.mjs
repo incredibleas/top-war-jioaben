@@ -1254,6 +1254,21 @@ export default [
     ],
   },
   {
+    cmd: 10020,
+    dir: 'S2C',
+    note: 'PUSH_TERRITORY_INFO 领地变化推送（mech-build 只当脏标记唤醒，不作数据源：视口相关、不全；1083 游标增量才是权威差集）',
+    src: '报文实证 dashcam-rec-20261230T135058-11981629951662-1798609858330（当日 233 条推送）',
+    fields:
+      'push {t:2,infos:[{owner,x,y,w,h,buildId}]}（owner=联盟 aid；x/y/w/h 为领地方块，t≠2 形态未采集不解读）',
+    usages: [
+      {
+        name: 'PUSH_TERRITORY_INFO',
+        feat: 'auto-farm',
+        file: 'feats/player/auto-farm/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 10130,
     dir: 'S2C',
     note: 'push 兽池单条变更（ENIGMA_BEAST_CHANGE，仅作唤醒）',

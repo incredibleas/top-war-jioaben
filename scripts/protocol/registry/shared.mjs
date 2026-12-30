@@ -373,6 +373,21 @@ export default [
     ],
   },
   {
+    cmd: 1083,
+    dir: 'C2S',
+    note: 'GET_MIX_TERRITORY_INFO 全图各盟领地多边形（视口无关；KVK 机械田落点的地权真相源，time 游标全量/增量）',
+    src: '报文实证 dashcam-rec-20261230T135058-11981629951662-1798609858330（游戏侧 29 组 req/resp + 本盟 aid=400917391 顶点解码与 1001 主城方块对拍一致）',
+    fields:
+      'req {time:1,k:本图服号} → resp {time,serverId,territory:[{aid,sid,points:[[顶点10位串…],…]}]}（全量）；req {time:<上次resp.time>,k} → resp {time,addTerritory:[…],delTerritory:[…]}（增量按 sid 整组替换/删除）；顶点串 l：game x=floor(l%1e6/100)-100 / game y=floor(l/1e6)-100，末两位为角型（NWorldMapTerritoryLayer 同源解码，轴序与游戏变量名相反，以实测为准）',
+    usages: [
+      {
+        name: 'CMD_GET_MIX_TERRITORY',
+        feat: 'map',
+        file: 'core/map.js',
+      },
+    ],
+  },
+  {
     cmd: 1205,
     dir: null,
     note: '',

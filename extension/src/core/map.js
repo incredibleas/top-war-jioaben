@@ -77,6 +77,8 @@ export const MAP_INFOS = {
 export const CMD_GET_WORLD_INFO = 901;
 /** @type {number} WORLD_SEARCH_MONSTER 命令号（服务端按 (groupType,等级区间,pointType) 搜一个可交互点，视口无关） */
 export const CMD_WORLD_SEARCH = 906;
+/** @type {number} GET_MIX_TERRITORY_INFO 命令号（全图各盟领地多边形，time 游标全量/增量，视口无关） */
+export const CMD_GET_MIX_TERRITORY = 1083;
 
 /**
  * pointType 实体类型字典（权威源 = NWorldMapEntityType，即 901 pointList[].pointType 取值枚举；
@@ -497,6 +499,116 @@ export async function searchPoint(net, body, opts) {
   return { ok: true, sent: true, code: ret.code, point: point, points: points };
 }
 
+/* ===================== 联盟领地（1083 GET_MIX_TERRITORY_INFO）：顶点解码 + 只读发包骨架 ===================== */
+
+/**
+ * 1083 领地多边形顶点串 → game 坐标顶点组（纯解码，报文实证 dashcam-rec-20261230T135058）：
+ * 顶点串 l 为 10 位整数编码，`game y = floor(l/1e6) - 100`、`game x = floor((l%1e6)/100) - 100`，
+ * 末两位 l%100 是顶点角型（游戏侧 NWorldMapTerritoryLayer 画线用），本函数丢弃。
+ * 与本盟主城 (694,482)/(693,469) 的 1001 领地方块对拍一致；轴序与游戏源码变量名相反，以实测为准。
+ * @param {Array<Array<string|number>>} polys 1083 条目的 points（多边形数组，每块为顶点串数组；电站覆盖一小块菱形）
+ * @returns {Array<Array<{x:number,y:number}>>} 解码后的多边形组；非法条目跳过
+ */
+export function decodeTerritoryPolys(polys) {
+  var out = [];
+  if (!Array.isArray(polys)) return out;
+  for (var i = 0; i < polys.length; i++) {
+    var ring = polys[i];
+    if (!Array.isArray(ring) || ring.length < 3) continue;
+    var pts = [];
+    for (var j = 0; j < ring.length; j++) {
+      var l = Number(ring[j]);
+      if (!Number.isFinite(l) || l <= 0) continue;
+      pts.push({ x: Math.floor((l % 1e6) / 100) - 100, y: Math.floor(l / 1e6) - 100 });
+    }
+    if (pts.length >= 3) out.push(pts);
+  }
+  return out;
+}
+
+/**
+ * 射线法判「(x,y) 落在多边形内」（含边界就近放行 ±0.5 格，菱形顶点为格角时田心不至于压线误判）。
+ * 只做几何判断；地权最终仍应以 901 应答 allianceAreaOwner 为权威。
+ * @param {number} x @param {number} y game 坐标
+ * @param {Array<{x:number,y:number}>} poly decodeTerritoryPolys 单个多边形
+ * @returns {boolean}
+ */
+export function pointInPoly(x, y, poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return false;
+  var inside = false;
+  for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    var xi = poly[i].x,
+      yi = poly[i].y,
+      xj = poly[j].x,
+      yj = poly[j].y;
+    var hit = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+    if (hit) inside = !inside;
+  }
+  if (inside) return true;
+  // 边界容差：再按各边 bbox 外扩 0.5 判一次（菱形边压线的田心不至于被几何筛掉，权威判定在应答侧）
+  for (var a = 0, b = poly.length - 1; a < poly.length; b = a++) {
+    var ax = poly[a].x,
+      ay = poly[a].y,
+      bx = poly[b].x,
+      by = poly[b].y;
+    if (
+      x >= Math.min(ax, bx) - 0.5 &&
+      x <= Math.max(ax, bx) + 0.5 &&
+      y >= Math.min(ay, by) - 0.5 &&
+      y <= Math.max(ay, by) + 0.5
+    ) {
+      // 点近似在直线 ab 上（叉积小量 + 参数区间）
+      var dx = bx - ax,
+        dy = by - ay;
+      var len2 = dx * dx + dy * dy;
+      if (!len2) continue;
+      var t = ((x - ax) * dx + (y - ay) * dy) / len2;
+      if (t >= -0.02 && t <= 1.02) {
+        var px = ax + t * dx,
+          py = ay + t * dy;
+        if ((x - px) * (x - px) + (y - py) * (y - py) <= 0.5) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 1083（GET_MIX_TERRITORY_INFO）只读发包骨架：time=1 全量、time=上次应答 .time 增量。永不 reject。
+ *   归一为 {full, add, del}（均已按 aid 过滤的工作交给调用方），并带回新的游标 time。
+ *   同号在途/发送异常回 sent:false（调用方按「本拍让路」处理，不当业务拒）。
+ * @param {{send:Function, isSending?:Function}} net 已安装 net
+ * @param {number} time 游标（1=全量；否则上次应答的 .time）
+ * @param {number} k 本图服号（KVK 图 = NWorldMapData.serverData.selfServerId；报文实证 req {time,k} 仅此两键）
+ * @returns {Promise<{ok:boolean, sent:boolean, code:*, time:number, full:object[], add:object[], del:object[], err?:*}>}
+ */
+export async function fetchMixTerritory(net, time, k) {
+  // k 必须为正：selfServerId 在世界数据就绪前回 -1（见 docs/core/map.md「k 必须是 UserData.ServerId|0」），
+  // 发出去服务器判非法（world_130512 param is error）且游戏 UI 每次都弹 toast——本端直接不发。
+  if (!((k | 0) > 0))
+    return { ok: false, sent: false, code: null, time: 0, full: [], add: [], del: [] };
+  if (net.isSending && net.isSending(CMD_GET_MIX_TERRITORY))
+    return { ok: false, sent: false, code: null, time: 0, full: [], add: [], del: [] };
+  var ret;
+  try {
+    ret = await net.send(CMD_GET_MIX_TERRITORY, { time: time | 0, k: k | 0 });
+  } catch (err) {
+    return { ok: false, sent: false, code: null, time: 0, full: [], add: [], del: [], err: err };
+  }
+  if (!ret || !ret.ok)
+    return { ok: false, sent: true, code: ret && ret.code, time: 0, full: [], add: [], del: [] };
+  var d = parseData(ret.data) || {};
+  return {
+    ok: true,
+    sent: true,
+    code: ret.code,
+    time: Number(d.time) || 0,
+    full: Array.isArray(d.territory) ? d.territory : [],
+    add: Array.isArray(d.addTerritory) ? d.addTerritory : [],
+    del: Array.isArray(d.delTerritory) ? d.delTerritory : [],
+  };
+}
+
 /** 世界地图底座单例（对齐 item / march 的命名空间范式；具名导出与本体同源） */
 export const map = {
   TILE,
@@ -507,6 +619,7 @@ export const map = {
   MAP_INFOS,
   CMD_GET_WORLD_INFO,
   CMD_WORLD_SEARCH,
+  CMD_GET_MIX_TERRITORY,
   POINT_TYPES,
   POINT_TYPE_MAP,
   CITY_POINT_TYPE,
@@ -523,4 +636,7 @@ export const map = {
   pickSub,
   fetchWindow,
   searchPoint,
+  decodeTerritoryPolys,
+  pointInPoly,
+  fetchMixTerritory,
 };
