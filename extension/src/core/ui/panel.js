@@ -1162,7 +1162,7 @@ export function rerenderFeatureCard(root, fid, rewire) {
     rewire(body);
   } else {
     // 兜底：没给 rewire 时只装配有状态清单/标量 UID（注册表 assemble 钩子），无状态控件靠面板级委托
-    assembleTypeModules(body, assembleCtx);
+    assembleTypeModules(body, assembleCtxBound);
   }
   refreshFieldVisibility(card); // 条件字段显隐随新行集重算
   refreshTexts(card);
@@ -1362,7 +1362,7 @@ export function syncControls(panel) {
     });
   // 有状态控件回写（T5 终态，注册表 sync 钩子）：好友/优先级/物品三清单整块重刷 + 重绑（sync=mount*），
   //   标量 UID 行只回显示态名字/UID（__pcUidRefresh，输入态下不打断编辑、绝不重绑）。四者 DOM 集互斥，序无关。
-  syncTypeModules(panel, assembleCtx);
+  syncTypeModules(panel, assembleCtxBound);
   refreshTexts(panel);
   syncCustomControls(panel);
   refreshTreeCounts(panel); // 配置整块补载后 TAB/组卡片计数跟着刷新（组闸门槛、enabled 都可能已变）
@@ -1386,4 +1386,15 @@ export function syncFeatureChecks(sec) {
     const c = configs[cb.dataset.id];
     if (c) cb.checked = !!c.enabled;
   });
+}
+
+/**
+ * 装配级 ctx 工厂（assembleCtx + syncChecks）：fd.onAdd 等 feat 回调按事件级 ctx 形状编写
+ * （加行即关总开关要回写卡片勾选），装配/回写路径必须同样供给，否则回调当场 TypeError
+ * 并吞掉 dynlist saveDraft 的关弹层+落盘收尾（表现为「＋添加队伍」点了没反应）。
+ * @param {Element} box 带 data-id 的字段容器
+ * @returns {object|null} 装配级 ctx（无法解析时 null）
+ */
+export function assembleCtxBound(box) {
+  return assembleCtx(box, { syncChecks: (sec) => syncFeatureChecks(sec) });
 }

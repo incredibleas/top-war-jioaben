@@ -34,10 +34,11 @@ import {
   setUpdateSysView,
   renderImportConfirm,
   chatQuickKey,
+  assembleCtxBound,
 } from './panel.js';
 import { refreshFieldBox } from './fields.js';
 import { findFieldDescriptor, findFieldOwner } from './dom.js';
-import { baseCtx, assembleCtx } from './field-types/ctx.js';
+import { baseCtx } from './field-types/ctx.js';
 import {
   getTypeModule,
   hasTypeModules,
@@ -740,8 +741,8 @@ function wireSettings(panel) {
  */
 export function wireControls(root) {
   // 有状态清单（uidlist/dynlist/itemlist）+ 标量 UID 行：注册表驱动装配（assemble 钩子 = mount*/bindUidScalar）。
-  //   commit 收口 ctx.commit（save+apply+log），assembleCtx 从容器 data-fkey/data-ukey 解析 owning descriptor。
-  assembleTypeModules(root, assembleCtx);
+  //   commit 收口 ctx.commit（save+apply+log），assembleCtxBound 从容器 data-fkey/data-ukey 解析 owning descriptor 并注入 syncChecks。
+  assembleTypeModules(root, assembleCtxBound);
 }
 
 /**

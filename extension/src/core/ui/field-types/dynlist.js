@@ -28,13 +28,17 @@
  *   fieldDesc = { key, label, kind:'chips'|'multichips'|'select'|'check'|'text'|'uid', text?, title?, placeholder?,
  *   options:[{value,label,dis?,title?}]|((c,q)=>…) }；
  *   q = { arr, idx, draft }（编辑行下标与当前草稿，供互斥/联动候选计算）。
- *   依赖面 = dom + registry + picklist(fullPool/nameOf) + row-drag(attachRowDrag) + uid-core(lookupPlayerName/uidFormFields)。
+ *   依赖面 = dom + registry + log + picklist(fullPool/nameOf) + row-drag(attachRowDrag) + uid-core(lookupPlayerName/uidFormFields)。
  */
 import { escAttr, findFieldDescriptor, srAnnounce } from '../dom.js';
 import { configs, findFeature } from '../../registry.js';
+import { createLog } from '../../log.js';
 import { fullPool, nameOf } from './picklist.js';
 import { attachRowDrag } from './row-drag.js';
 import { lookupPlayerName, uidFormFields } from './uid-core.js';
+
+/** @type {ReturnType<createLog>} 模块日志器（与 ctx.js 提交流同口径 tag=CORE） */
+const logCore = createLog('CORE');
 
 /** 组件内关键选择器（装配闭包与面板级弹层基座共用） */
 // 弹层基座根：dynlist 容器（.pc-dlist）之外，挂 [data-dpop-root] 的容器（如 itemlist pickMode）同样享受
@@ -932,7 +936,20 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
         return;
       }
       arr.push(row);
-      if (typeof fd.onAdd === 'function') fd.onAdd(c, ctx);
+      // feat 联动回调按事件级 ctx 形状编写，装配路径若仍缺能力会当场抛错：行已 push，
+      //   不能让联动失败吞掉「关弹层+回显+落盘」收尾——降级为告警，添加本身照常生效
+      if (typeof fd.onAdd === 'function') {
+        try {
+          fd.onAdd(c, ctx);
+        } catch (e) {
+          logCore.warn(
+            'dynlist fd.onAdd 抛错（已忽略，行照常落盘）: feature=%s;key=%s;err=%s',
+            f.id,
+            fd.key,
+            e && e.message,
+          );
+        }
+      }
     }
     closePop();
     rerenderRows();

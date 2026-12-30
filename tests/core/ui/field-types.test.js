@@ -3158,6 +3158,19 @@ test('assembleCtx：data-fkey 解析顶层 fd + fid/commit 在位', () => {
   assert.equal(typeof ctx.commit, 'function');
 });
 
+test('assembleCtx：extras 注入（syncChecks 由调用方传入，不破坏基座与 null 语义）', () => {
+  const box = { dataset: { id: 'ft-asm', fkey: 'friends' } };
+  const ctx = assembleCtx(box, { syncChecks: () => {} });
+  assert.equal(typeof ctx.syncChecks, 'function', 'extras 成员挂到装配 ctx 上');
+  assert.equal(typeof ctx.commit, 'function', 'extras 叠加不破坏 commit 基座');
+  assert.equal(assembleCtx(box).syncChecks, undefined, '缺省不注入 extras');
+  assert.equal(
+    assembleCtx({ dataset: { id: 'nonexistent', fkey: 'k' } }, { syncChecks: () => {} }),
+    null,
+    '未注册功能仍 null，extras 不参与解析',
+  );
+});
+
 test('assembleCtx：标量 UID 行 data-ukey 兜底（无 data-fkey）', () => {
   reactor.register({
     id: 'ft-asm-uid',
