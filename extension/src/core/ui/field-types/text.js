@@ -55,8 +55,8 @@ function renderText(val, fd, c, fid) {
     );
   }
   return (
-    `<label class="pc-row${rowCls}"><span>${fd.label}</span>` +
-    `<span class="pc-fval" data-fid="${fid}" data-fkey="${fd.key}">${v}</span></label>`
+    `<div class="pc-row${rowCls}"><span>${fd.label}</span>` +
+    `<span class="pc-fval" data-fid="${fid}" data-fkey="${fd.key}">${v}</span></div>`
   );
 }
 

@@ -57,8 +57,13 @@ function render(val, fd, cfg) {
       const idx = r * colCount + c;
       const code = codes[idx];
       const cur = map[code] != null ? map[code] : 0;
-      // select
-      html += '<td class="pc-mmtx-cell"><select class="pc-mmtx-sel" data-code="' + code + '">';
+      // select：行列头拼无障碍名（批次D-1：矩阵每格 select 原本完全无名）
+      html +=
+        '<td class="pc-mmtx-cell"><select class="pc-mmtx-sel" data-code="' +
+        code +
+        '" aria-label="' +
+        escAttr(matrix.rows[r] + '·' + matrix.cols[c]) +
+        '">';
       for (const o of cellOpts) {
         html += `<option value="${o.value}"${o.value === cur ? ' selected' : ''}>${escAttr(o.label)}</option>`;
       }

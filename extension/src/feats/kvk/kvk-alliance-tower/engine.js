@@ -8,6 +8,9 @@
  *     902 串行 await（拍内第 2 条起间隔 TOWER_FOLLOWUP_MS）；队列不足时不撤采集队，记录 no-free-slot 等下一拍或回城/事件重扫。
  *   - 回城/13201/10452/chat 放置消息/config
  *     在飞期间合并为 cycle.pending，本轮正常结束立即补扫。不加速；服务端英雄互斥拒因退避 180s。
+ *   - 弹回检测（2026-12-30 玩家日志实证）：watched 派兵记录到达后被拒收/弹回（返程或余量恒不降）计入站点
+ *     弹回账本，连续达阈值（默认 2 次）冷却 15 分钟不再选该站；频控拒因（march_time_control_info001）
+ *     按拍内递增间隔重试一次，仍失败停止本批。
  */
 import { createCycle } from '../../../core/cycle.js';
 import { createLog } from '../../../core/log.js';
@@ -18,10 +21,15 @@ import {
   DEFAULT_FORCE_CAPACITY,
   HERO_BUSY_COOLDOWN_MS,
   MARCH_TYPE_TO_KVK_ALLIANCE_BUILD,
+  TOWER_BOUNCE_COOLDOWN_MS,
+  TOWER_BOUNCE_THRESHOLD,
   TOWER_FOLLOWUP_MS,
   TOWER_PENDING_TTL_MS,
+  TOWER_RATE_RETRY_MAX_MS,
+  TOWER_RATE_RETRY_MS,
   TOWER_RETRY_MS,
   TOWER_TICK_MS,
+  TOWER_WATCH_MS,
 } from './constants.js';
 import * as logic from './logic.js';
 
@@ -36,6 +44,8 @@ export class AllianceTowerEngine {
     this.reason = '';
     this.heroBusyUntil = 0;
     this.pending = [];
+    this.watched = [];
+    this.towerCooldowns = {};
     this._cycle = null;
     this._offHome = null;
     this._tickInFlight = false;
@@ -165,6 +175,8 @@ export class AllianceTowerEngine {
     this.reason = '';
     this.heroBusyUntil = 0;
     this.pending = [];
+    this.watched = [];
+    this.towerCooldowns = {};
     if (!this.isLiveReady()) {
       this._note('live-gate-off');
       this.log.info('live send gate off, read-only idle; no packets/timers.');
@@ -204,6 +216,8 @@ export class AllianceTowerEngine {
       this._cycle = null;
     }
     this.pending = [];
+    this.watched = [];
+    this.towerCooldowns = {};
     this._emitUI();
   }
 
@@ -714,6 +728,44 @@ export class AllianceTowerEngine {
 
     var now = this.now();
     this.pending = logic.reconcilePending(this.pending, marches, now, TOWER_PENDING_TTL_MS);
+    // 弹回结算：watched 独立观察窗（pending 会被在途占位提前清掉，撑不到返程）；
+    // 余量下降=服务端已接收即弃，返程/到家铁证或超窗余量恒不降=记一次弹回，达阈值冷却该站
+    var scanMap = logic.buildScanMap(rows, { buildingRows: buildingRows, seasonId: seasonId });
+    var bounceRes = logic.settlePendingBounces(this.watched, marches, scanMap, now, TOWER_WATCH_MS);
+    this.watched = bounceRes.kept;
+    var cooled = false;
+    for (var bi = 0; bi < bounceRes.bounced.length; bi++) {
+      var bp = bounceRes.bounced[bi];
+      var bId = bp.towerId;
+      if (bId == null || bId === '') continue;
+      this.towerCooldowns = logic.recordTowerBounce(this.towerCooldowns, bId, now);
+      var rec = this.towerCooldowns[String(bId)];
+      this.log.info(
+        'tower bounce observed. tower=%s;x=%s;y=%s;count=%s;troops=%s',
+        bId,
+        bp.x,
+        bp.y,
+        rec ? rec.count : '-',
+        bp.troops,
+      );
+      if (
+        logic.towerCooldownActive(
+          this.towerCooldowns,
+          bId,
+          now,
+          TOWER_BOUNCE_THRESHOLD,
+          TOWER_BOUNCE_COOLDOWN_MS,
+        )
+      ) {
+        cooled = true;
+        this.log.info(
+          'tower bounced %d times, cooldown %ds. tower=%s',
+          TOWER_BOUNCE_THRESHOLD,
+          Math.round(TOWER_BOUNCE_COOLDOWN_MS / 1000),
+          bId,
+        );
+      }
+    }
     var occupied =
       logic.countTowerOccupancy(marches, MARCH_TYPE_TO_KVK_ALLIANCE_BUILD) + this.pending.length;
     var maxTeamsLeft = this.cfg.maxTeams - occupied;
@@ -729,16 +781,30 @@ export class AllianceTowerEngine {
       return baseDelay;
     }
     var filtered = logic.filterCandidatesByMore(candidates, marches, this.cfg.more, this.pending);
+    // 弹回冷却中的站整段剔除；本拍确有弹回时立即重扫，让剩余候选无缝接上
+    if (Object.keys(this.towerCooldowns).length) {
+      filtered = filtered.filter(
+        function (c) {
+          return !logic.towerCooldownActive(
+            this.towerCooldowns,
+            c.id,
+            now,
+            TOWER_BOUNCE_THRESHOLD,
+            TOWER_BOUNCE_COOLDOWN_MS,
+          );
+        }.bind(this),
+      );
+    }
     var sorted = logic.sortCandidates(filtered, this.cfg.prior, this._playerPos());
     if (!sorted.length) {
-      this._note('no-candidate');
+      this._note(cooled ? 'tower-bounced' : 'no-candidate');
       this.log.debug(
         'no candidate tower. total=%d;filtered=%d;occupied=%d',
         candidates.length,
         filtered.length,
         occupied,
       );
-      return baseDelay;
+      return cooled ? TOWER_FOLLOWUP_MS : baseDelay;
     }
 
     if (typeof net.isSending === 'function' && net.isSending(CMD_MARCH_WORLD_POINT)) {
@@ -794,6 +860,9 @@ export class AllianceTowerEngine {
     var slotsLeft = freeSlots;
     var succeeded = 0;
     var batchBlocked = false;
+    // 频控自适应：拍内 902 间隔从 TOWER_FOLLOWUP_MS 起步，命中服务端「操作过快」后抬升重试间隔
+    var rateLimited = false;
+    var gap = TOWER_FOLLOWUP_MS;
     for (var ai = 0; ai < assignments.length; ai++) {
       if (!(slotsLeft >= 1)) break;
       var asg = assignments[ai];
@@ -807,10 +876,10 @@ export class AllianceTowerEngine {
         this._note('march-sending');
         this.log.debug('902 already in flight before attack, skip.');
         this._emitUI();
-        return succeeded > 0 ? TOWER_FOLLOWUP_MS : baseDelay;
+        return succeeded > 0 ? gap : baseDelay;
       }
       if (succeeded > 0) {
-        await this._sleep(TOWER_FOLLOWUP_MS);
+        await this._sleep(gap);
         if (!this.isAlive() || !this.isLiveReady()) {
           this._note('not-alive');
           this._emitUI();
@@ -845,27 +914,47 @@ export class AllianceTowerEngine {
           heroIds: asg.heroIds,
         };
       }
-      var attackRet = null;
-      try {
-        attackRet = await march.attack({
-          marchType: MARCH_TYPE_TO_KVK_ALLIANCE_BUILD,
-          target: { x: chosen.x, y: chosen.y },
-          data: asg.plan,
-        });
-      } catch (err) {
-        attackRet = null;
-        this.log.warn(
-          '902 attack threw. tower=%s;x=%d;y=%d;err=%s',
-          chosen.id,
-          chosen.x,
-          chosen.y,
-          err && err.message ? err.message : String(err),
-        );
-      }
+      var attackRet = await this._sendTowerAttack(march, asg, chosen);
       if (!this.isAlive()) {
         this._note('not-alive');
         this._emitUI();
         return baseDelay;
+      }
+      if (logic.isMarchRateTooFast(attackRet)) {
+        var retryMs = Math.min(Math.max(TOWER_RATE_RETRY_MS, gap * 2), TOWER_RATE_RETRY_MAX_MS);
+        this.log.info(
+          '902 rate-limited, retry in %dms. mode=%s;tower=%s;x=%d;y=%d',
+          retryMs,
+          this.cfg.mode,
+          chosen.id,
+          chosen.x,
+          chosen.y,
+        );
+        gap = retryMs;
+        await this._sleep(retryMs);
+        if (!this.isAlive() || !this.isLiveReady()) {
+          this._note('not-alive');
+          this._emitUI();
+          return baseDelay;
+        }
+        attackRet = await this._sendTowerAttack(march, asg, chosen);
+        if (!this.isAlive()) {
+          this._note('not-alive');
+          this._emitUI();
+          return baseDelay;
+        }
+        if (logic.isMarchRateTooFast(attackRet)) {
+          rateLimited = true;
+          this._note('march-rate-limited');
+          this.log.info(
+            '902 rate-limited twice, stop batch. mode=%s;tower=%s;dispatched=%d',
+            this.cfg.mode,
+            chosen.id,
+            succeeded,
+          );
+          this._emitUI();
+          break;
+        }
       }
       if (attackRet && attackRet.ok) {
         this.heroBusyUntil = 0;
@@ -885,11 +974,19 @@ export class AllianceTowerEngine {
           heroIds: asg.heroIds.slice(),
           troops: asg.troops,
         });
+        this.watched.push({
+          towerId: chosen.id,
+          x: chosen.x,
+          y: chosen.y,
+          at: this.now(),
+          troops: asg.troops,
+          serverRemaining: chosen.remaining,
+        });
         slotsLeft--;
         succeeded++;
         this._note('attack-ok');
         this.log.info(
-          'attack ok. mode=%s;preset=%d;tower=%s;x=%d;y=%d;troops=%d;remaining=%s;capacity=%d;occupied=%d;pending=%d',
+          'attack ok. mode=%s;preset=%d;tower=%s;x=%d;y=%d;troops=%d;remaining=%s;capacity=%d;occupied=%d;pending=%d;watched=%d',
           this.cfg.mode,
           asg.preset,
           chosen.id,
@@ -900,6 +997,7 @@ export class AllianceTowerEngine {
           chosen.capacity,
           occupied,
           this.pending.length,
+          this.watched.length,
         );
         continue;
       }
@@ -947,6 +1045,9 @@ export class AllianceTowerEngine {
       return TOWER_RETRY_MS;
     }
 
+    if (rateLimited) {
+      return succeeded > 0 ? Math.max(TOWER_FOLLOWUP_MS, gap) : TOWER_RETRY_MS;
+    }
     if (succeeded > 0) {
       this._note('attack-ok');
       this.log.info(
@@ -965,6 +1066,25 @@ export class AllianceTowerEngine {
     this._note('no-free-slot');
     this._emitUI();
     return baseDelay;
+  }
+
+  async _sendTowerAttack(march, asg, chosen) {
+    try {
+      return await march.attack({
+        marchType: MARCH_TYPE_TO_KVK_ALLIANCE_BUILD,
+        target: { x: chosen.x, y: chosen.y },
+        data: asg.plan,
+      });
+    } catch (err) {
+      this.log.warn(
+        '902 attack threw. tower=%s;x=%d;y=%d;err=%s',
+        chosen.id,
+        chosen.x,
+        chosen.y,
+        err && err.message ? err.message : String(err),
+      );
+      return null;
+    }
   }
 
   _safeCall(obj, method, args, fallback) {

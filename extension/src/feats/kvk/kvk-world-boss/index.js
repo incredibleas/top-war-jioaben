@@ -262,6 +262,7 @@ reactor.register({
   symbols: [],
   kinds: ['kvk'],
   places: ['base', 'world'],
+  offInCombat: true,
   available: function () {
     return kvk.isKVK() ? true : { ok: false, reason: 'KVK 赛季未开启' };
   },

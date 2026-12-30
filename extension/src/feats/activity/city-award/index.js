@@ -347,7 +347,8 @@ reactor.register({
   storageKey: 'pocketcc.feat.cityAward',
   symbols: ['activityController'],
   places: ['base', 'world'],
-  kinds: ['homeland'],
+  // KVK 开放：领取走 9657 家族协议按目标 uid 发包，不依赖本服世界图；活动在期由 available 兜底
+  kinds: ['homeland', 'kvk'],
   available: available,
   offInCombat: true,
   defaults: { enabled: false },

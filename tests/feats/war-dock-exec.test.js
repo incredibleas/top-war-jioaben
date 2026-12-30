@@ -1769,3 +1769,54 @@ test('exec 雷神 · 其它军种队列不拦截本军种', async () => {
   assert.equal(r.trained, 3);
   assert.ok(net.sent.some((s) => s.cmd === 4184));
 });
+
+test('exec 训练：落兵空间不足按可落数裁剪并溢置他营，不整渠道拒发', async () => {
+  const camps = {
+    101001: {
+      ready: true,
+      list: [camp(), camp({ id: 'b2', pos: 600 })],
+      speedItem: { itemId: 5, amount: 10, secPerUse: 3600, useMax: 500000 },
+    },
+  };
+  // 全图只剩 3 格：b1 先占 2、b2 占 1，最后 1 兵缺口裁剪而非拒发（修 20261228 事故）
+  let spots = 3;
+  const api = {
+    forArmy: () => camps[101001],
+    freePos(pos, armyId, occupied) {
+      if (!(spots > 0)) return null;
+      spots--;
+      const i = occupied.length;
+      const sp = { x: 10 + i, y: 20 + i, posId: 100000 + i };
+      occupied.push(sp.posId);
+      return sp;
+    },
+  };
+  const net = netOf((cmd) => {
+    if (cmd === 101) {
+      return {
+        ok: true,
+        code: 0,
+        data: { building: { curProductNum: 1, proLastTime: 60, proTime: 1060 } },
+      };
+    }
+    return null;
+  });
+  const r = await runTrain(
+    net,
+    {
+      mode: 'item',
+      byCamp: [
+        { id: 'b1', pos: 500, armyId: 101001, units: 2 },
+        { id: 'b2', pos: 600, armyId: 101001, units: 2 },
+      ],
+      itemId: 5,
+      itemCount: 4,
+    },
+    depsWith(camps, { campApi: api }),
+  );
+  assert.equal(r.ok, true);
+  assert.equal(r.trained, 3);
+  const orders = net.sent.filter((s) => s.cmd === 101);
+  assert.equal(orders.length, 3);
+  assert.equal(orders.filter((o) => String(o.body.id) === 'b2').length, 1);
+});

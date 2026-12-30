@@ -288,6 +288,7 @@ export async function runTrain(net, spec, deps) {
   var groups = [];
   var snaps = Object.create(null);
   var campIds = [];
+  var pending = [];
   for (var i = 0; i < byCamp.length; i++) {
     var e = byCamp[i];
     var units = Math.max(0, Math.floor(Number(e && e.units) || 0));
@@ -304,6 +305,7 @@ export async function runTrain(net, spec, deps) {
       id: cid,
       armyId: armyId,
       units: units,
+      pos: Number(camp.pos),
       coinPer: Math.max(0, Number(camp.produceCoin) || 0),
       oilPer: Math.max(0, Number(camp.produceOil) || 0),
       targets: [],
@@ -312,12 +314,43 @@ export async function runTrain(net, spec, deps) {
     };
     var qids = Array.isArray(camp.queueIds) ? camp.queueIds : [];
     for (var qi = 0; qi < qids.length; qi++) g.before[String(qids[qi])] = 1;
+    // 落兵点是全图共享口径：本营选不出不再整渠道放弃，缺口留给其它营溢置，
+    // 实在放不下就按实际可落数裁剪下单（修 20261228：235 兵对 194 格池整批拒发）
     for (var u = 0; u < units; u++) {
       var spot = deps.campApi.freePos(Number(camp.pos), armyId, occupied);
-      if (!spot) return fail('无可用落兵点');
+      if (!spot) break;
       g.targets.push({ campId: cid, x: spot.x, y: spot.y });
     }
+    g.units = g.targets.length;
+    if (g.units < units) pending.push({ g: g, short: units - g.targets.length });
     groups.push(g);
+  }
+  var placeShort = 0;
+  for (var pd = 0; pd < pending.length; pd++) {
+    var pw = pending[pd];
+    while (pw.short > 0) {
+      var got = 0;
+      for (var og = 0; og < groups.length && pw.short > 0; og++) {
+        var g2 = groups[og];
+        if (g2 === pw.g || g2.armyId !== pw.g.armyId) continue;
+        var s2 = deps.campApi.freePos(g2.pos, g2.armyId, occupied);
+        if (!s2) continue;
+        g2.targets.push({ campId: g2.id, x: s2.x, y: s2.y });
+        g2.units++;
+        pw.short--;
+        got++;
+      }
+      if (!got) break; // 其余营地也选不出：池已尽，接受缺口
+    }
+    placeShort += pw.short;
+    if (pw.short > 0 && deps.log) {
+      deps.log.warn(
+        'war-dock train place short. camp=%s;army=%s;dropped=%s',
+        pw.g.id,
+        pw.g.armyId,
+        pw.short,
+      );
+    }
   }
   // 只加速、不下单的在产营地（计划已把旧队列兵计入供给）：并进 campIds 一起 163 扫掉
   var sweep = spec && Array.isArray(spec.sweep) ? spec.sweep : [];
@@ -348,7 +381,7 @@ export async function runTrain(net, spec, deps) {
   if (!groups.length) return fail('训练数量为 0');
   var trainedTotal = 0;
   for (var tn = 0; tn < groups.length; tn++) trainedTotal += groups[tn].units;
-  if (!trainedTotal) return fail('训练数量为 0');
+  if (!trainedTotal) return fail(placeShort > 0 ? '无可用落兵点' : '训练数量为 0');
   // 时长未知分支可能按加速池裁剪批次，回执数量以裁剪后的 groups 为准
   function trainedNow() {
     var n = 0;

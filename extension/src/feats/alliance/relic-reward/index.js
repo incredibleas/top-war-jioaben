@@ -437,7 +437,7 @@ function run(ctx) {
 
 /**
  * 向 reactor 注册本功能说明书：地图限定 base/world（Home/NWorldMap），无 offInCombat（纯发包不派兵）；
- *   面板单字段——领取优先级 sortlist（整池拖拽调序；遗迹状态不再在面板展示）。
+ *   面板单字段——领取优先级 dynlist·sortable（整池拖拽调序；遗迹状态不再在面板展示）。
  *   轮询/间距/池为内置常量；优先级顺序（order）为唯一持久配置。
  */
 reactor.register({
@@ -451,8 +451,9 @@ reactor.register({
   fields: [
     {
       key: 'order',
-      type: 'sortlist',
-      label: '远古遗迹-道具 · 领取优先级',
+      type: 'dynlist',
+      sortable: true,
+      label: '领取优先级',
       hint: '拖动调整顺序，顺序靠前优先领取',
       resolve: item.sortResolve,
     },

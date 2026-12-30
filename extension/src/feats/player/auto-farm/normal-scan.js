@@ -7,8 +7,9 @@
  * 优先等级高的田靠「逐级降序」保证：906 一次只按 (家族, 等级) 返回一个可采点，不带排序能力，
  * 故 pick() 从 5 级往下逐级问，首个命中即返回（旧实现固定单一等级，无法表达"优选高级田"）。
  *
- * 应答即下田前信息获取：906 应答的 point.r 自带 ownerId('0'=无主) / amount，足以判定"可下"，
- * 不再额外发 901（与机械田必须 901+1034、遗迹田必须 901 的差别见 priority.js）。
+ * 应答即下田前信息获取：906 应答的 point.r 自带 ownerId('0'=无主) / amount，足以判定"可下"
+ * （amount 仅家图参与判定，KVK 图口径不同，见 probeLevel），不再额外发 901
+ * （与机械田必须 901+1034、遗迹田必须 901 的差别见 priority.js）。
  *
  * 等级缓存（levelCache）：同一家族 3 分钟内探到的最好等级会作为下一次搜索的起点，
  * 避免「实际只有 1 级田」的行每拍白打 5 发 906；TTL 到期或失败即回退满档重探。
@@ -28,6 +29,7 @@
  */
 import { gameData, kvk } from '../../../core/game-api.js';
 import { map } from '../../../core/map.js';
+import { worldState } from '../../../core/world/state.js';
 import {
   fieldGroupOf,
   groupTypeFor,
@@ -69,7 +71,25 @@ var dropWarnAt = {};
 // 本模块经 import 取用，并在 normal 单例上透传 resourceMeta 供 index/priority 消费。
 
 /**
- * 单级 906 搜索：命中即可采点（ownerId==='0' 且 amount>0），否则 null。
+ * 此刻是否站在 KVK 图上（地图轴，判据与 index.onKvkMap 同源）：
+ * 906/901 应答的 r.amount 只在**家图**是「剩余储量」口径，KVK 图不是（见 probeLevel 落点谓词）。
+ * @returns {boolean}
+ */
+function onKvkMapNow() {
+  try {
+    var mk = worldState.mapKind();
+    return (
+      mk === worldState.KIND.kvk_c4 ||
+      mk === worldState.KIND.kvk_c8 ||
+      mk === worldState.KIND.kvk_c8s2
+    );
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 单级 906 搜索：命中即可采点（ownerId==='0'；家图再加 amount>0），否则 null。
  * 三态必须由调用方分辨，否则「没发出去」会被当成「这档没田」：
  *   tried=false 该档表里没有行（零发包，可预期）；sent=false 连发被 cdTime/isSending 丢掉；
  *   answered=true && !hasRaw 服务端明确应答无点（这一档现在真没田）。
@@ -119,7 +139,10 @@ async function probeLevel(family, level, taken, isBlocked) {
   }
   var r = pt.r || {};
   if (r.ownerId != null && String(r.ownerId) !== '0') return out;
-  if ((Number(r.amount) || 0) <= 0) return out;
+  // amount 分图口径（实录 dashcam-rec-20261230T110352 实证）：家图 amount=剩余储量，>0 才可下；
+  // KVK 图上它不是储量口径——C8 的 1205 点恒 "0.0" 但手动 902 采集被服务端受理，kvkGather 同图无 amount 闸实机可采。
+  // 照家图谓词会把 KVK 普通田全杀光，「先装配后找田」退化成每拍 897/898 churn（用户 20261230 反馈实证）。
+  if (!onKvkMapNow() && (Number(r.amount) || 0) <= 0) return out;
   out.point = { x: pt.x | 0, y: pt.y | 0, level: level, itemId: gid };
   return out;
 }

@@ -202,7 +202,13 @@ const STYLE = `
 /* 小屏四向都放不下：改底部抽屉，不再跟随图标 */
 .pop.sheet { left: 8px; right: 8px; bottom: 8px; top: auto; width: auto; max-height: 68vh; }
 .pop .hd, .pop .sub, .pop .cntline, .pop .herowarn, .pop .prog, .pop .progtxt, .pop .acts { flex: none; }
-.pop .bd { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.pop .bd { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .18) transparent; }
+/* 弹层滚动条与面板同款：细身、透明轨道、半透明圆角滑块 */
+.pop .bd::-webkit-scrollbar, .pop.report .chs::-webkit-scrollbar { width: 7px; height: 7px; }
+.pop .bd::-webkit-scrollbar-track, .pop.report .chs::-webkit-scrollbar-track { background: transparent; }
+.pop .bd::-webkit-scrollbar-thumb, .pop.report .chs::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .18); border-radius: 4px; }
+.pop .bd::-webkit-scrollbar-thumb:hover, .pop.report .chs::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .3); }
+.pop .bd::-webkit-scrollbar-corner, .pop.report .chs::-webkit-scrollbar-corner { background: transparent; }
 .pop-arrow {
   position: fixed; z-index: 0; width: 10px; height: 10px; pointer-events: none;
   background: rgba(10, 24, 40, .95);

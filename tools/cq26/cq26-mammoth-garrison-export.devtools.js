@@ -1,6 +1,6 @@
 /* global __require */
 /**
- * 猛犸突袭 · 驻守玩家列表导出 CSV（游戏页控制台只读片段，纯游戏 API，不依赖 pocketcc）
+ * 印石 · 猛犸突袭驻守玩家列表导出 CSV（游戏页控制台只读片段，纯游戏 API，不依赖 pocketcc）
  *
  * 用法：打开猛犸突袭「驻守」部队面板 → 游戏页控制台整段粘贴运行 → 自动下载 CSV。
  * 数据源：2177 SERIES_FROST_MONSTER_STRIKE_DEF_TROOP_INFO_OPEN，req `{}`，
@@ -8,8 +8,9 @@
  * 游戏原生件：__require('NetMgr').NET.sendPBV2（同 CQ26DBTroopsInfoPanel 发包口径）、
  *   __require('NRequestIdV2') 取协议号、__require('NumUtils').NumUtils.getLargeNumberShow 战力缩写
  *   （即面板「125M」同款换算）、__require('DataCenter').DATA.UserData.ServerId 取区号。
- * 口径：每玩家一行，按队列战力降序；列 = 日期时间(取数时刻, YYYY-MM-DD HH:mm:ss)/UID/玩家名/队列战力/出征数(各槽 armyNum 求和)。
+ * 口径：每玩家一行，按队列战力降序；列 = 日期时间(取数时刻, YYYY-MM-DD HH:mm:ss)/分组/UID/玩家名/队列战力/出征数(各槽 armyNum 求和)。
  *   UID 为 Int64（{_low,_high}），BigInt 拼接防精度丢失；只发这一条读协议，不触碰写动作。
+ *   分组取自 tools/cq26/cq26-groups.devtools.js 装载的 window.CQ26_GROUPS（按玩家名精确匹配），未装载或查不到则留空。
  * 文件名：<区号>-猛犸突袭-<YYYYMMDD_HHMMSS>.csv
  */
 (() => {
@@ -92,15 +93,16 @@
     const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
     const fileStamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 
+    const GROUPS = window.CQ26_GROUPS || {};
     const rows = [...byPlayer.entries()]
       .sort((a, b) => b[1].power - a[1].power)
-      .map(([uid, r]) => [dateStr, uid, r.name, fmtLarge(r.power), r.troops]);
+      .map(([uid, r]) => [dateStr, GROUPS[r.name] ?? '', uid, r.name, fmtLarge(r.power), r.troops]);
 
     const esc = (x) => {
       const s = String(x);
       return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     };
-    const header2 = ['日期时间', 'UID', '玩家名', '队列战力', '出征数'];
+    const header2 = ['日期时间', '分组', 'UID', '玩家名', '队列战力', '出征数'];
     const csv = '\uFEFF' + [header2, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');
 
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -109,6 +111,9 @@
     a.download = `${serverId || 'unknown'}-猛犸突袭-${fileStamp}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-    console.log(`已下载 ${a.download}：驻守行军 ${list.length} 支 / 玩家 ${rows.length} 人`);
+    const hit = rows.filter((r) => r[2] !== '').length;
+    console.log(
+      `已下载 ${a.download}：驻守行军 ${list.length} 支 / 玩家 ${rows.length} 人 / 命中分组 ${hit} 人${Object.keys(GROUPS).length ? '' : '（分组字典未装载，先跑 cq26-groups.devtools.js）'}`,
+    );
   });
 })();

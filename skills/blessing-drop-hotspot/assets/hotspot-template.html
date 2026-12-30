@@ -1,0 +1,1403 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>落点热点分布</title>
+<style>
+  :root {
+    --bg: #070c14;
+    --card: rgba(12, 22, 37, 0.92);
+    --card2: rgba(9, 17, 29, 0.92);
+    --line: rgba(105, 134, 170, 0.20);
+    --line2: rgba(105, 134, 170, 0.32);
+    --text: #edf4fc;
+    --muted: #8ea3bb;
+    --dim: #6f839b;
+    --teal: #5eead4;
+    --amber: #ffb454;
+    --gold: #ffd166;
+    --red: #ff5d73;
+    --blue: #60a5fa;
+    --purple: #c084fc;
+    --font: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
+    --mono: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
+    --num: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background:
+      radial-gradient(1200px 640px at 16% -8%, rgba(30, 68, 102, 0.55), transparent 62%),
+      radial-gradient(1000px 620px at 104% -2%, rgba(77, 45, 104, 0.34), transparent 58%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+  }
+  body::before {
+    content: "";
+    position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background-image:
+      linear-gradient(rgba(130, 165, 205, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(130, 165, 205, 0.035) 1px, transparent 1px);
+    background-size: 42px 42px;
+    mask-image: linear-gradient(180deg, rgba(0,0,0,0.8), transparent 70%);
+  }
+  .page { position: relative; z-index: 1; max-width: 1600px; margin: 0 auto; padding: 22px 32px 16px; }
+
+  /* ---------- Hero ---------- */
+  .hero { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 14px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 650; letter-spacing: 0.16em; color: #7fd8d0; margin-bottom: 7px; }
+  .eyebrow .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 12px rgba(45, 212, 191, 0.9); }
+  h1 { margin: 0; font-size: 31px; line-height: 1.14; font-weight: 700; letter-spacing: -0.01em; color: #f4f8fd; }
+  h1 .accent { background: linear-gradient(90deg, #ffd166 0%, #ff975d 52%, #ff6f91 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .sub { margin: 7px 0 0; font-size: 13px; color: #90a5bd; }
+  .sub b { color: #e2edf9; font-weight: 600; }
+  .sub .sep { margin: 0 7px; color: #4c6078; }
+  .hero-right { display: flex; flex-direction: column; align-items: flex-end; gap: 7px; flex: none; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(120, 150, 185, 0.22); background: rgba(14, 24, 39, 0.68); font-size: 12px; color: #c9d8e9; white-space: nowrap; }
+  .pill span { color: #7e92aa; }
+  .pill .live { width: 6px; height: 6px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 9px rgba(94, 234, 212, 0.85); }
+
+  /* ---------- KPI ---------- */
+  .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .kpi { position: relative; overflow: hidden; padding: 13px 16px 12px 19px; border-radius: 14px; border: 1px solid var(--line); background: linear-gradient(180deg, rgba(18, 31, 49, 0.94), rgba(10, 18, 30, 0.94)); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24); }
+  .kpi::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--ac, var(--amber)); opacity: 0.9; }
+  .kpi::after { content: ""; position: absolute; right: -28px; top: -34px; width: 110px; height: 110px; border-radius: 50%; background: radial-gradient(circle, var(--ac, var(--amber)), transparent 68%); opacity: 0.10; pointer-events: none; }
+  .kpi-label { font-size: 11.5px; color: #8ea3bb; letter-spacing: 0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi-val { display: flex; align-items: baseline; gap: 4px; margin-top: 4px; font-family: var(--num); font-size: 30px; line-height: 1.05; font-weight: 650; color: #f6faff; letter-spacing: 0.01em; }
+  .kpi-val .unit { font-family: var(--font); font-size: 12.5px; font-weight: 500; color: #9fb3c9; }
+  .kpi-sub { margin-top: 5px; font-size: 10.8px; color: #758aa3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi-sub b { color: #a9bfd6; font-weight: 600; }
+
+  /* ---------- Layout ---------- */
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 430px; gap: 14px; align-items: stretch; }
+  .card { border-radius: 16px; border: 1px solid var(--line); background: linear-gradient(180deg, var(--card), var(--card2)); box-shadow: 0 14px 38px rgba(0, 0, 0, 0.30); }
+  .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .card-title { font-size: 15px; font-weight: 650; color: var(--text); letter-spacing: 0.01em; line-height: 1.25; }
+  .card-title .dim { margin-left: 5px; font-size: 11.5px; font-weight: 500; color: #8094ad; letter-spacing: 0.07em; }
+  .card-sub { margin-top: 3px; font-size: 10.8px; color: #778ca5; line-height: 1.35; }
+  .mono { font-family: var(--mono); }
+
+  /* ---------- Map card ---------- */
+  .map-card { padding: 14px 16px 11px; display: flex; flex-direction: column; min-width: 0; }
+  .layers { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; padding-top: 1px; }
+  .layer { appearance: none; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; border: 1px solid rgba(108, 138, 171, 0.24); background: rgba(10, 18, 31, 0.72); color: #8fa4bc; font: inherit; font-size: 10.5px; transition: 0.15s ease; }
+  .layer i { width: 6px; height: 6px; border-radius: 50%; background: #4c5d72; transition: 0.15s ease; }
+  .layer:hover { border-color: rgba(126, 176, 222, 0.5); color: #d6e5f5; }
+  .layer.on { color: #e2edf9; border-color: rgba(126, 176, 222, 0.44); background: rgba(28, 48, 72, 0.74); }
+  .layer.on i { background: var(--teal); box-shadow: 0 0 8px rgba(94, 234, 212, 0.85); }
+  .canvas-wrap { position: relative; margin-top: 9px; line-height: 0; }
+  #map { display: block; width: 100%; height: auto; border-radius: 12px; cursor: crosshair; background: #0a151f; }
+  .tooltip { position: absolute; display: none; z-index: 5; pointer-events: none; min-width: 168px; max-width: 264px; padding: 8px 10px; border-radius: 9px; background: rgba(7, 13, 24, 0.96); border: 1px solid rgba(255, 186, 108, 0.5); box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5); line-height: 1.45; font-size: 11px; color: #dce8f6; }
+  .tip-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 2px; }
+  .tip-coord { font-family: var(--mono); font-size: 12px; font-weight: 600; color: #fff3d6; }
+  .tip-tag { font-size: 9.5px; font-weight: 600; color: #2a1904; background: linear-gradient(135deg, #ffd166, #ff9f43); padding: 1px 6px; border-radius: 999px; }
+  .tip-row { font-size: 11px; color: #c4d4e6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tip-row b { color: #ffd7a1; font-weight: 650; }
+  .tip-row.dim { color: #8296ae; font-size: 10.5px; }
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 13px; margin-top: 9px; font-size: 10.6px; color: #8ea2ba; line-height: 1.2; }
+  .legend .item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .heat-bar { width: 104px; height: 8px; border-radius: 999px; background: linear-gradient(90deg, rgba(48, 48, 122, 0.35), #4b2da1 14%, #8a289f 30%, #d73070 48%, #f26a34 64%, #fcb02f 80%, #fff1a6 100%); border: 1px solid rgba(255, 255, 255, 0.12); }
+  .heat-cap { color: #6f839b; font-size: 9.8px; }
+  .sw { display: inline-block; flex: none; }
+  .sw.star { color: var(--teal); font-size: 11px; line-height: 1; text-shadow: 0 0 8px rgba(94, 234, 212, 0.7); }
+  .sw.throne { width: 8px; height: 8px; background: var(--gold); transform: rotate(45deg); border-radius: 1px; box-shadow: 0 0 7px rgba(255, 209, 102, 0.55); }
+  .sw.own { width: 7px; height: 7px; border-radius: 50%; background: rgba(94, 234, 212, 0.72); }
+  .sw.other { width: 7px; height: 7px; border-radius: 50%; background: rgba(160, 174, 192, 0.72); }
+  .sw.res { width: 7px; height: 7px; border-radius: 50%; background: conic-gradient(#5aa9ff 0 25%, #9bd65a 0 50%, #f4c152 0 75%, #b58cf2 0); }
+  .sw.mon { width: 7px; height: 7px; border-radius: 50%; background: rgba(240, 128, 144, 0.72); }
+  .sw.vault { width: 8px; height: 8px; background: #38bdf8; transform: rotate(45deg); border-radius: 1px; opacity: 0.9; }
+  .sw.hotdot { width: 8px; height: 8px; border-radius: 50%; background: #fffcf5; box-shadow: 0 0 0 1.5px rgba(6, 12, 22, 0.85), 0 0 6px rgba(255, 255, 255, 0.5); }
+
+  /* ---------- Sidebar ---------- */
+  .side { display: flex; flex-direction: column; gap: 12px; min-height: 0; min-width: 0; }
+  .side .card { padding: 12px 16px 12px; }
+  .top-card { flex: 1; display: flex; flex-direction: column; }
+  .sum-pill { flex: none; padding: 3px 9px; border-radius: 999px; border: 1px solid rgba(255, 180, 84, 0.28); background: rgba(255, 180, 84, 0.08); color: #ffd39a; font-size: 10.5px; font-weight: 500; white-space: nowrap; }
+  .sum-pill.soft { border-color: rgba(108, 138, 171, 0.28); background: rgba(108, 138, 171, 0.08); color: #a9bfd6; }
+  .hot-list { flex: 1; display: flex; flex-direction: column; justify-content: space-between; margin-top: 7px; }
+  .hot-row { display: grid; grid-template-columns: 24px 76px minmax(0, 1fr) 28px 13px; align-items: center; gap: 7px; padding: 2px 4px; border-radius: 8px; cursor: pointer; transition: background 0.12s ease; }
+  .hot-row:hover, .hot-row.active { background: rgba(255, 183, 92, 0.10); }
+  .hot-rank { width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center; font-family: var(--num); font-size: 11px; font-weight: 650; color: #9db1c8; background: rgba(102, 130, 162, 0.14); border: 1px solid rgba(105, 134, 170, 0.22); }
+  .hot-row[data-rank="1"] .hot-rank { background: linear-gradient(135deg, #ffe08a, #ff9f43); color: #2a1804; border-color: transparent; box-shadow: 0 0 12px rgba(255, 183, 92, 0.38); }
+  .hot-row[data-rank="2"] .hot-rank { background: linear-gradient(135deg, #e2e8f0, #94a3b8); color: #17202e; border-color: transparent; }
+  .hot-row[data-rank="3"] .hot-rank { background: linear-gradient(135deg, #f0b48a, #c2734a); color: #251207; border-color: transparent; }
+  .hot-coord { font-family: var(--mono); font-size: 12px; font-weight: 600; color: #e8f0fa; letter-spacing: 0.01em; }
+  .hot-bar { height: 6px; border-radius: 999px; background: rgba(110, 138, 170, 0.14); overflow: hidden; }
+  .hot-bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #f2773d, #ffd166); }
+  .hot-row[data-rank="1"] .hot-bar i { background: linear-gradient(90deg, #ff9f43, #ffe08a); box-shadow: 0 0 8px rgba(255, 183, 92, 0.35); }
+  .hot-count { font-family: var(--num); font-size: 13px; font-weight: 650; color: #ffd7a1; text-align: right; }
+  .hot-unit { font-size: 10px; color: #7c91a9; }
+
+  /* mini map */
+  .mini-body { display: flex; align-items: center; gap: 14px; margin-top: 8px; }
+  #mini { display: block; width: 222px; height: auto; flex: none; border-radius: 10px; border: 1px solid rgba(105, 134, 170, 0.18); }
+  .mini-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+  .mini-label { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: #aec2d7; }
+  .sw.crop { width: 8px; height: 8px; border-radius: 2px; background: var(--amber); box-shadow: 0 0 8px rgba(255, 180, 84, 0.55); }
+  .sw.out { width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 8px rgba(255, 93, 115, 0.6); }
+  .mini-strong { font-size: 11px; color: #dce8f6; line-height: 1.45; }
+  .mini-out { font-size: 10.5px; color: #ffc2cb; line-height: 1.5; }
+  .mini-note { margin-top: 2px; font-size: 10px; color: #71859d; line-height: 1.45; }
+  .mini-sep { height: 1px; background: rgba(108, 136, 170, 0.16); margin: 1px 0; }
+
+  /* time bars */
+  .bars { display: flex; align-items: flex-end; gap: 5px; height: 92px; margin-top: 7px; }
+  .bcol { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; }
+  .bval { height: 11px; font-family: var(--num); font-size: 9.5px; line-height: 11px; color: #8ea3bb; }
+  .btrack { width: 100%; height: 56px; display: flex; align-items: flex-end; justify-content: center; }
+  .bfill { width: 74%; max-width: 14px; border-radius: 3px 3px 1px 1px; background: linear-gradient(180deg, rgba(125, 165, 205, 0.9), rgba(62, 99, 140, 0.55)); }
+  .bcol.mid .bfill { background: linear-gradient(180deg, #8fc2ef, #4277ad); }
+  .bcol.hot .bfill { background: linear-gradient(180deg, #ffe08a, #ff9f43 55%, #dd5b48); box-shadow: 0 0 10px rgba(255, 170, 80, 0.25); }
+  .bcol.hot .bval { color: #ffd39a; font-weight: 600; }
+  .bcol.zero .bfill { height: 2px !important; background: rgba(110, 138, 170, 0.25); }
+  .blab { padding-top: 1px; font-family: var(--mono); font-size: 9.2px; line-height: 12px; color: #6f849d; }
+
+  /* ---------- Chat events ---------- */
+  .event-card { margin-top: 14px; padding: 13px 16px 14px; }
+  .event-card .card-head { align-items: center; flex-wrap: wrap; row-gap: 8px; }
+  .event-card .card-sub b { color: #c9dbea; font-weight: 600; }
+  .ev-pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
+  .ev-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(108, 138, 171, 0.28); background: rgba(10, 18, 31, 0.72); font-size: 10.8px; color: #a9bfd6; white-space: nowrap; }
+  .ev-pill i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .ev-pill.key { border-color: rgba(94, 234, 212, 0.28); background: rgba(45, 212, 191, 0.07); color: #b7e8e2; }
+  .ev-pill.key i { background: var(--teal); box-shadow: 0 0 8px rgba(94, 234, 212, 0.8); }
+  .ev-pill.cat { border-color: rgba(255, 93, 115, 0.30); background: rgba(255, 93, 115, 0.07); color: #ffcdd4; }
+  .ev-pill.cat i { background: var(--red); box-shadow: 0 0 8px rgba(255, 93, 115, 0.75); }
+  .ev-pill b { font-family: var(--num); font-size: 13px; font-weight: 650; color: #f4f9ff; }
+  .ev-pill em { font-style: normal; color: #ffd166; font-weight: 600; }
+  .ev-timeline { margin-top: 9px; padding: 6px 8px 3px; border-radius: 11px; border: 1px solid rgba(105, 134, 170, 0.16); background: rgba(6, 12, 22, 0.55); }
+  .ev-svg-wrap { line-height: 0; }
+  .ev-svg-wrap svg { display: block; width: 100%; height: auto; }
+  .ev-lists { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr); gap: 11px; margin-top: 10px; }
+  .ev-panel { min-width: 0; padding: 9px 12px 9px; border-radius: 11px; border: 1px solid rgba(105, 134, 170, 0.16); background: rgba(9, 17, 29, 0.55); }
+  .ev-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; font-weight: 650; color: #dce8f6; }
+  .ev-panel-sub { font-size: 10px; font-weight: 500; color: #7e93aa; white-space: nowrap; }
+  .ev-chips { display: flex; flex-wrap: wrap; gap: 5px 6px; margin-top: 8px; }
+  .ev-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 7px; border: 1px solid rgba(94, 234, 212, 0.20); background: rgba(94, 234, 212, 0.07); font-size: 10.4px; line-height: 1.25; color: #c9e6e1; white-space: nowrap; }
+  .ev-chip b { font-family: var(--mono); font-size: 10px; font-weight: 600; color: #8ff0e4; }
+  .ev-chip .x { font-family: var(--num); font-size: 10px; font-weight: 600; color: #ffd39a; }
+  .ev-chip.self { border-color: rgba(255, 209, 102, 0.42); background: rgba(255, 209, 102, 0.11); color: #ffe8b5; }
+  .ev-chip.self b { color: #ffd166; }
+  .ev-chip.cat { border-color: rgba(255, 93, 115, 0.24); background: rgba(255, 93, 115, 0.07); color: #ffd1d8; }
+  .ev-chip.cat b { color: #ff9dac; }
+  .ev-chip.cat.self { border-color: rgba(255, 209, 102, 0.42); background: rgba(255, 209, 102, 0.11); color: #ffe8b5; }
+  .ev-empty { margin-top: 8px; font-size: 10.5px; color: #7f94ac; }
+  .ev-foot { margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(105, 134, 170, 0.12); font-size: 10px; line-height: 1.5; color: #7489a1; }
+  .ev-foot b { color: #a9bfd6; font-weight: 600; }
+
+  /* ---------- Footer ---------- */
+  .notes { margin-top: 11px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 4px 18px; font-size: 10.6px; line-height: 1.55; color: #70849c; }
+  .notes b { margin-right: 4px; color: #9db2ca; font-weight: 600; }
+  .notes .src { white-space: nowrap; font-family: var(--mono); font-size: 9.8px; color: #5f738b; }
+
+  @media (max-width: 1280px) {
+    .grid { grid-template-columns: minmax(0, 1fr) 380px; }
+    .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @media (max-width: 1000px) {
+    .page { padding: 18px 16px 14px; }
+    .hero { flex-direction: column; align-items: flex-start; gap: 10px; }
+    .hero-right { align-items: flex-start; }
+    .grid { grid-template-columns: 1fr; }
+    .side { min-height: 620px; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ev-lists { grid-template-columns: 1fr; }
+    .ev-pills { justify-content: flex-start; }
+    .notes .src { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="hero">
+    <div class="hero-left">
+      <div class="eyebrow"><span class="dot"></span>POCKETCC · <span id="kindEyebrow">—</span></div>
+      <h1><span id="mapTitle">—</span> <span class="accent">热点分布图</span></h1>
+      <p class="sub">玩家 <b id="heroName">—</b><span class="sep">/</span>UID <b id="heroUid">—</b><span class="sep">/</span><span id="heroServer">—</span> 服 · 联盟 <b id="heroAlliance">—</b><span class="sep">/</span>主城 <b id="heroCity">—</b></p>
+    </div>
+    <div class="hero-right">
+      <div class="pill" id="heroRange"><span class="live"></span>—</div>
+      <div class="pill">协议 <span id="heroProto">—</span> <span id="heroProtoVerb">推送</span> <span id="heroGifts">—</span></div>
+    </div>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi" style="--ac: var(--amber)">
+      <div class="kpi-label" id="kpiGiftsLabel">—</div>
+      <div class="kpi-val" id="kpiGifts">—</div>
+      <div class="kpi-sub" id="kpiGiftsSub">—</div>
+    </div>
+    <div class="kpi" style="--ac: var(--teal)">
+      <div class="kpi-label">不同落点坐标</div>
+      <div class="kpi-val" id="kpiCoords">—</div>
+      <div class="kpi-sub" id="kpiCoordsSub">—</div>
+    </div>
+    <div class="kpi" style="--ac: var(--red)">
+      <div class="kpi-label">单点最高热度</div>
+      <div class="kpi-val" id="kpiPeak">—</div>
+      <div class="kpi-sub" id="kpiPeakSub">—</div>
+    </div>
+    <div class="kpi" style="--ac: var(--blue)">
+      <div class="kpi-label">落点在主城 30 单位内</div>
+      <div class="kpi-val" id="kpiNear">—</div>
+      <div class="kpi-sub" id="kpiNearSub">—</div>
+    </div>
+    <div class="kpi" style="--ac: var(--purple)">
+      <div class="kpi-label">主图范围覆盖率</div>
+      <div class="kpi-val" id="kpiCrop">—</div>
+      <div class="kpi-sub" id="kpiCropSub">—</div>
+    </div>
+  </section>
+
+  <main class="grid">
+    <section class="card map-card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">落点密度地图</div>
+          <div class="card-sub" id="mapSub">—</div>
+        </div>
+        <div class="layers" id="layers">
+          <button class="layer on" data-layer="heat"><i></i>热力</button>
+          <button class="layer on" data-layer="marks"><i></i>落点</button>
+          <button class="layer on" data-layer="base"><i></i>地表</button>
+          <button class="layer on" data-layer="labels"><i></i>标注</button>
+        </div>
+      </div>
+      <div class="canvas-wrap" id="mapWrap">
+        <canvas id="map" width="2124" height="1544"></canvas>
+        <div class="tooltip" id="tip"></div>
+      </div>
+      <div class="legend">
+        <span class="item"><span class="heat-bar"></span><span class="heat-cap">低 → 高 · 相对密度</span></span>
+        <span class="item"><span class="sw star">★</span>玩家主城</span>
+        <span class="item"><span class="sw throne"></span>王座</span>
+        <span class="item"><span class="sw own"></span><span id="legendOwnText">—</span></span>
+        <span class="item"><span class="sw other"></span>其他城池</span>
+        <span class="item"><span class="sw res"></span>资源田 / 塔</span>
+        <span class="item"><span class="sw mon"></span>野怪 / BOSS</span>
+        <span class="item"><span class="sw vault"></span>联盟矿 / 仓库</span>
+        <span class="item"><span class="sw hotdot"></span>落点（按次数放大）</span>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="card top-card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">热点榜 <span class="dim">TOP 10</span></div>
+            <div class="card-sub">按坐标落点次数排序 · 悬停可在图上定位</div>
+          </div>
+          <div class="sum-pill" id="sumPill">合计 79 次</div>
+        </div>
+        <div class="hot-list" id="hotList"></div>
+      </section>
+
+      <section class="card mini-card">
+        <div class="card-head">
+          <div><div class="card-title">全服定位 <span class="dim" id="miniServer">—</span></div></div>
+          <div class="card-sub mono" style="margin-top:4px" id="miniWorld">—</div>
+        </div>
+        <div class="mini-body">
+          <canvas id="mini" width="460" height="388"></canvas>
+          <div class="mini-info">
+            <div class="mini-block">
+              <div class="mini-label"><span class="sw crop"></span>主图裁切框</div>
+              <div class="mini-strong mono" id="miniCrop">—</div>
+              <div class="mini-note" id="miniCropNote">—</div>
+            </div>
+            <div class="mini-sep"></div>
+            <div class="mini-block">
+              <div class="mini-label"><span class="sw out"></span><span id="miniOutLabel">—</span></div>
+              <div class="mini-out mono" id="miniOutList">—</div>
+              <div class="mini-note" id="miniOutNote">—</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card time-card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">时段分布 <span class="dim" id="timeProto">—</span></div>
+            <div class="card-sub" id="timeSub">按小时</div>
+          </div>
+          <div class="sum-pill soft" id="timePill">峰值 —</div>
+        </div>
+        <div class="bars" id="bars"></div>
+      </section>
+    </aside>
+  </main>
+
+  <section class="card event-card" id="eventCard" hidden>
+    <div class="card-head">
+      <div>
+        <div class="card-title">盟聊事件时间段 <span class="dim">10919 · equip_wish_26 / 27</span></div>
+        <div class="card-sub" id="evSub">—</div>
+      </div>
+      <div class="ev-pills">
+        <div class="ev-pill key"><i></i><span>领取祝福之匙</span><b id="evKeyTotal">—</b><em id="evKeySelf">—</em></div>
+        <div class="ev-pill cat"><i></i><span>开箱出顶级催化剂</span><b id="evCatTotal">—</b><em id="evCatSelf">—</em></div>
+      </div>
+    </div>
+    <div class="ev-timeline"><div class="ev-svg-wrap" id="evSvg"></div></div>
+    <div class="ev-lists">
+      <div class="ev-panel key-panel">
+        <div class="ev-panel-head"><span>本人领取祝福之匙</span><span class="ev-panel-sub" id="evKeySelfSub">—</span></div>
+        <div class="ev-chips" id="evKeySelfChips"></div>
+        <div class="ev-foot" id="evKeyFoot"></div>
+      </div>
+      <div class="ev-panel cat-panel">
+        <div class="ev-panel-head"><span>全盟开箱出顶级催化剂</span><span class="ev-panel-sub" id="evCatSub">—</span></div>
+        <div class="ev-chips" id="evCatChips"></div>
+        <div class="ev-foot" id="evCatFoot"></div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="notes">
+    <div id="footNote"><b>口径</b> —</div>
+    <div class="src" id="footSrc">数据源：—</div>
+  </footer>
+</div>
+
+<script>
+const DATA = /*__DATA__*/;
+
+(function () {
+  'use strict';
+
+  /* ================= Data prep ================= */
+  const M = DATA.meta;
+  const CITY = M.player.city;
+  const MINX = M.crop.minX, MAXX = M.crop.maxX, MINY = M.crop.minY, MAXY = M.crop.maxY;
+  const WORLD_W = (M.world && M.world.w) || 816, WORLD_H = (M.world && M.world.h) || 952;
+  const HOUR_END = M.hourSpanEnd != null ? M.hourSpanEnd : (M.hourly.length - 1);
+  const HOURS = M.hourly.slice(0, HOUR_END + 1);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  const setHTML = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+
+  /* ================= Header / KPI / footer binding ================= */
+  const T = M.totals, W = M.window, C = M.crop;
+  const KIND_LABEL = M.kindLabel || '泰坦祝福';
+  const UNIT = M.unit || '箱';
+  const SENDER_LABEL = M.senderLabel || '送礼玩家';
+  const PROTO_SHORT = M.protocolShort || '';
+  const P = M.player || {};
+  const topHot = DATA.hotspots[0] || { count: 0, x: 0, y: 0 };
+  document.title = KIND_LABEL + '落点热点分布 · ' + (P.uid || '') + ' · ' + M.date;
+  setText('kindEyebrow', KIND_LABEL + '落点分析');
+  setText('mapTitle', KIND_LABEL + '落点');
+  setText('heroName', P.name || P.uid || '—');
+  setText('heroUid', P.uid || '—');
+  setText('heroServer', P.server != null ? String(P.server) : '—');
+  setText('heroAlliance', P.alliance || '—');
+  setText('heroCity', '(' + CITY[0] + ', ' + CITY[1] + ')');
+  setText('legendOwnText', (P.alliance || '本盟') + '城池');
+  setText('miniServer', P.server != null ? String(P.server) + ' 服' : '—');
+  setText('miniWorld', WORLD_W + ' × ' + WORLD_H);
+  setHTML('miniCrop', 'X ' + MINX + '–' + MAXX + '<br>Y ' + MINY + '–' + MAXY);
+  setText('miniCropNote', (MAXX - MINX) + ' × ' + (MAXY - MINY) + ' 单位 · 占全服 ' + (((MAXX - MINX) * (MAXY - MINY)) / (WORLD_W * WORLD_H) * 100).toFixed(1) + '%');
+  document.getElementById('heroRange').innerHTML =
+    '<span class="live"></span>' + esc(M.date) + ' 00:00 → ' + esc((M.cutoff || {}).hm || '') + ' <span>UTC+8 · 当日录制</span>';
+  setText('heroProto', PROTO_SHORT);
+  setText('heroProtoVerb', M.protoVerb || '推送');
+  setText('heroGifts', '× ' + T.gifts);
+  setText('kpiGiftsLabel', M.kpiLabel || '收到' + KIND_LABEL);
+  setHTML('kpiGifts', T.gifts + '<span class="unit">' + esc(UNIT) + '</span>');
+  setHTML('kpiGiftsSub', esc(W.start) + ' – ' + esc(W.end) + ' · ' + T.senders + ' 位' + esc(SENDER_LABEL));
+  setHTML('kpiCoords', T.uniqueCoords + '<span class="unit">个</span>');
+  setHTML('kpiCoordsSub', '主图内 <b>' + T.uniqueCoordsInCrop + '</b> 个 · ' + (M.outliers || []).length + ' 个远点在主图外');
+  setHTML('kpiPeak', topHot.count + '<span class="unit">次</span>');
+  setHTML('kpiPeakSub', '最热坐标 <b>(' + topHot.x + ', ' + topHot.y + ')</b> · 全图最高');
+  setHTML('kpiNear', (T.withinCity30Ratio * 100).toFixed(1) + '<span class="unit">%</span>');
+  setHTML('kpiNearSub', '<b>' + T.withinCity30 + ' / ' + T.gifts + '</b> ' + esc(UNIT) + ' · 主城 (' + CITY[0] + ', ' + CITY[1] + ')');
+  setHTML('kpiCrop', (C.ratio * 100).toFixed(1) + '<span class="unit">%</span>');
+  setHTML('kpiCropSub', '<b>' + C.covered + ' / ' + T.gifts + '</b> ' + esc(UNIT) + ' · 裁切 ' + (C.maxX - C.minX) + ' × ' + (C.maxY - C.minY) + ' 坐标');
+  setHTML('mapSub', '游戏地图裁切 X ' + MINX + '–' + MAXX + ' / Y ' + MINY + '–' + MAXY + ' · 主网格 10 坐标 · 底图为当日 901 快照' + (P.server != null ? '（k = ' + esc(P.server) + '）' : ''));
+  setText('timeProto', PROTO_SHORT);
+  setHTML('footNote', M.footnote || '<b>口径</b> 以网络层录制数据为准。');
+  setText('footSrc', M.footSrc || '数据源：录制目录 · 只读分析');
+
+  const outs = M.outliers || [];
+  if (outs.length) {
+    const sameSender = outs.every(o => o.uid === outs[0].uid);
+    const firstTime = String(outs[0].time || '').slice(0, 5);
+    setText('miniOutLabel', outs.length + ' 个远点' + (firstTime ? ' · ' + firstTime : ''));
+    setHTML('miniOutList', outs.map(o => '(' + o.x + ', ' + o.y + ')').join('<br>'));
+    const minDist = Math.round(Math.min.apply(null, outs.map(o => Math.hypot(o.x - CITY[0], o.y - CITY[1]))));
+    setHTML('miniOutNote', (sameSender ? '同一玩家 ' + esc(outs[0].name) + ' 发出' : '主图外的落点') + '<br>距主城 ' + minDist + ' 单位');
+  } else {
+    setText('miniOutLabel', '0 个远点');
+    setHTML('miniOutList', '主图覆盖全部落点');
+    setHTML('miniOutNote', '无需关注主图外落点');
+  }
+
+  const uniqueMap = new Map();
+  for (const row of DATA.landings) {
+    const ts = row[0], time = row[1], x = row[2], y = row[3], uid = row[4], name = row[5], inCrop = row[6];
+    if (!inCrop) continue;
+    const key = x + ',' + y;
+    let u = uniqueMap.get(key);
+    if (!u) {
+      u = { key, x, y, count: 0, uidSet: new Set(), firstName: name, lastName: name, firstTime: time, lastTime: time, firstTs: ts, lastTs: ts };
+      uniqueMap.set(key, u);
+    }
+    u.count += 1;
+    u.uidSet.add(uid);
+    if (ts < u.firstTs) { u.firstTs = ts; u.firstTime = time; }
+    if (ts >= u.lastTs) { u.lastTs = ts; u.lastTime = time; u.lastName = name; }
+  }
+  const uniquePts = Array.from(uniqueMap.values());
+
+  const hotspotByKey = new Map(DATA.hotspots.map(h => [h.x + ',' + h.y, h]));
+  const top6 = DATA.hotspots.slice(0, 6);
+  const top6Keys = new Set(top6.map(h => h.x + ',' + h.y));
+  const top3 = DATA.hotspots.slice(0, 3);
+
+  const groups = {
+    ownCity: [], otherCity: [], fields: [], towers: [],
+    monsters: [], bosses: [], storehouses: [], mines: [], plazas: [], throne: null
+  };
+  for (const e of DATA.entities) {
+    const t = e[0], x = e[1], y = e[2], c = e[3];
+    if (t === 1) {
+      if (x === CITY[0] && y === CITY[1] && c === 1) continue;
+      (c === 1 ? groups.ownCity : groups.otherCity).push([x, y]);
+    } else if (t === 4) groups.fields.push([x, y, c]);
+    else if (t === 24) groups.towers.push([x, y, c]);
+    else if (t === 2 || t === 73) groups.monsters.push([x, y]);
+    else if (t === 12 || t === 74 || t === 77 || t === 86) groups.bosses.push([x, y]);
+    else if (t === 82) groups.storehouses.push([x, y, c]);
+    else if (t === 40) groups.mines.push([x, y]);
+    else if (t === 25) groups.plazas.push([x, y]);
+    else if (t === 10) groups.throne = [x, y];
+  }
+
+  /* ================= Canvas geometry ================= */
+  const canvas = document.getElementById('map');
+  const ctx = canvas.getContext('2d');
+  const CW = canvas.width, CH = canvas.height;
+  const PAD = { l: 92, t: 29, r: 28, b: 66 };
+  const PW = CW - PAD.l - PAD.r;
+  const PH = PW * 81 / 112;
+  const PX0 = PAD.l, PY0 = PAD.t, PX1 = PX0 + PW, PY1 = PY0 + PH;
+  const mx = x => PX0 + (x - MINX) / (MAXX - MINX) * PW;
+  const my = y => PY0 + (y - MINY) / (MAXY - MINY) * PH;
+  const sx = PW / (MAXX - MINX), sy = PH / (MAXY - MINY);
+  const FONT_CJK = '"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif';
+  const FONT_NUM = '"Bahnschrift","DIN Alternate","Segoe UI",sans-serif';
+
+  for (const u of uniquePts) { u.px = mx(u.x); u.py = my(u.y); }
+  const dots = uniquePts.filter(u => !top6Keys.has(u.key)).sort((a, b) => a.count - b.count || a.x - b.x);
+  const badges = top6.map(h => {
+    const px = mx(h.x), py = my(h.y);
+    return Object.assign({}, h, { px, py, r: h.rank === 1 ? 27 : 21 });
+  });
+
+  const layers = { heat: true, marks: true, base: true, labels: true };
+  let activeRank = 0;   // 0 = none; driven by sidebar hover / click
+  let hoverKey = '';    // unique point hovered on canvas
+  let hoverRank = 0;
+
+  /* ================= RNG + terrain blobs ================= */
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  const terrainBlobs = (() => {
+    const rnd = mulberry32(20261228);
+    const arr = [];
+    for (let i = 0; i < 130; i++) {
+      const light = rnd() < 0.56;
+      arr.push({
+        x: PX0 + rnd() * PW,
+        y: PY0 + rnd() * PH,
+        r: 46 + rnd() * 190,
+        light,
+        a: light ? 0.045 + rnd() * 0.05 : 0.05 + rnd() * 0.06
+      });
+    }
+    return arr;
+  })();
+
+  /* ================= Heatmap (KDE) ================= */
+  const HEAT = { sigma: 3.05, gamma: 0.58 };
+  const heatStops = [
+    [0.00, [25, 32, 84, 0]],
+    [0.07, [38, 45, 126, 16]],
+    [0.15, [69, 42, 158, 54]],
+    [0.27, [118, 34, 164, 104]],
+    [0.40, [174, 35, 140, 146]],
+    [0.53, [225, 48, 86, 178]],
+    [0.66, [248, 101, 42, 202]],
+    [0.78, [252, 160, 45, 218]],
+    [0.88, [254, 208, 76, 228]],
+    [0.96, [255, 238, 146, 236]],
+    [1.00, [255, 252, 226, 242]]
+  ];
+  let heatCanvas = null;
+  (function buildHeat() {
+    const N = 321;
+    const grid = new Float32Array(N * N);
+    const sigma = HEAT.sigma;
+    const inv2s2 = 1 / (2 * sigma * sigma);
+    const rad = Math.ceil(3 * sigma * 4);
+    for (const row of DATA.landings) {
+      if (!row[6]) continue;
+      const px = row[2] - MINX, py = row[3] - MINY;
+      const cx = Math.round(px * 4), cy = Math.round(py * 4);
+      const x0 = Math.max(0, cx - rad), x1 = Math.min(N - 1, cx + rad);
+      const y0 = Math.max(0, cy - rad), y1 = Math.min(N - 1, cy + rad);
+      for (let gy = y0; gy <= y1; gy++) {
+        const dy = gy / 4 - py;
+        const dy2 = dy * dy;
+        const base = gy * N;
+        for (let gx = x0; gx <= x1; gx++) {
+          const dx = gx / 4 - px;
+          grid[base + gx] += Math.exp(-(dx * dx + dy2) * inv2s2);
+        }
+      }
+    }
+    let max = 0;
+    for (let i = 0; i < grid.length; i++) if (grid[i] > max) max = grid[i];
+    const lut = new Uint8ClampedArray(1024 * 4);
+    for (let i = 0; i < 1024; i++) {
+      const t = i / 1023;
+      let s = 0;
+      while (s < heatStops.length - 2 && t > heatStops[s + 1][0]) s++;
+      const a = heatStops[s], b = heatStops[s + 1];
+      const f = Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0])));
+      for (let k = 0; k < 4; k++) lut[i * 4 + k] = Math.round(a[1][k] + (b[1][k] - a[1][k]) * f);
+    }
+    const off = document.createElement('canvas');
+    off.width = N; off.height = N;
+    const octx = off.getContext('2d');
+    const img = octx.createImageData(N, N);
+    for (let i = 0; i < grid.length; i++) {
+      let t = max > 0 ? grid[i] / max : 0;
+      t = Math.pow(t, HEAT.gamma);
+      const idx = Math.min(1023, Math.round(t * 1023)) * 4;
+      img.data[i * 4] = lut[idx];
+      img.data[i * 4 + 1] = lut[idx + 1];
+      img.data[i * 4 + 2] = lut[idx + 2];
+      img.data[i * 4 + 3] = lut[idx + 3];
+    }
+    octx.putImageData(img, 0, 0);
+    heatCanvas = off;
+  })();
+
+  /* ================= Drawing helpers ================= */
+  function rr(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+  function star(c, cx, cy, R, r, rot) {
+    c.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const rad = i % 2 === 0 ? R : r;
+      const a = rot + i * Math.PI / 5;
+      const x = cx + Math.cos(a) * rad, y = cy + Math.sin(a) * rad;
+      if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.closePath();
+  }
+  function diamond(c, cx, cy, r) {
+    c.beginPath();
+    c.moveTo(cx, cy - r); c.lineTo(cx + r, cy); c.lineTo(cx, cy + r); c.lineTo(cx - r, cy);
+    c.closePath();
+  }
+  function hexagon(c, cx, cy, r) {
+    c.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = Math.PI / 6 + i * Math.PI / 3;
+      const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+      if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.closePath();
+  }
+  function drawPill(c, text, x, y, opt) {
+    opt = opt || {};
+    c.save();
+    c.font = opt.font || ('600 24px ' + FONT_CJK);
+    const padX = opt.padX == null ? 16 : opt.padX;
+    const h = opt.h || 48;
+    const tw = c.measureText(text).width;
+    const w = Math.ceil(tw + padX * 2);
+    rr(c, x, y, w, h, h / 2);
+    c.fillStyle = opt.bg || 'rgba(8,15,27,.90)';
+    c.fill();
+    if (opt.glow) { c.shadowColor = opt.glow; c.shadowBlur = 16; }
+    c.strokeStyle = opt.border || 'rgba(120,160,200,.36)';
+    c.lineWidth = opt.lw || 2;
+    c.stroke();
+    c.shadowBlur = 0;
+    c.fillStyle = opt.color || '#e8f2ff';
+    c.textAlign = 'left';
+    c.textBaseline = 'middle';
+    c.fillText(text, x + padX, y + h / 2 + 1);
+    c.restore();
+    return { x, y, w, h };
+  }
+  function measurePill(c, text, opt) {
+    opt = opt || {};
+    c.save();
+    c.font = opt.font || ('600 24px ' + FONT_CJK);
+    const padX = opt.padX == null ? 16 : opt.padX;
+    const w = Math.ceil(c.measureText(text).width + padX * 2);
+    c.restore();
+    return w;
+  }
+  function leader(c, x1, y1, x2, y2, color, lw) {
+    c.save();
+    c.strokeStyle = color; c.lineWidth = lw || 2.2; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+    c.restore();
+  }
+
+  const RES_COLORS = {
+    1: '#5aa9ff', 5: '#9bd65a', 7: '#f4c152', 16: '#b58cf2',
+    51: '#f4c152', 52: '#5aa9ff', 53: '#9bd65a', 71: '#b58cf2'
+  };
+
+  /* ================= Main map render ================= */
+  function renderMap() {
+    ctx.clearRect(0, 0, CW, CH);
+    ctx.fillStyle = '#08121c';
+    ctx.fillRect(0, 0, CW, CH);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(PX0, PY0, PW, PH);
+    ctx.clip();
+
+    /* 1. terrain */
+    const bg = ctx.createLinearGradient(PX0, PY0, PX0 + PW * 0.35, PY1);
+    bg.addColorStop(0, '#17332a');
+    bg.addColorStop(0.55, '#102722');
+    bg.addColorStop(1, '#0c1d1b');
+    ctx.fillStyle = bg;
+    ctx.fillRect(PX0, PY0, PW, PH);
+    for (const b of terrainBlobs) {
+      const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r);
+      if (b.light) {
+        g.addColorStop(0, 'rgba(74, 140, 104,' + b.a.toFixed(3) + ')');
+        g.addColorStop(1, 'rgba(74, 140, 104, 0)');
+      } else {
+        g.addColorStop(0, 'rgba(2, 11, 11,' + b.a.toFixed(3) + ')');
+        g.addColorStop(1, 'rgba(2, 11, 11, 0)');
+      }
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    /* 2. base entities (under heat) */
+    if (layers.base) {
+      // fine cell lattice (1 坐标单位高 × 2 坐标单位宽，贴近游戏 cell 错排网格)
+      ctx.save();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = 'rgba(168, 210, 190, 0.026)';
+      ctx.beginPath();
+      for (let gx = MINX; gx <= MAXX; gx += 2) {
+        const x = mx(gx);
+        ctx.moveTo(x, PY0); ctx.lineTo(x, PY1);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(168, 210, 190, 0.020)';
+      ctx.beginPath();
+      for (let gy = MINY; gy <= MAXY; gy += 1) {
+        const y = my(gy);
+        ctx.moveTo(PX0, y); ctx.lineTo(PX1, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // monsters & bosses
+      ctx.save();
+      ctx.fillStyle = 'rgba(190, 150, 170, 0.20)';
+      for (const [x, y] of groups.monsters) {
+        ctx.beginPath(); ctx.arc(mx(x), my(y), 3.8, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(255, 122, 164, 0.27)';
+      for (const [x, y] of groups.bosses) {
+        ctx.beginPath(); ctx.arc(mx(x), my(y), 4.8, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+
+      // resource fields (circles) & towers (diamonds)
+      ctx.save();
+      ctx.globalAlpha = 0.5;
+      for (const [x, y, fam] of groups.fields) {
+        ctx.fillStyle = RES_COLORS[fam] || '#8fb8a0';
+        ctx.beginPath(); ctx.arc(mx(x), my(y), 4.8, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 0.56;
+      for (const [x, y, fam] of groups.towers) {
+        ctx.fillStyle = RES_COLORS[fam] || '#8fb8a0';
+        diamond(ctx, mx(x), my(y), 7.2); ctx.fill();
+      }
+      ctx.restore();
+
+      // cities
+      ctx.save();
+      ctx.fillStyle = 'rgba(160, 174, 192, 0.55)';
+      for (const [x, y] of groups.otherCity) {
+        ctx.beginPath(); ctx.arc(mx(x), my(y), 5.0, 0, Math.PI * 2); ctx.fill();
+      }
+      for (const [x, y] of groups.ownCity) {
+        ctx.fillStyle = 'rgba(6, 19, 24, 0.78)';
+        ctx.beginPath(); ctx.arc(mx(x), my(y), 7.0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(94, 234, 212, 0.56)';
+        ctx.beginPath(); ctx.arc(mx(x), my(y), 5.6, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    /* 3. grid */
+    ctx.save();
+    for (let g = MINX; g <= MAXX; g += 5) {
+      const major = g % 10 === 0;
+      ctx.strokeStyle = major ? 'rgba(158, 198, 228, 0.10)' : 'rgba(158, 198, 228, 0.042)';
+      ctx.lineWidth = major ? 2.1 : 1.4;
+      const x = mx(g);
+      ctx.beginPath(); ctx.moveTo(x, PY0); ctx.lineTo(x, PY1); ctx.stroke();
+    }
+    for (let g = MINY; g <= MAXY; g += 5) {
+      const major = g % 10 === 0;
+      ctx.strokeStyle = major ? 'rgba(158, 198, 228, 0.10)' : 'rgba(158, 198, 228, 0.042)';
+      ctx.lineWidth = major ? 2.1 : 1.4;
+      const y = my(g);
+      ctx.beginPath(); ctx.moveTo(PX0, y); ctx.lineTo(PX1, y); ctx.stroke();
+    }
+    // guide lines through own city
+    ctx.setLineDash([10, 12]);
+    ctx.strokeStyle = 'rgba(94, 234, 212, 0.20)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(mx(CITY[0]), PY0); ctx.lineTo(mx(CITY[0]), PY1);
+    ctx.moveTo(PX0, my(CITY[1])); ctx.lineTo(PX1, my(CITY[1]));
+    ctx.stroke();
+    ctx.restore();
+
+    /* 4. heat layer */
+    if (layers.heat && heatCanvas) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.globalAlpha = 0.96;
+      ctx.drawImage(heatCanvas, PX0, PY0, PW, PH);
+      ctx.restore();
+    }
+
+    /* 5. landmarks over heat */
+    if (layers.base) {
+      // storehouses
+      for (const [x, y] of groups.storehouses) {
+        const cx = mx(x), cy = my(y);
+        ctx.save();
+        ctx.shadowColor = 'rgba(56, 189, 248, 0.55)'; ctx.shadowBlur = 10;
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.86)';
+        diamond(ctx, cx, cy, 9.5); ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = 'rgba(6, 15, 26, 0.9)'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.restore();
+      }
+      // alliance mine
+      for (const [x, y] of groups.mines) {
+        const cx = mx(x), cy = my(y);
+        ctx.save();
+        ctx.shadowColor = 'rgba(132, 204, 22, 0.6)'; ctx.shadowBlur = 12;
+        ctx.fillStyle = '#84cc16';
+        hexagon(ctx, cx, cy, 12.5); ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = 'rgba(6, 16, 12, 0.92)'; ctx.lineWidth = 2.4; ctx.stroke();
+        ctx.restore();
+      }
+      // alliance plazas (type 25)
+      for (const [x, y] of groups.plazas) {
+        const cx = mx(x), cy = my(y);
+        ctx.save();
+        ctx.fillStyle = 'rgba(125, 211, 252, 0.82)';
+        rr(ctx, cx - 8, cy - 8, 16, 16, 3); ctx.fill();
+        ctx.strokeStyle = 'rgba(6, 15, 26, 0.9)'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.restore();
+      }
+      // throne
+      if (groups.throne) {
+        const tx = mx(groups.throne[0]), ty = my(groups.throne[1]);
+        ctx.save();
+        ctx.shadowColor = 'rgba(255, 209, 102, 0.75)'; ctx.shadowBlur = 22;
+        ctx.fillStyle = 'rgba(255, 209, 102, 0.14)';
+        ctx.beginPath(); ctx.arc(tx, ty, 30, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 209, 102, 0.7)'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(tx, ty, 30, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = 'rgba(11, 19, 31, 0.94)';
+        ctx.beginPath(); ctx.arc(tx, ty, 20, 0, Math.PI * 2); ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(tx, ty, 20, 0, Math.PI * 2); ctx.stroke();
+        // crown glyph
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath();
+        ctx.moveTo(tx - 11, ty + 8);
+        ctx.lineTo(tx - 13, ty - 7);
+        ctx.lineTo(tx - 5.5, ty - 1);
+        ctx.lineTo(tx, ty - 11);
+        ctx.lineTo(tx + 5.5, ty - 1);
+        ctx.lineTo(tx + 13, ty - 7);
+        ctx.lineTo(tx + 11, ty + 8);
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#fff3c9';
+        ctx.beginPath(); ctx.arc(tx, ty + 4, 2.4, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+      // own city
+      {
+        const cxp = mx(CITY[0]), cyp = my(CITY[1]);
+        ctx.save();
+        const halo = ctx.createRadialGradient(cxp, cyp, 4, cxp, cyp, 62);
+        halo.addColorStop(0, 'rgba(70, 230, 208, 0.30)');
+        halo.addColorStop(0.45, 'rgba(45, 212, 191, 0.12)');
+        halo.addColorStop(1, 'rgba(45, 212, 191, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath(); ctx.arc(cxp, cyp, 62, 0, Math.PI * 2); ctx.fill();
+        ctx.shadowColor = 'rgba(94, 234, 212, 0.85)'; ctx.shadowBlur = 18;
+        ctx.fillStyle = 'rgba(45, 212, 191, 0.16)';
+        ctx.beginPath(); ctx.arc(cxp, cyp, 29, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(120, 245, 226, 0.9)'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(cxp, cyp, 29, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#081922';
+        ctx.beginPath(); ctx.arc(cxp, cyp, 16, 0, Math.PI * 2); ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = '#99f6e4'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(cxp, cyp, 16, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#eafffb';
+        star(ctx, cxp, cyp + 0.5, 10.5, 4.6, -Math.PI / 2); ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    /* 6. dots + badges + active rings */
+    if (layers.marks) {
+      for (const u of dots) {
+        const r = 3.6 + Math.min(4.8, Math.sqrt(u.count) * 1.25);
+        ctx.fillStyle = 'rgba(4, 9, 17, 0.80)';
+        ctx.beginPath(); ctx.arc(u.px, u.py, r + 2.4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(255, 252, 245, 0.96)';
+        ctx.beginPath(); ctx.arc(u.px, u.py, r, 0, Math.PI * 2); ctx.fill();
+        if (u.count >= 5) {
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.arc(u.px, u.py, r + 4.8, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
+      // badges 1..6（相邻的 7/8 名不再放编号，避免徽章叠字）
+      for (const b of badges) {
+        ctx.save();
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 3;
+        if (b.rank === 1) {
+          const g = ctx.createLinearGradient(b.px - b.r, b.py - b.r, b.px + b.r, b.py + b.r);
+          g.addColorStop(0, '#ffe08a'); g.addColorStop(1, '#f59e0b');
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.arc(b.px, b.py, b.r, 0, Math.PI * 2); ctx.fill();
+          ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+          ctx.strokeStyle = 'rgba(255, 248, 225, 0.95)'; ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.arc(b.px, b.py, b.r - 1.5, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = '#2b1803';
+        } else {
+          ctx.fillStyle = 'rgba(8, 15, 28, 0.95)';
+          ctx.beginPath(); ctx.arc(b.px, b.py, b.r, 0, Math.PI * 2); ctx.fill();
+          ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+          ctx.strokeStyle = 'rgba(255, 190, 112, 0.95)'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(b.px, b.py, b.r - 1.5, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = '#fff0d6';
+        }
+        ctx.font = '700 ' + (b.rank === 1 ? 27 : 21) + 'px ' + FONT_NUM;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(b.rank), b.px, b.py + 1);
+        ctx.restore();
+      }
+      // active / hover ring
+      const drawRing = (cxp, cyp, r, color) => {
+        ctx.save();
+        ctx.shadowColor = color; ctx.shadowBlur = 18;
+        ctx.strokeStyle = color; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(cxp, cyp, r, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = 0.16; ctx.fillStyle = color;
+        ctx.beginPath(); ctx.arc(cxp, cyp, r, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      };
+      if (activeRank) {
+        const h = DATA.hotspots.find(o => o.rank === activeRank);
+        if (h) {
+          const b = badges.find(o => o.rank === activeRank);
+          if (b) drawRing(b.px, b.py, b.r + 12, '#5eead4');
+          else drawRing(mx(h.x), my(h.y), 28, '#5eead4');
+        }
+      }
+      if (hoverKey && hoverKey !== (activeRank ? (DATA.hotspots.find(o => o.rank === activeRank) || {}).x + ',' + (DATA.hotspots.find(o => o.rank === activeRank) || {}).y : '')) {
+        const u = uniqueMap.get(hoverKey);
+        if (u) {
+          const b = hoverRank ? badges.find(o => o.rank === hoverRank) : null;
+          drawRing(u.px, u.py, b ? b.r + 10 : 24, '#ffffff');
+        }
+      }
+    }
+
+    /* 7. labels */
+    if (layers.labels) {
+      // own city label
+      {
+        const cxp = mx(CITY[0]), cyp = my(CITY[1]);
+        const text = '主城 (' + CITY[0] + ',' + CITY[1] + ')';
+        const opt = { font: '600 25px ' + FONT_CJK, color: '#d7fffa', border: 'rgba(94, 234, 212, 0.55)', bg: 'rgba(7, 16, 25, 0.92)', h: 50 };
+        const w = measurePill(ctx, text, opt);
+        const lx = cxp - 124 - w, ly = cyp - 53;
+        leader(ctx, lx + w, ly + 25, cxp - 27, cyp - 12, 'rgba(94, 234, 212, 0.72)', 2.4);
+        drawPill(ctx, text, lx, ly, opt);
+      }
+      // throne label
+      if (groups.throne) {
+        const tx = mx(groups.throne[0]), ty = my(groups.throne[1]);
+        const text = '王座' + (P.alliance ? ' · ' + P.alliance : '') + ' (' + groups.throne[0] + ',' + groups.throne[1] + ')';
+        const opt = { font: '600 23px ' + FONT_CJK, color: '#ffe9b0', border: 'rgba(255, 209, 102, 0.5)', bg: 'rgba(14, 16, 22, 0.9)', h: 46, padX: 15 };
+        const w = measurePill(ctx, text, opt);
+        const lx = tx + 46, ly = ty - 23;
+        leader(ctx, tx + 31, ty, lx, ly + 23, 'rgba(255, 209, 102, 0.65)', 2.2);
+        drawPill(ctx, text, lx, ly, opt);
+      }
+      // alliance mine label
+      if (groups.mines.length) {
+        const [x, y] = groups.mines[0];
+        const mpx = mx(x), mpy = my(y);
+        const text = '联盟矿 (431,401)';
+        const opt = { font: '600 21px ' + FONT_CJK, color: '#d9f99d', border: 'rgba(132, 204, 22, 0.42)', bg: 'rgba(8, 17, 18, 0.86)', h: 40, padX: 14 };
+        const w = measurePill(ctx, text, opt);
+        const lx = mpx + 25, ly = mpy - 20;
+        leader(ctx, mpx + 13, mpy, lx, mpy, 'rgba(132, 204, 22, 0.55)', 2);
+        drawPill(ctx, text, lx, ly, opt);
+      }
+      // top 3 hotspot callouts
+      for (const h of top3) {
+        const b = badges.find(o => o.rank === h.rank);
+        const text = '#' + h.rank + '  (' + h.x + ', ' + h.y + ') · ' + h.count + ' 次';
+        const opt = { font: '600 24px ' + FONT_CJK, color: '#ffe6b8', border: 'rgba(255, 190, 112, 0.62)', bg: 'rgba(9, 16, 29, 0.92)', h: 50, padX: 17, glow: 'rgba(0,0,0,0.45)' };
+        const w = measurePill(ctx, text, opt);
+        let lx, ly, l1x, l1y, l2x, l2y;
+        if (h.rank === 1) {
+          lx = b.px + 46; ly = b.py + 17;
+          l1x = b.px + b.r * Math.cos(0.35); l1y = b.py + b.r * Math.sin(0.35);
+          l2x = lx; l2y = ly + 25;
+        } else if (h.rank === 2) {
+          lx = Math.round(b.px - w / 2 + 8); ly = b.py - b.r - 18 - 50;
+          l1x = b.px - 2; l1y = b.py - b.r - 2;
+          l2x = b.px + 4; l2y = ly + 50;
+        } else {
+          lx = Math.round(b.px - w / 2); ly = b.py + b.r + 21;
+          l1x = b.px; l1y = b.py + b.r + 3;
+          l2x = b.px - 2; l2y = ly;
+        }
+        leader(ctx, l1x, l1y, l2x, l2y, 'rgba(255, 190, 112, 0.68)', 2.2);
+        drawPill(ctx, text, lx, ly, opt);
+      }
+    }
+
+    ctx.restore(); // clip
+
+    /* 8. axes & plot frame */
+    ctx.save();
+    ctx.font = '600 21px ' + FONT_NUM;
+    ctx.fillStyle = '#8297b0';
+    ctx.strokeStyle = 'rgba(150, 182, 214, 0.38)';
+    ctx.lineWidth = 2;
+    ctx.textBaseline = 'middle';
+    for (let gx = MINX; gx <= MAXX; gx += 10) {
+      const x = mx(gx);
+      ctx.beginPath(); ctx.moveTo(x, PY1); ctx.lineTo(x, PY1 + 10); ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.fillText(String(gx), x, PY1 + 37);
+    }
+    for (let gy = MINY; gy <= MAXY; gy += 10) {
+      const y = my(gy);
+      ctx.beginPath(); ctx.moveTo(PX0 - 10, y); ctx.lineTo(PX0, y); ctx.stroke();
+      ctx.textAlign = 'right';
+      ctx.fillText(String(gy), PX0 - 20, y + 1);
+    }
+    // axis captions
+    ctx.font = '500 19px ' + FONT_CJK;
+    ctx.fillStyle = '#63788f';
+    ctx.textAlign = 'left';
+    ctx.fillText('X 坐标 →', PX1 - 104, PY1 + 55);
+    ctx.save();
+    ctx.translate(24, PY1 - 94);
+    ctx.rotate(-Math.PI / 2);
+    ctx.textAlign = 'left';
+    ctx.fillText('Y 坐标 ↓', 0, 0);
+    ctx.restore();
+
+    // frame
+    ctx.strokeStyle = 'rgba(122, 158, 194, 0.32)';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(PX0, PY0, PW, PH);
+    ctx.restore();
+  }
+
+  /* ================= Mini map ================= */
+  function drawMini() {
+    const cv = document.getElementById('mini');
+    const c = cv.getContext('2d');
+    const W = cv.width, H = cv.height;
+    const FX = WORLD_W, FY = WORLD_H;
+    const bx = x => x / FX * W, by = y => y / FY * H;
+    const g = c.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#132538'); g.addColorStop(1, '#0a1624');
+    c.fillStyle = g; c.fillRect(0, 0, W, H);
+
+    // full-map grid every 100 units
+    c.strokeStyle = 'rgba(130, 170, 210, 0.08)'; c.lineWidth = 1.4;
+    c.beginPath();
+    for (let x = 0; x <= FX; x += 100) { c.moveTo(bx(x), 0); c.lineTo(bx(x), H); }
+    for (let y = 0; y <= FY; y += 100) { c.moveTo(0, by(y)); c.lineTo(W, by(y)); }
+    c.stroke();
+
+    // faint vignette border
+    c.strokeStyle = 'rgba(130, 170, 210, 0.18)'; c.lineWidth = 2;
+    c.strokeRect(1, 1, W - 2, H - 2);
+
+    // crop box
+    const cx0 = bx(MINX), cx1 = bx(MAXX), cy0 = by(MINY), cy1 = by(MAXY);
+    c.save();
+    c.shadowColor = 'rgba(255, 180, 84, 0.9)'; c.shadowBlur = 18;
+    c.fillStyle = 'rgba(255, 180, 84, 0.24)';
+    c.fillRect(cx0, cy0, cx1 - cx0, cy1 - cy0);
+    c.restore();
+    c.strokeStyle = '#ffb454'; c.lineWidth = 3.5;
+    c.strokeRect(cx0, cy0, cx1 - cx0, cy1 - cy0);
+    // corner brackets
+    const bl = 8;
+    c.strokeStyle = 'rgba(255, 224, 160, 0.95)'; c.lineWidth = 2.2;
+    [[cx0, cy0, 1, 1], [cx1, cy0, -1, 1], [cx0, cy1, 1, -1], [cx1, cy1, -1, -1]].forEach(([x, y, sx, sy]) => {
+      c.beginPath(); c.moveTo(x + sx * bl, y); c.lineTo(x, y); c.lineTo(x, y + sy * bl); c.stroke();
+    });
+
+    // own city
+    const cityX = bx(CITY[0]), cityY = by(CITY[1]);
+    c.save();
+    c.shadowColor = '#5eead4'; c.shadowBlur = 12;
+    c.fillStyle = '#5eead4';
+    c.beginPath(); c.arc(cityX, cityY, 5, 0, Math.PI * 2); c.fill();
+    c.restore();
+
+    // outliers
+    const outs = M.outliers || [];
+    if (outs.length) {
+      const ox = outs.reduce((s, o) => s + bx(o.x), 0) / outs.length;
+      const oy = outs.reduce((s, o) => s + by(o.y), 0) / outs.length;
+      c.save();
+      c.setLineDash([5, 4]);
+      c.strokeStyle = 'rgba(255, 93, 115, 0.62)'; c.lineWidth = 2;
+      c.beginPath(); c.arc(ox, oy, 15, 0, Math.PI * 2); c.stroke();
+      c.restore();
+      for (const o of outs) {
+        c.save();
+        c.shadowColor = 'rgba(255, 93, 115, 0.9)'; c.shadowBlur = 10;
+        c.fillStyle = '#ff5d73';
+        c.beginPath(); c.arc(bx(o.x), by(o.y), 5, 0, Math.PI * 2); c.fill();
+        c.restore();
+      }
+      c.font = '600 19px ' + FONT_CJK;
+      c.textBaseline = 'middle'; c.textAlign = 'left';
+      c.fillStyle = '#ffc0c8';
+      c.fillText(outs.length + ' 个远点', ox + 22, oy + 8);
+    }
+
+    // labels
+    c.font = '600 19px ' + FONT_CJK;
+    c.textBaseline = 'middle'; c.textAlign = 'left';
+    c.fillStyle = '#ffd39a';
+    c.strokeStyle = 'rgba(255, 180, 84, 0.68)'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(cx1, cy0 + 2); c.lineTo(cx1 + 10, cy0 - 6); c.stroke();
+    c.fillText('主图裁切', cx1 + 15, cy0 - 4);
+  }
+
+  /* ================= Sidebar: TOP10 ================= */
+  const hotListEl = document.getElementById('hotList');
+  const maxCount = DATA.hotspots[0].count;
+  const top10 = DATA.hotspots.slice(0, 10);
+  hotListEl.innerHTML = top10.map(h => (
+    '<div class="hot-row" data-rank="' + h.rank + '" title="距主城 ' + h.distanceToCity + ' 单位 · ' + h.senders + ' 位玩家 · 最近 ' + h.lastTime + '">' +
+      '<div class="hot-rank">' + h.rank + '</div>' +
+      '<div class="hot-coord">' + h.x + ', ' + h.y + '</div>' +
+      '<div class="hot-bar"><i style="width:' + (h.count / maxCount * 100).toFixed(1) + '%"></i></div>' +
+      '<div class="hot-count">' + h.count + '</div>' +
+      '<div class="hot-unit">次</div>' +
+    '</div>'
+  )).join('');
+  const sumTop10 = top10.reduce((s, h) => s + h.count, 0);
+  document.getElementById('sumPill').textContent = '合计 ' + sumTop10 + ' 次 · ' + (sumTop10 / M.totals.gifts * 100).toFixed(1) + '%';
+
+  let pinnedRank = 0;
+  hotListEl.querySelectorAll('.hot-row').forEach(row => {
+    const rank = Number(row.dataset.rank);
+    row.addEventListener('mouseenter', () => { activeRank = rank; syncRowActive(); renderMap(); });
+    row.addEventListener('mouseleave', () => { activeRank = pinnedRank; syncRowActive(); renderMap(); });
+    row.addEventListener('click', () => {
+      pinnedRank = pinnedRank === rank ? 0 : rank;
+      activeRank = pinnedRank;
+      syncRowActive();
+      renderMap();
+    });
+  });
+  function syncRowActive() {
+    hotListEl.querySelectorAll('.hot-row').forEach(row => {
+      row.classList.toggle('active', Number(row.dataset.rank) === activeRank);
+    });
+  }
+
+  /* ================= Sidebar: hourly bars ================= */
+  const barsEl = document.getElementById('bars');
+  const maxHour = Math.max.apply(null, HOURS);
+  let peakHourIdx = 0;
+  HOURS.forEach((v, i) => { if (v > HOURS[peakHourIdx]) peakHourIdx = i; });
+  setText('timeSub', '按小时 · ' + W.start + '–' + W.end);
+  setText('timePill', '峰值 ' + String(peakHourIdx).padStart(2, '0') + ' 时 · ' + HOURS[peakHourIdx] + ' ' + UNIT);
+  barsEl.innerHTML = HOURS.map((v, i) => {
+    const cls = v === 0 ? ' zero' : (v >= 80 ? ' hot' : (v >= 50 ? ' mid' : ''));
+    const hPct = v === 0 ? 0 : Math.max(5, v / maxHour * 100);
+    return '<div class="bcol' + cls + '" title="' + String(i).padStart(2, '0') + ' 时 · ' + v + ' ' + esc(UNIT) + '">' +
+      '<div class="bval">' + (v || '') + '</div>' +
+      '<div class="btrack"><div class="bfill" style="height:' + hPct.toFixed(1) + '%"></div></div>' +
+      '<div class="blab">' + String(i).padStart(2, '0') + '</div>' +
+    '</div>';
+  }).join('');
+
+  /* ================= Chat events timeline ================= */
+  function renderChatEvents() {
+    const card = document.getElementById('eventCard');
+    const CH = M.chat || {};
+    if (!DATA.chat || !CH.enabled) {
+      if (card) card.hidden = true;
+      return;
+    }
+    if (card) card.hidden = false;
+    const KC = CH.keyClaim || {};
+    const TC = CH.topCatalyst || {};
+    const rawKey = (DATA.chat && DATA.chat.keyClaims) || [];
+    const rawCat = (DATA.chat && DATA.chat.topCatalyst) || [];
+    const keyEvents = rawKey.map(a => ({ ts: a[0], time: a[1], player: a[2], giver: a[3], self: !!a[4] }));
+    const catEvents = rawCat.map(a => ({ ts: a[0], time: a[1], player: a[2], count: a[3], self: !!a[4] }));
+
+    setText('evKeyTotal', String(KC.total != null ? KC.total : keyEvents.length));
+    setText('evCatTotal', String(TC.total != null ? TC.total : catEvents.length));
+    setText('evKeySelf', '本人 ' + (KC.selfCount != null ? KC.selfCount : keyEvents.filter(e => e.self).length));
+    setText('evCatSelf', '本人 ' + (TC.selfCount != null ? TC.selfCount : catEvents.filter(e => e.self).length));
+    setHTML('evSub', '10919 CHAT_INFO_LIST push · 盟聊房间 <span class="mono">' + esc(CH.room || '') + '</span> · <b>equip_wish_26</b> 领取馈赠藏宝图获得 <b>祝福之匙</b>；<b>equip_wish_27</b> 开启祝福宝箱获得 <b>顶级催化剂</b> · 时间统一按录制接收 ts（UTC+8）展示');
+
+    if (!keyEvents.length && !catEvents.length) {
+      setHTML('evSvg', '<div class="ev-empty">录制内未发现 10919 盟聊事件</div>');
+      return;
+    }
+    const DAY_START = new Date(M.date + 'T00:00:00+08:00').getTime();
+    const spanHours = (M.hourSpanEnd != null ? M.hourSpanEnd : 15) + 1;
+    const axisEnd = DAY_START + spanHours * 3600000;
+    const W = 1200, H = 150, X0 = 192, X1 = 1188, L1T = 30, L1B = 70, L2T = 90, L2B = 116, AXIS = 124;
+    const xAt = ts => X0 + Math.max(0, Math.min(1, (ts - DAY_START) / (axisEnd - DAY_START))) * (X1 - X0);
+    const hourX = h => X0 + h / spanHours * (X1 - X0);
+    let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="盟聊事件时间轴">';
+    svg += '<defs><linearGradient id="evKeyBar" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#14b8a6" stop-opacity="0.42"/><stop offset="1" stop-color="#5eead4" stop-opacity="0.82"/></linearGradient></defs>';
+    for (let h = 0; h <= spanHours; h++) {
+      const x = hourX(h);
+      svg += '<line x1="' + x.toFixed(1) + '" y1="24" x2="' + x.toFixed(1) + '" y2="' + AXIS + '" stroke="rgba(130,165,205,' + (h % 2 === 0 ? '0.13' : '0.07') + ')" stroke-width="1"/>';
+      svg += '<text x="' + x.toFixed(1) + '" y="140" text-anchor="middle" font-size="9.5" font-family="Consolas,monospace" fill="#7488a1">' + String(h).padStart(2, '0') + '</text>';
+    }
+    svg += '<circle cx="1028" cy="14" r="3.6" fill="#ffd166"/><text x="1036" y="17.5" font-size="9.5" fill="#e6cf9d">金色 = 本人领钥匙</text>';
+    svg += '<text x="12" y="47" font-size="12.5" font-weight="600" fill="#e6f6ff">领取祝福之匙</text>';
+    svg += '<text x="12" y="62" font-size="9.5" fill="#7e93aa">equip_wish_26 · ' + (KC.total != null ? KC.total : keyEvents.length) + ' 条 / ' + (KC.uniquePlayers != null ? KC.uniquePlayers : '—') + ' 人</text>';
+    svg += '<text x="12" y="99" font-size="12.5" font-weight="600" fill="#ffe4e8">开箱出顶级催化剂</text>';
+    svg += '<text x="12" y="114" font-size="9.5" fill="#7e93aa">equip_wish_27 · ' + (TC.total != null ? TC.total : catEvents.length) + ' 条 / ' + (TC.uniquePlayers != null ? TC.uniquePlayers : '—') + ' 人</text>';
+    const catGroupsMap = new Map();
+    for (const e of catEvents) {
+      const k = e.time + '|' + e.player;
+      const g = catGroupsMap.get(k);
+      if (g) g.count += 1;
+      else catGroupsMap.set(k, { ts: e.ts, time: e.time, player: e.player, count: 1, self: e.self });
+    }
+    const catGroups = Array.from(catGroupsMap.values()).sort((a, b) => a.ts - b.ts);
+    svg += '<line x1="' + X0 + '" y1="' + L1B + '" x2="' + X1 + '" y2="' + L1B + '" stroke="rgba(130,165,205,0.16)" stroke-width="1"/>';
+    svg += '<line x1="' + X0 + '" y1="' + L2B + '" x2="' + X1 + '" y2="' + L2B + '" stroke="rgba(130,165,205,0.16)" stroke-width="1"/>';
+    svg += '<line x1="' + X0 + '" y1="' + AXIS + '" x2="' + X1 + '" y2="' + AXIS + '" stroke="rgba(130,165,205,0.28)" stroke-width="1"/>';
+    const bins = spanHours * 12;
+    const binW = (X1 - X0) / bins;
+    const binCounts = new Array(bins).fill(0);
+    for (const e of keyEvents) {
+      const idx = Math.max(0, Math.min(bins - 1, Math.floor((e.ts - DAY_START) / (5 * 60000))));
+      binCounts[idx] += 1;
+    }
+    const maxBin = Math.max.apply(null, binCounts.concat([1]));
+    for (let i = 0; i < bins; i++) {
+      const v = binCounts[i];
+      if (!v) continue;
+      const h = Math.max(2, v / maxBin * (L1B - L1T - 2));
+      const x = X0 + i * binW;
+      const t0 = i * 5, t1 = t0 + 5;
+      const label = String(Math.floor(t0 / 60)).padStart(2, '0') + ':' + String(t0 % 60).padStart(2, '0') + '–' + String(Math.floor(t1 / 60)).padStart(2, '0') + ':' + String(t1 % 60).padStart(2, '0');
+      svg += '<rect x="' + (x + 0.6).toFixed(1) + '" y="' + (L1B - h).toFixed(1) + '" width="' + Math.max(1.6, binW - 1.3).toFixed(1) + '" height="' + h.toFixed(1) + '" rx="1.2" fill="url(#evKeyBar)"><title>' + label + ' · ' + v + ' 次领取祝福之匙</title></rect>';
+    }
+    for (const e of keyEvents) {
+      if (!e.self) continue;
+      const x = xAt(e.ts);
+      svg += '<line x1="' + x.toFixed(1) + '" y1="' + L1T + '" x2="' + x.toFixed(1) + '" y2="' + L1B + '" stroke="#ffd166" stroke-width="1.5" opacity="0.95"/>';
+      svg += '<circle cx="' + x.toFixed(1) + '" cy="' + L1T + '" r="4" fill="#ffd166" stroke="#081220" stroke-width="1.4"><title>' + esc(e.time) + ' 本人领取祝福之匙 · 发箱人 ' + esc(e.giver) + '</title></circle>';
+    }
+    for (const g of catGroups) {
+      const x = xAt(g.ts);
+      svg += '<line x1="' + x.toFixed(1) + '" y1="' + L2T + '" x2="' + x.toFixed(1) + '" y2="' + L2B + '" stroke="rgba(255,93,115,0.72)" stroke-width="1.4"/>';
+      svg += '<circle cx="' + x.toFixed(1) + '" cy="' + L2T + '" r="2.9" fill="#ff5d73" stroke="#081220" stroke-width="1.1"><title>' + esc(g.time) + ' ' + esc(g.player) + ' 开箱获得顶级催化剂' + (g.count > 1 ? ' ×' + g.count : '') + '</title></circle>';
+      if (g.count > 1) {
+        svg += '<text x="' + x.toFixed(1) + '" y="' + (L2T - 5) + '" text-anchor="middle" font-size="8.5" font-weight="600" fill="#ffb3bd">×' + g.count + '</text>';
+      }
+    }
+    svg += '</svg>';
+    setHTML('evSvg', svg);
+
+    const selfKeys = keyEvents.filter(e => e.self);
+    if (selfKeys.length) {
+      setHTML('evKeySelfChips', selfKeys.map(e =>
+        '<span class="ev-chip self" title="发箱人 ' + esc(e.giver) + '"><b>' + esc(e.time) + '</b><span>' + esc(e.giver) + '</span></span>'
+      ).join(''));
+    } else {
+      setHTML('evKeySelfChips', '<div class="ev-empty">本人今日未领取到祝福之匙</div>');
+    }
+    const selfKeyPct = keyEvents.length ? (selfKeys.length / keyEvents.length * 100).toFixed(1) : '0.0';
+    setText('evKeySelfSub', selfKeys.length + ' 次 · 占全盟 ' + selfKeyPct + '% · 发箱人');
+    const minuteCounts = new Map();
+    for (const e of keyEvents) {
+      const m = e.time.slice(0, 5);
+      minuteCounts.set(m, (minuteCounts.get(m) || 0) + 1);
+    }
+    const topMinutes = Array.from(minuteCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5);
+    setHTML('evKeyFoot',
+      '<b>全盟领钥匙高峰分钟</b> ' + topMinutes.map(([m, c]) => '<span class="mono">' + esc(m) + '</span>（' + c + ' 次）').join(' · ') +
+      '<br><b>全盟跨度</b> ' + esc(KC.first || '—') + ' – ' + esc(KC.last || '—') + ' · ' + (KC.total != null ? KC.total : keyEvents.length) + ' 条 / ' + (KC.uniquePlayers != null ? KC.uniquePlayers : '—') + ' 人'
+    );
+
+    if (catGroups.length) {
+      setHTML('evCatChips', catGroups.map(g =>
+        '<span class="ev-chip cat' + (g.self ? ' self' : '') + '" title="' + esc(g.time) + ' · ' + esc(g.player) + ' · 顶级催化剂 ×' + g.count + '"><b>' + esc(g.time) + '</b><span>' + esc(g.player) + '</span>' + (g.count > 1 ? '<i class="x">×' + g.count + '</i>' : '') + '</span>'
+      ).join(''));
+    } else {
+      setHTML('evCatChips', '<div class="ev-empty">录制内全盟未开出顶级催化剂</div>');
+    }
+    setText('evCatSub', (TC.total != null ? TC.total : catEvents.length) + ' 条 · ' + (TC.uniquePlayers != null ? TC.uniquePlayers : '—') + ' 位玩家 · ' + catGroups.length + ' 个时刻');
+    const catHourCounts = new Map();
+    for (const e of catEvents) {
+      const h = parseInt(e.time.slice(0, 2), 10);
+      catHourCounts.set(h, (catHourCounts.get(h) || 0) + 1);
+    }
+    let peakCatH = null, peakCatC = 0;
+    for (const [h, c] of catHourCounts.entries()) {
+      if (c > peakCatC || (c === peakCatC && (peakCatH === null || h < peakCatH))) { peakCatH = h; peakCatC = c; }
+    }
+    setHTML('evCatFoot',
+      '<b>时间跨度</b> ' + esc(TC.first || '—') + ' – ' + esc(TC.last || '—') + ' · <b>峰值</b> ' + (peakCatH == null ? '—' : String(peakCatH).padStart(2, '0') + ' 时（' + peakCatC + ' 条）') +
+      '<br><b>本人</b> ' + (TC.selfCount != null ? TC.selfCount : catEvents.filter(e => e.self).length) + ' 条 · 截至 ' + esc((M.cutoff || {}).hm || '录制截止') +
+      ((CH.openBoxRequests || 0) > 0 ? ' 录制内本人 5426 请求 ' + CH.openBoxRequests + ' 次' : ' 未见本人 5426 开箱请求')
+    );
+  }
+
+  /* ================= Layer toggles ================= */
+  document.querySelectorAll('.layer').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.layer;
+      layers[k] = !layers[k];
+      btn.classList.toggle('on', layers[k]);
+      renderMap();
+    });
+  });
+
+  /* ================= Tooltip / hover ================= */
+  const tipEl = document.getElementById('tip');
+  const wrapEl = document.getElementById('mapWrap');
+  const canvasCss = () => canvas.getBoundingClientRect();
+
+  function findHit(ix, iy) {
+    let best = null, bestD = 1e9;
+    for (const b of badges) {
+      const d = Math.hypot(ix - b.px, iy - b.py);
+      if (d <= b.r + 14 && d < bestD) { bestD = d; best = { rank: b.rank, key: b.x + ',' + b.y, u: uniqueMap.get(b.x + ',' + b.y) }; }
+    }
+    if (best) return best;
+    for (const u of uniquePts) {
+      const d = Math.hypot(ix - u.px, iy - u.py);
+      if (d <= 24 && d < bestD) { bestD = d; const h = hotspotByKey.get(u.key); best = { rank: h ? h.rank : 0, key: u.key, u }; }
+    }
+    return best;
+  }
+
+  function showTip(hit, clientX, clientY) {
+    const u = hit.u;
+    if (!u) { tipEl.style.display = 'none'; return; }
+    const h = hotspotByKey.get(u.key);
+    const tag = h && h.rank <= 10 ? '<span class="tip-tag">#' + h.rank + ' 热点</span>' : '';
+    const dist = Math.hypot(u.x - CITY[0], u.y - CITY[1]).toFixed(1);
+    tipEl.innerHTML =
+      '<div class="tip-head"><span class="tip-coord">(' + u.x + ', ' + u.y + ')</span>' + tag + '</div>' +
+      '<div class="tip-row">收到 <b>' + u.count + '</b> 次 · <b>' + u.uidSet.size + '</b> 位玩家 · 距主城 ' + dist + '</div>' +
+      '<div class="tip-row dim">最近 ' + u.lastTime + ' · ' + u.lastName + '</div>';
+    tipEl.style.display = 'block';
+    const rect = canvasCss();
+    const xCss = (clientX - rect.left);
+    const yCss = (clientY - rect.top);
+    const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
+    let lx = xCss + 16;
+    if (lx + tw > wrapEl.clientWidth - 6) lx = xCss - tw - 16;
+    lx = Math.max(6, Math.min(lx, wrapEl.clientWidth - tw - 6));
+    let ly = yCss - th - 12;
+    if (ly < 6) ly = yCss + 18;
+    ly = Math.max(6, Math.min(ly, wrapEl.clientHeight - th - 6));
+    tipEl.style.left = lx + 'px';
+    tipEl.style.top = ly + 'px';
+  }
+
+  canvas.addEventListener('mousemove', ev => {
+    const rect = canvasCss();
+    const ix = (ev.clientX - rect.left) * (CW / rect.width);
+    const iy = (ev.clientY - rect.top) * (CH / rect.height);
+    const hit = findHit(ix, iy);
+    const newKey = hit ? hit.key : '';
+    const newRank = hit && hit.rank && hit.rank <= 6 ? hit.rank : 0;
+    if (newKey !== hoverKey || newRank !== hoverRank) {
+      hoverKey = newKey; hoverRank = newRank;
+      canvas.style.cursor = hit ? 'pointer' : 'crosshair';
+      renderMap();
+    }
+    if (hit) showTip(hit, ev.clientX, ev.clientY); else tipEl.style.display = 'none';
+  });
+  canvas.addEventListener('mouseleave', () => {
+    tipEl.style.display = 'none';
+    if (hoverKey) { hoverKey = ''; hoverRank = 0; canvas.style.cursor = 'crosshair'; renderMap(); }
+  });
+
+  /* ================= Initial render ================= */
+  renderMap();
+  drawMini();
+  renderChatEvents();
+})();
+</script>
+</body>
+</html>

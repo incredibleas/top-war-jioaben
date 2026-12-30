@@ -34,7 +34,14 @@ test('war-dock 标准弹层：固定头尾 + 唯一滚动正文，内部列表�
     src,
     /\.pop \.hd, \.pop \.sub, \.pop \.cntline, \.pop \.herowarn, \.pop \.prog, \.pop \.progtxt, \.pop \.acts \{ flex: none; \}/,
   );
-  assert.ok(src.includes('.pop .bd { flex: 1 1 auto; min-height: 0; overflow: auto; }'));
+  assert.ok(
+    src.includes(
+      '.pop .bd { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-width: thin;',
+    ),
+  );
+  assert.ok(
+    src.includes('.pop .bd::-webkit-scrollbar, .pop.report .chs::-webkit-scrollbar { width: 7px;'),
+  );
   assert.ok(src.includes('.pop .opts { display: grid; gap: 6px; }'));
   assert.ok(src.includes('.pop .mlist { display: grid; gap: 5px; }'));
   assert.match(src, /\.pop \.chs \{ display: grid; gap: 4px; \}/);

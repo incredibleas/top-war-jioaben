@@ -7,10 +7,10 @@
  *
  * 依赖面 = dom.js（escAttr）+ ctx；不反查 fields.js/wire.js。
  */
-import { escAttr } from '../dom.js';
+import { escAttr, fieldDomId } from '../dom.js';
 
 /**
- * 行 HTML：label 接一枚 input.pc-fstr（type=text），现值 = c[fd.key]。
+ * 行 HTML：div 行内 label(for) 接一枚 input.pc-fstr（type=text，点标题聚焦输入框、点行中空白不生效），现值 = c[fd.key]。
  * @param {string} val 配置里的字段值（本类型直接读 c[fd.key]，val 仅占位对齐 module render 签名）
  * @param {object} fd 字段描述符（label / key / placeholder）
  * @param {object} c 该功能当前配置
@@ -19,9 +19,10 @@ import { escAttr } from '../dom.js';
  */
 function renderString(val, fd, c, fid) {
   void val;
+  const id = fieldDomId(fid, fd.key);
   return (
-    `<label class="pc-row"><span>${fd.label}</span>` +
-    `<input type="text" class="pc-fstr" data-id="${fid}" data-key="${fd.key}" placeholder="${escAttr(fd.placeholder)}" value="${escAttr(c[fd.key])}"></label>`
+    `<div class="pc-row"><label class="pc-rlab" for="${id}" title="${escAttr(fd.label)}">${fd.label}</label>` +
+    `<input type="text" id="${id}" class="pc-fstr" data-id="${fid}" data-key="${fd.key}" placeholder="${escAttr(fd.placeholder)}" value="${escAttr(c[fd.key])}"></div>`
   );
 }
 

@@ -385,3 +385,114 @@ test('PC 自绘下拉：弹层样式与面板 token 契约', () => {
   assert.ok(!/color:\s*#0f172a\b/.test(src), '自绘下拉不再写死深色字');
   assert.ok(!/background:\s*#eef5ff\b/.test(src), '自绘下拉不再写死浅色选中底');
 });
+
+test('PC 自绘下拉：支持 Popover API 时菜单进 top layer，关闭走 hidePopover', async () => {
+  const { root, sel, fire } = setup();
+  // 模拟现代 Chromium：createElement 产出的 div 带 showPopover/hidePopover（Popover API 在位）
+  const origCreate = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === 'div') {
+      el.shown = 0;
+      el.hidden_ = 0;
+      el.showPopover = function () {
+        this.shown++;
+      };
+      el.hidePopover = function () {
+        this.hidden_++;
+      };
+    }
+    return el;
+  };
+  let closeSelectMenu = () => {};
+  try {
+    const {
+      installSelectDropdown,
+      isSelectMenuOpen,
+      closeSelectMenu: close,
+    } = await import('../../../extension/src/core/select-menu.js');
+    closeSelectMenu = close;
+    installSelectDropdown(root);
+    fire('mousedown', sel);
+    assert.equal(isSelectMenuOpen(), true);
+    const menu = root.nodes.at(-1);
+    assert.equal(
+      menu.attrs.popover,
+      'manual',
+      '菜单以 manual 进 top layer（压过面板 auto 弹层卡片；hint 可被 light dismiss，不用）',
+    );
+    assert.equal(menu.shown, 1, '挂载后应调用 showPopover');
+    closeSelectMenu();
+    assert.equal(menu.hidden_, 1, '关闭应调用 hidePopover');
+    assert.equal(menu.removed, true, 'hidePopover 后仍需移除节点');
+    // 重复打开时 showPopover 抛错（已在 top layer）不得阻断菜单可用
+    menu.showPopover = () => {
+      throw new Error('Already shown');
+    };
+    fire('mousedown', sel);
+    assert.equal(isSelectMenuOpen(), true);
+    closeSelectMenu();
+  } finally {
+    globalThis.document.createElement = origCreate;
+    closeSelectMenu();
+  }
+});
+
+test('PC 自绘下拉：宿主弹层内的 select 菜单挂进弹层子树，类型固定 manual', async () => {
+  const { root, sel, fire } = setup();
+  const origCreate = globalThis.document.createElement;
+  // 模拟现代引擎：带 showPopover/hidePopover 的 Popover API
+  globalThis.document.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === 'div') {
+      el.shown = 0;
+      el.showPopover = function () {
+        this.shown++;
+      };
+      el.hidePopover = function () {};
+    }
+    return el;
+  };
+  // 模拟 dynlist 编辑弹层：select 处于 popover="auto" 容器内
+  const pop = {
+    attrs: { popover: 'auto' },
+    nodes: [],
+    appendChild(n) {
+      this.nodes.push(n);
+      return n;
+    },
+  };
+  const baseClosest = sel.closest;
+  sel.closest = (s) => (s === '[popover]' ? pop : baseClosest.call(sel, s));
+  let closeSelectMenu = () => {};
+  try {
+    const {
+      installSelectDropdown,
+      isSelectMenuOpen,
+      closeSelectMenu: close,
+    } = await import('../../../extension/src/core/select-menu.js');
+    closeSelectMenu = close;
+    installSelectDropdown(root);
+    fire('mousedown', sel);
+    assert.equal(isSelectMenuOpen(), true);
+    assert.equal(
+      pop.nodes.length,
+      1,
+      '宿主弹层内的菜单挂进弹层子树：点菜单项即「弹层内点击」，不触发 auto 弹层 light dismiss',
+    );
+    const menu = pop.nodes[0];
+    assert.equal(
+      menu.attrs.popover,
+      'manual',
+      '必须 manual：hint 可被 light dismiss，打开同手势落在 select 上的 click 会把菜单秒收（2026-12-30 实证）',
+    );
+    assert.equal(menu.shown, 1, '挂载后应调用 showPopover');
+    assert.ok(!root.nodes.includes(menu), '挂进宿主弹层后不再重复挂根节点');
+    close();
+    assert.equal(isSelectMenuOpen(), false);
+  } finally {
+    globalThis.document.createElement = origCreate;
+    sel.closest = baseClosest;
+    closeSelectMenu();
+  }
+});

@@ -68,7 +68,7 @@ const MARCH_TYPE_ATTACK_PLAYER = 13;
  * @type {{shield:number, attack:number, relocate:number, counter:number}}
  */
 const SID = { shield: 1, attack: 2, relocate: 3, counter: 4 };
-/** @type {Object<number,string>} 数字 id → 中文标签（面板 sortlist resolve + 决策日志 decision 名） */
+/** @type {Object<number,string>} 数字 id → 中文标签（面板 dynlist·sortable resolve + 决策日志 decision 名） */
 const STRATEGY_LABEL = { 1: '自动开盾', 2: '绕后攻击', 3: '迁城逃避', 4: '原地反击' };
 /** 全量策略 id（order 规整时的补全基准） */
 const ALL_SIDS = [SID.shield, SID.attack, SID.relocate, SID.counter];
@@ -899,13 +899,13 @@ function run(ctx) {
   );
 }
 
-/** multiopts / sortlist 的策略选项（数值 id ↔ 中文名） */
+/** multiopts / dynlist·sortable 的策略选项（数值 id ↔ 中文名） */
 const STRATEGY_OPTIONS = ALL_SIDS.map(function (id) {
   return { value: id, label: STRATEGY_LABEL[id] };
 });
 /** 绕后攻击 / 原地反击 战斗预设下拉（1..8） */
 const PRESET_OPTIONS = battlePresetOptions();
-/** sortlist 行标签解析：id → [{id,name}] */
+/** dynlist·sortable 行标签解析：id → [{id,name}] */
 function strategyResolve(id) {
   var n = Number(id);
   return [{ id: n, name: STRATEGY_LABEL[n] || String(id) }];
@@ -955,7 +955,8 @@ reactor.register({
     },
     {
       key: 'order',
-      type: 'sortlist',
+      type: 'dynlist',
+      sortable: true,
       label: '生效顺序',
       resolve: strategyResolve,
       all: function () {

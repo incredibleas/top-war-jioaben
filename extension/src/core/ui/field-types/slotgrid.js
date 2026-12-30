@@ -8,14 +8,16 @@
  * 空位语义一致。典型消费者：快捷战斗的触屏快捷条按钮布局（空行空列由消费方渲染时裁掉，
  * 本控件始终按完整网格展示，便于继续拖放）。
  *
- * 装配范式同 sortlist：assemble/sync 同源 mountSlotGrid，pointer 拖拽直接绑定
+ * 装配范式同 dynlist·sortable：assemble/sync 同源 mountSlotGrid，pointer 拖拽直接绑定
  * （闭包态 + window 监听不套 dispatcher），落点命中用格子/池的 rect 手工检测
  * （不依赖 document.elementFromPoint，面板在 Shadow DOM 内同样可靠）；
  * 松手真的变更过才回写 arr → 重刷重绑 → ctx.commit()（存档热更）。
+ * 单指/键盘替代（批次D-2，WCAG 2.5.7）：格子为原生 button，点选源再点目标即落位
+ * （复用 applyDrop 语义；点已选源/Escape 取消；真实拖拽后的 click 抑制 300ms）。
  *
  * 依赖面 = dom（escAttr/findFieldDescriptor）+ registry（configs/findFeature）+ ctx（commit）。
  */
-import { escAttr, findFieldDescriptor } from '../dom.js';
+import { escAttr, findFieldDescriptor, srAnnounce } from '../dom.js';
 import { configs, findFeature } from '../../registry.js';
 
 /** @type {number} 起拖位移阈值（px）：小于它算点按，不改数据 */
@@ -53,9 +55,10 @@ function slotGridInnerHTML(arr, fd) {
     const v = list[i];
     cells.push(
       occupied(v)
-        ? `<div class="pc-sgcell pc-sgon" data-slot="${i}" data-v="${escAttr(String(v))}" ` +
-            `title="拖到别的格子换位，拖到右侧即隐藏">${escAttr(String(v))}</div>`
-        : `<div class="pc-sgcell" data-slot="${i}"></div>`,
+        ? `<button type="button" class="pc-sgcell pc-sgon" data-slot="${i}" data-v="${escAttr(String(v))}" ` +
+            `aria-label="槽位${i + 1}：${escAttr(String(v))}" title="点选或拖到别的格子换位，放到/拖到右侧即隐藏">${escAttr(String(v))}</button>`
+        : `<button type="button" class="pc-sgcell" data-slot="${i}" aria-label="槽位${i + 1}（空）" ` +
+            `title="点选一个数字后，可放到这里"></button>`,
     );
   }
   const used = new Set(list.filter(occupied).map(String));
@@ -65,8 +68,8 @@ function slotGridInnerHTML(arr, fd) {
     const v = pool[i];
     poolCells.push(
       occupied(v)
-        ? `<div class="pc-sgcell pc-sgpon" data-v="${escAttr(String(v))}" ` +
-            `title="拖进左侧金格即显示">${escAttr(String(v))}</div>`
+        ? `<button type="button" class="pc-sgcell pc-sgpon" data-v="${escAttr(String(v))}" ` +
+            `aria-label="未装配：${escAttr(String(v))}" title="点选再点左侧格子，或拖进左侧金格即显示">${escAttr(String(v))}</button>`
         : `<div class="pc-sgcell"></div>`,
     );
   }
@@ -74,7 +77,7 @@ function slotGridInnerHTML(arr, fd) {
   const tpl = `grid-template-columns:repeat(${cols},var(--pc-sg-cell))`;
   return (
     `<div class="pc-sgtitle"><span class="pc-rngtitle">${escAttr(fd.label || '布局')}</span>` +
-    `<span class="pc-rnghint">拖动数字排布，空行空列自动收起</span></div>` +
+    `<span class="pc-rnghint">点选或拖动数字排布，空行空列自动收起</span></div>` +
     `<div class="pc-sgcols">` +
     `<div class="pc-sggrid" style="${tpl}">${cells.join('')}</div>` +
     '<div class="pc-sgswap" aria-hidden="true"><svg class="pc-sgvec" viewBox="0 0 16 18" ' +
@@ -168,6 +171,80 @@ function mountSlotGrid(box, ctx) {
     return true;
   };
 
+  /** @type {{el:HTMLElement, src:'cell'|'pool', slot:number, value:string}|null} 点选落位选中态（批次D：拖拽的单指/键盘替代，WCAG 2.5.7） */
+  let armed = null;
+  /** @type {number} 最近一次真实拖拽结束时刻：紧随其后的 click 视为拖拽副产物，抑制 */
+  let dragEndedAt = 0;
+
+  const disarm = () => {
+    if (armed) armed.el.classList.remove('pc-sgarm');
+    armed = null;
+    box.querySelectorAll('.pc-sgtgt').forEach((el) => el.classList.remove('pc-sgtgt'));
+  };
+
+  /** 依据 armed 来源点亮合法目标（池项→全部左格；左格→其余左格 + 池项=移除） */
+  const refreshTargets = () => {
+    box.querySelectorAll('.pc-sggrid .pc-sgcell').forEach((el) => {
+      el.classList.toggle('pc-sgtgt', !!armed && (armed.src === 'pool' || el !== armed.el));
+    });
+    box.querySelectorAll('.pc-sgpoolgrid .pc-sgcell.pc-sgpon').forEach((el) => {
+      el.classList.toggle('pc-sgtgt', !!armed && armed.src === 'cell');
+    });
+  };
+
+  const arm = (el, src) => {
+    if (armed) armed.el.classList.remove('pc-sgarm');
+    armed = { el, src, slot: src === 'cell' ? Number(el.dataset.slot) : -1, value: el.dataset.v };
+    el.classList.add('pc-sgarm');
+    refreshTargets();
+  };
+
+  /** 点选落位：源→再点目标即落位（复用 applyDrop）；点已选源=取消；Escape=取消 */
+  const onClick = (e) => {
+    if (Date.now() - dragEndedAt < 300) return;
+    const el = e.target.closest ? e.target.closest('.pc-sgcell') : null;
+    if (!el || !box.contains(el)) return;
+    const inPool = !!el.closest('.pc-sgpoolgrid');
+    if (armed && armed.el === el) {
+      disarm();
+      return;
+    }
+    if (armed) {
+      const d = { src: armed.src, slot: armed.slot, value: armed.value };
+      let target = null;
+      if (armed.src === 'pool' && !inPool) target = el;
+      else if (armed.src === 'cell' && inPool) target = box.querySelector('.pc-sgpoolgrid');
+      else if (armed.src === 'cell' && !inPool) target = el;
+      if (target) {
+        const changed = applyDrop(d, target);
+        const toPool = target.classList.contains('pc-sgpoolgrid');
+        const toSlot = toPool ? -1 : Number(target.dataset.slot);
+        disarm();
+        if (changed) {
+          box.innerHTML = slotGridInnerHTML(arr, fd);
+          bind();
+          ctx.commit();
+          srAnnounce(
+            box,
+            toPool
+              ? `已移除槽位${d.slot + 1}的装配`
+              : d.src === 'pool'
+                ? `已装配到槽位${toSlot + 1}`
+                : `已换到槽位${toSlot + 1}`,
+          );
+        } else {
+          refreshTargets();
+        }
+        return;
+      }
+    }
+    if (el.classList.contains('pc-sgon') || el.classList.contains('pc-sgpon')) {
+      arm(el, inPool ? 'pool' : 'cell');
+    } else {
+      disarm();
+    }
+  };
+
   /** 拖拽移动：越阈值后进入拖动态并高亮落点 */
   const onMove = (ev) => {
     if (!drag) return;
@@ -195,11 +272,24 @@ function mountSlotGrid(box, ctx) {
     if (!d) return;
     d.el.classList.remove('pc-sgdrag');
     if (d.hover) d.hover.classList.remove('pc-sghover');
-    if (!d.moved || !d.hover) return;
+    if (!d.moved) return;
+    dragEndedAt = Date.now(); // 抑制拖拽紧随的 click，防误触发起新一轮点选
+    if (!d.hover) return;
     if (!applyDrop(d, d.hover)) return;
+    const toPool = d.hover.classList.contains('pc-sgpoolgrid');
+    const toSlot = toPool ? -1 : Number(d.hover.dataset.slot);
+    disarm();
     box.innerHTML = slotGridInnerHTML(arr, fd);
     bind();
     ctx.commit();
+    srAnnounce(
+      box,
+      toPool
+        ? `已移除槽位${d.slot + 1}的装配`
+        : d.src === 'pool'
+          ? `已装配到槽位${toSlot + 1}`
+          : `已换到槽位${toSlot + 1}`,
+    );
   };
 
   /** 起拖：记住来源与锚点，move/up 挂 window（指针移出面板仍持续送达） */
@@ -210,6 +300,7 @@ function mountSlotGrid(box, ctx) {
     const isCell = el.classList.contains('pc-sgon');
     const isPool = el.classList.contains('pc-sgpon');
     if (!isCell && !isPool) return;
+    disarm(); // 起拖即退出点选态，避免两套高亮叠加
     if (e.cancelable) e.preventDefault();
     drag = {
       el,
@@ -238,6 +329,19 @@ function mountSlotGrid(box, ctx) {
     });
   };
 
+  box.__pcSgHandlers = {
+    click: onClick,
+    key: (e) => {
+      if (e.key === 'Escape') disarm();
+    },
+  };
+  if (!box.__pcSgWire) {
+    // 盒级委托只挂一次（sync 重入不叠加），事件永远走当前 mount 的闭包槽位
+    box.__pcSgWire = true;
+    box.addEventListener('click', (e) => box.__pcSgHandlers.click(e));
+    box.addEventListener('keydown', (e) => box.__pcSgHandlers.key(e));
+  }
+  disarm();
   box.innerHTML = slotGridInnerHTML(arr, fd);
   bind();
   if (repaired) ctx.commit();

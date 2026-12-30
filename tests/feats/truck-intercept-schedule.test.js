@@ -358,7 +358,8 @@ test('卡车设置：发车默认收起且在今日拦截之前，排序保留�
   const html = buildFieldsHTML(spec.id, spec);
   assert.ok(html.indexOf('自动发车') >= 0 && html.indexOf('今日拦截') > html.indexOf('自动发车'));
   assert.match(html, /自动发车.*?pc-fsec-body" hidden/s);
-  assert.match(html, /pc-rmv-up/);
+  assert.match(html, /data-fkey="sendOrder"[\s\S]*?pc-dlist-srow/);
+  assert.match(html, /data-fkey="sendOrder"[\s\S]*?pc-dlist-ck/);
   c.anyReward = false;
   assert.equal(order.showIf(c), true);
   const runtime = spec.toModuleCfg({ ...c, enabled: true, sendOn: true, interceptOn: false });
@@ -451,6 +452,17 @@ test('migrate(v3→v4)：删 refreshCap/refreshPreset 与静默旧键，战力�
   assert.equal(out.ratioCountered, 0.8, '负数回填默认 0.8');
   assert.equal(out.scanMode, 'custom');
   assert.deepEqual(out.scanSegs, [{ start: '09:00', end: '18:00', iv: 60 }]);
+});
+
+test('migrate(v4→v5)：目标物品组合档——旧勾选停用项从 order 剔除、off 键废弃；无 off 存档 order 原样', () => {
+  const spec = reactor.list().find((s) => s.id === 'truckIntercept');
+  assert.equal(spec.version, 5);
+  const out = spec.migrate({ order: [820016, 69359, 1600029], off: [69359, 1600029] });
+  assert.deepEqual(out.order, [820016], '停用项剔除，保留项维持相对顺序');
+  assert.equal('off' in out, false);
+  const keep = spec.migrate({ order: [820016, 777] });
+  assert.deepEqual(keep.order, [820016, 777], '池外新 id（表推导）不被清洗');
+  assert.equal('off' in keep, false);
 });
 
 // ── troopFromPlan：6476 载荷投影（含狂鲨补位格 extraArmyPos）─────────────

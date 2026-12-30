@@ -10,6 +10,11 @@
  *   862 HERO_RECRUIT，V1 send，请求体 {extractId,num:1,useDiamond:false,isFree:true,useHaveNum:false}
  *     → 应答 {rewards:[…]}；录制里 extractId=4(技能)/2(高级)/1(普通) 各领一次全部成功。
  *   池号 extractId：普通=1、高级=2、技能研究=4（doRecruit 第一参，即 EXTRACT 表主键）。
+ *   发包池号非裸池号：游戏客户端 heroRecruit 发 UserData.getHeroPickConfig(池号)——该区若收到
+ *     10921 PUSH_HERO_PICK_CONFIG 特殊池替换（实证 4402 区 1→111/2→121/4→131，itemId 不变），
+ *     裸池号被服务器判 system_131823「数据错误」；本 feat 发前现读映射（pickSendId），无替换区原样。
+ *   客户端限频：MsgIdSettings 对 862 配 cdTime=200ms，同命令连发不足间隔 NET.send 直接返回 false
+ *     （4402 区实录 35ms 连发全被拦）；claimOnce 统一按 RECRUIT_SEND_GAP_MS  pacing。
  *
  * 可领判据（逐字复刻游戏 HeroController.doRecruit 的 r=免费可用 分支，num=1 口径）：
  *   普通(1/200)：hero1FreeTodayNum>0 && hero1FreeEndTime<ServerTime；
@@ -39,9 +44,10 @@
  *   （宁可不领，绝不误发），其余两池不受影响。免费仅覆盖普通/高级/技能研究，PK 池/优先池不领。
  *   高级用券只按 861 的 hero2Today 判断，含手动用券；其余池保留按账号和游戏日的本地记录。
  */
-import { CODE_NOT_SENT, rejectText, safeParse, todayStr } from '../../../core/util.js';
+import { CODE_NOT_SENT, rejectText, safeParse, sleep, todayStr } from '../../../core/util.js';
 import { createLog } from '../../../core/log.js';
 import { gameData, gameConf } from '../../../core/game-api.js';
+import { userData } from '../../../core/acl-engine.js';
 import { reactor } from '../../../core/reactor.js';
 import { createCycle } from '../../../core/cycle.js';
 import { bus, EVT } from '../../../core/bus.js';
@@ -70,6 +76,10 @@ const BUSY_RETRY_MS = 1000 * 30;
 
 /** @type {number} 池冷却到点后额外缓冲（毫秒），避开服务器结算时序 */
 const COOLDOWN_BUFFER_MS = 1000 * 20;
+
+/** @type {number} 相邻两次 862 发包最小间隔（毫秒）：游戏 MsgIdSettings 对 862 配 cdTime=200，
+ *   同命令间隔不足时 NetMgr.send 直接返回 false（报文不上线），4402 区实录实证 35ms 连发全被拦 */
+const RECRUIT_SEND_GAP_MS = 260;
 
 /** @type {number} 日切唤醒缓冲（毫秒），对齐矿洞/每日补给的日界留白口径 */
 const DAY_ROLL_BUFFER_MS = 1000 * 60 * 5;
@@ -421,16 +431,52 @@ async function fetchFreeInfo() {
 }
 
 /**
+ * 特殊替换期的发包池号：服务器经 10921 PUSH_HERO_PICK_CONFIG 下发池替换表（EXTRACT.type → spId，
+ *   实证 4402 区 1→111/2→121/4(type3)→131）后，游戏客户端 heroRecruit 一律发 getHeroPickConfig(池号)；
+ *   发裸池号服务器判 system_131823「数据错误」。无替换区 getHeroPickConfig 原样回池号，天然兼容。
+ *   现读不缓存：替换表随推送热更，且跨区迁城时 UserData 整对象替换。取不到/异常回落裸池号。
+ * @param {number} extractId 本地池号（1/2/4）
+ * @returns {number} 实际应上线的池号
+ */
+function pickSendId(extractId) {
+  try {
+    var u = userData();
+    if (u && typeof u.getHeroPickConfig === 'function') {
+      var v = Number(u.getHeroPickConfig(extractId));
+      if (Number.isFinite(v) && v > 0) return v;
+    }
+  } catch (e) {
+    /* 业务模块未就位：回落裸池号 */
+  }
+  return extractId;
+}
+
+/** @type {number} 上一次 862 发包后允许再发的时刻（Date.now 毫秒，见 RECRUIT_SEND_GAP_MS） */
+var nextSendAt = 0;
+
+/**
  * 发一次免费单抽（862）。永不 reject；ret.ok 即服务器接受本次免费领。
+ *   池号经 pickSendId 现映射；相邻两包按 RECRUIT_SEND_GAP_MS 限速（sleep 被 pause 打断则不发包）。
  * @param {number} extractId 池号
  * @returns {Promise<{claimed:boolean, code:number, reason?:string}>}
  */
 async function claimOnce(extractId) {
+  var wait = nextSendAt - Date.now();
+  if (wait > 0) await sleep(wait, ctxRef && ctxRef.signal);
+  if (!aliveFn()) return { claimed: false, code: CODE_NOT_SENT };
+  var body = recruitBody(extractId);
+  var sendBody = body;
+  var sid = pickSendId(body.extractId);
+  if (sid !== body.extractId) {
+    sendBody = Object.assign({}, body);
+    sendBody.extractId = sid; // 键位/键序不变，仅池号换成替换生效后的 spId
+  }
+  nextSendAt = Date.now() + RECRUIT_SEND_GAP_MS;
   var ret;
   try {
-    ret = await net.send(CMD_HERO_RECRUIT, recruitBody(extractId));
+    ret = await net.send(CMD_HERO_RECRUIT, sendBody);
   } catch (e) {
-    log.warn('cmd 862 send threw (extractId=%d): %s', extractId, e && e.message);
+    log.warn('cmd 862 send threw (extractId=%d): %s', sendBody.extractId, e && e.message);
     return { claimed: false, code: CODE_NOT_SENT };
   }
   if (!ret) return { claimed: false, code: CODE_NOT_SENT };
@@ -497,6 +543,9 @@ async function freeRound() {
         p.extractId,
         claimed.n,
       );
+    } else if (r.code === CODE_NOT_SENT) {
+      // 未上线（限速被打断/在途折叠/通道异常）：既非服务器拒绝也不该计连拒，下拍自然重试
+      log.debug('hero-recruit %s(extractId=%d) 本拍未发包，不计连拒。', p.label, p.extractId);
     } else {
       rejectStreak++;
       var rk = (rejectByPool[p.extractId] = (rejectByPool[p.extractId] || 0) + 1);
@@ -714,6 +763,9 @@ async function ticketRound() {
         );
       };
       if (!canSend()) continue;
+      const wait = nextSendAt - Date.now();
+      if (wait > 0) await sleep(wait, ctxRef && ctxRef.signal);
+      if (!canSend()) continue;
 
       if (!serverOnly) {
         await storage.setRaw(recordKey, {
@@ -732,9 +784,13 @@ async function ticketRound() {
       }
 
       usedItems.add(itemId);
+      const body = recruitBody(extractId, false);
+      const sid = pickSendId(body.extractId);
+      if (sid !== body.extractId) body.extractId = sid;
+      nextSendAt = Date.now() + RECRUIT_SEND_GAP_MS;
       let ret;
       try {
-        ret = await net.send(CMD_HERO_RECRUIT, recruitBody(extractId, false));
+        ret = await net.send(CMD_HERO_RECRUIT, body);
       } catch (e) {
         log.warn('hero-recruit %s 用券应答未收到，稍后复核。', label);
         continue;

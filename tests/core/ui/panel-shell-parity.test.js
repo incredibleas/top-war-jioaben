@@ -144,12 +144,12 @@ test('统一叶子卡片：功能/组节点集合完整（含战斗模式卡与�
   assert.equal(buildPanelHTML(true), HTML, 'buildPanelHTML 不再按参数产出第二套骨架');
   assert.ok(m.size > 40, '应覆盖全部功能卡片与系统卡片');
   const childIds = (card) =>
-    [...card.matchAll(/class="pc-en" data-id="([^"]+)"/g)].map((x) => x[1]);
+    [...card.matchAll(/class="pc-en"[^>]*data-id="([^"]+)"/g)].map((x) => x[1]);
   for (const [key, card] of m) {
     if (!key.startsWith('group:')) continue;
     assert.match(card, /<div class="pc-grid">/, `${key} 组卡使用共享网格`);
-    assert.match(card, /<label class="pc-cell">/, `${key} 子项使用 .pc-cell`);
-    assert.match(card, /<span class="pc-clabel" title="/, `${key} 子项标签使用 .pc-clabel`);
+    assert.match(card, /<div class="pc-cell">/, `${key} 子项使用 .pc-cell`);
+    assert.match(card, /<label class="pc-clabel" for="/, `${key} 子项标签使用 .pc-clabel`);
     assert.match(
       card,
       new RegExp(
@@ -161,7 +161,7 @@ test('统一叶子卡片：功能/组节点集合完整（含战斗模式卡与�
   }
   assert.match(
     HTML,
-    /data-gid="playerBasics">[\s\S]*?<div class="pc-sec-body" hidden>[\s\S]*?<label class="pc-cell">/,
+    /data-gid="playerBasics">[\s\S]*?<div class="pc-sec-body" hidden>[\s\S]*?<div class="pc-cell">/,
   );
   const hiddenCount = (HTML.match(/class="pc-sec-body" hidden>/g) || []).length;
   assert.ok(hiddenCount > 0, '功能/组卡与运行日志卡默认折叠');

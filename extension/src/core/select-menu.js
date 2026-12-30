@@ -3,6 +3,11 @@
  * 系统原生 <select> 弹层是 OS 控件——配色/字号/缩放都不受面板 CSS 控制（PC 上按系统浅色渲染，
  * option 还继承面板浅色字，深色面板下白底浅字不可读；移动端与缩放档字号也对不上）。
  * 这里在 select 所在根上委托拦截原生弹层，改为挂到同一 ShadowRoot 顶层的自绘列表：
+ *   - 层级：浏览器支持时菜单走 popover=manual 进 top layer（面板内 Popover 浮层会压过普通层，
+ *     纯 z-index 无效；不用 hint——hint 可被 light dismiss，打开同手势的 click 就会把菜单秒收，
+ *     manual 的收口全在自有 watcher）；select 若处于某个弹层（dynlist 编辑弹层等 popover=auto）内，
+ *     菜单挂进该弹层子树——点菜单项即「弹层内点击」，不触发宿主弹层的 light dismiss；
+ *     降级档（无 Popover API）维持 fixed+z-index 挂根（其浮层本就是 in-flow）。
  *   - 配色：打开时从最近的 .pc-panel 计算样式读取主题 token（深/浅/跟随系统即时跟随）；
  *   - 缩放：由宿主注入 getScale（移动大屏档写 --u；PC 恒为 1），字号取 select 当前计算字号再乘 --u；
  *   - 交互：触屏 touchstart/mousedown（去重）、桌面鼠标 mousedown、键盘 ↑↓/Home/End/Enter/Space/Esc/Tab。
@@ -74,10 +79,12 @@ function ensureMenuCss(scope) {
   st.setAttribute(MENU_CSS_FLAG, '1');
   // 配色/字体全部走 --pcm-*（打开时从 .pc-panel 计算样式写入）与 --fs-fl/--u（字号随面板同档）
   st.textContent = `
-      [${MENU_FLAG}]{position:fixed;z-index:2147483647;box-sizing:border-box;max-width:calc(100vw - 16px);
+      /* margin:0 压过 popover UA 的 margin:auto（否则 inset 归零后居中，left/top 定位失效） */
+      /* 菜单底近不透明（.985），backdrop-filter 视觉无感；叠在游戏画布上的模糊是掉帧大户，不设 */
+      [${MENU_FLAG}]{position:fixed;z-index:2147483647;box-sizing:border-box;margin:0;max-width:calc(100vw - 16px);
         max-height:60vh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
         padding:calc(4px * var(--u,1));border-radius:calc(12px * var(--u,1));
-        background:var(--pcm-bg,rgba(24,30,42,.985));backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+        background:var(--pcm-bg,rgba(24,30,42,.985));
         border:1px solid rgba(var(--pcm-w,255,255,255),.16);box-shadow:var(--pcm-shadow,0 10px 36px rgba(0,0,0,.55));
         color:var(--pcm-fg,#e8eef7);font-family:var(--pcm-font,${FALLBACK_THEME.fontFamily});
         font-size:calc(var(--fs-fl,13px) * var(--u,1));line-height:1.6;
@@ -189,6 +196,36 @@ function buildMenu(sel, scale) {
 }
 
 /**
+ * 挂载并打开弹层。面板里存在 Popover API 顶层浮层（dynlist/itemlist 的 .pc-dlist-pop 等）时，
+ * 普通层 fixed+z-index 再高也会被 top layer 压住（弹层内 select 的菜单被弹层卡片遮挡），
+ * 所以浏览器支持时把菜单自身也放进 top layer（后开者在上）。
+ * 类型取 manual 而非 hint：hint 可被 light dismiss，打开菜单同手势落在 select 上的 click
+ *   即「菜单外点击」，菜单会被 UA 秒收（2026-12-30 用户实证）；manual 的收口全在自有 watcher。
+ * 宿主弹层（select 所在的最内层 [popover]）内的菜单挂进弹层子树：点菜单项即「弹层内点击」，
+ *   任何引擎版本都不触发宿主 auto 弹层的 light dismiss（top layer 下 fixed 含块仍是视口，不受面板 backdrop-filter 影响）；
+ *   弹层外的 select 与降级档（无 Popover API，浮层本就 in-flow）维持挂根节点。
+ * 降级档（无 Popover API）的弹层本就是 in-flow 展开，fixed+z-index 照常工作，维持原挂载。
+ * @param {HTMLDivElement} menu 弹层
+ * @param {HTMLSelectElement} sel 锚点下拉（用于定位宿主弹层）
+ * @param {Node} mount 挂载点（select 所在 shadowRoot）
+ * @returns {void}
+ */
+function mountMenu(menu, sel, mount) {
+  if (typeof menu.showPopover !== 'function') {
+    mount.appendChild(menu);
+    return;
+  }
+  menu.setAttribute('popover', 'manual');
+  const host = typeof sel.closest === 'function' ? sel.closest('[popover]') : null;
+  (host || mount).appendChild(menu);
+  try {
+    menu.showPopover();
+  } catch (e) {
+    /* 已在 top layer（重复打开）时忽略 */
+  }
+}
+
+/**
  * 以 select 的视口矩形为锚定位弹层：优先向下展开，下方放不下翻到上方，左右夹在视口内。
  * 先隐藏挂载再测量，避免首帧闪跳。
  * @param {HTMLDivElement} menu 弹层
@@ -204,7 +241,7 @@ function placeMenu(menu, sel, mount, scale) {
   menu.style.left = '0px';
   menu.style.top = '0px';
   menu.style.minWidth = `${Math.min(Math.max(Math.round(r.width), Math.round(160 * scale)), vw - 16)}px`;
-  mount.appendChild(menu);
+  mountMenu(menu, sel, mount);
   const mw = menu.offsetWidth;
   const mh = menu.offsetHeight;
   const left = Math.min(Math.max(8, r.left), Math.max(8, vw - mw - 8));
@@ -218,11 +255,18 @@ function placeMenu(menu, sel, mount, scale) {
   menu.style.visibility = '';
 }
 
-/** 关闭并移除弹层（幂等） */
+/** 关闭并移除弹层（幂等；top layer 挂载先 hide 再 remove，防残留占层） */
 function closeMenu() {
   if (!menuCtx) return;
   const { el } = menuCtx;
   menuCtx = null;
+  if (typeof el.hidePopover === 'function') {
+    try {
+      el.hidePopover();
+    } catch (e) {
+      /* 未处于打开态 */
+    }
+  }
   if (el && typeof el.remove === 'function') el.remove();
 }
 

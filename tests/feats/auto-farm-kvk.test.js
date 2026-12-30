@@ -1,4 +1,4 @@
-// autoFarm KVK 扩展单测：kinds、地图级字段显隐（不是赛季级）、farmrules 只灰遗迹、1463/1029/共享在途静态闸。
+// autoFarm KVK 扩展单测：kinds、地图级只灰遗迹（机械/悬赏/时段不按图收窄，20261230 更正）、rules 字段 dynlist 两行式、1463/1029/共享在途静态闸。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -70,7 +70,20 @@ function fieldByKey(spec, key) {
   return spec.fields.find((f) => f.key === key);
 }
 
-test('autoFarm 的 KVK 闸按地图口径：只有站在 KVK 图上才收窄字段', () => {
+/**
+ * feat spec rules 字段（dynlist 复杂档）kind 候选里遗迹的置灰位：
+ * KVK 图恒灰；本服图仅草稿只剩雷神时灰（口径同 normalizeRules）。
+ * @param {object} draft 弹层草稿
+ * @returns {boolean}
+ */
+function relicDis(draft) {
+  const fd = fieldByKey(getSpec(), 'rules');
+  const f2 = fd.form.find((x) => x.key === 'kinds');
+  const opts = f2.options({}, { arr: [], idx: -1, draft: draft || {} });
+  return !!opts.find((o) => o.value === 'relic').dis;
+}
+
+test('autoFarm 的 KVK 闸按地图口径：KVK 图只灰遗迹，机械/悬赏/时段字段照常可见', () => {
   const spec = getSpec();
   assert.ok(spec);
   assert.deepEqual(spec.kinds, ['homeland', 'kvk']);
@@ -79,22 +92,22 @@ test('autoFarm 的 KVK 闸按地图口径：只有站在 KVK 图上才收窄字�
   assert.ok(menu.children.some((c) => c.id === 'autoFarm'));
 
   withMap('kvk_c8', () => {
-    assert.equal(fieldByKey(spec, 'rules').kvkMap, true);
-    for (const k of [
-      'mechBuildEnabled',
-      'mechBuildFamilies',
-      'bountyFarmEnabled',
-      '_bountyFarmInfo',
-      'timeWindowEnabled',
-      'timeRanges',
-    ]) {
+    assert.equal(fieldByKey(spec, 'rules').type, 'dynlist');
+    assert.equal(relicDis({}), true);
+    assert.equal(relicDis({ families: [7] }), true);
+    // 机械建塔/悬赏/时段在 KVK 图同样有玩法（用户 20261230 更正，实证 C8 实录 pt=24 瓦片 + 1031 分服受理）：
+    // 六字段不再按图收窄，只剩「勾选联动」这一层显隐。
+    for (const k of ['mechBuildEnabled', 'bountyFarmEnabled', 'timeWindowEnabled']) {
+      assert.equal(fieldByKey(spec, k).showIf, undefined, k + ' 不再被 KVK 图隐藏');
+    }
+    for (const k of ['mechBuildFamilies', '_bountyFarmInfo', 'timeRanges']) {
       assert.equal(
         fieldByKey(spec, k).showIf({
           mechBuildEnabled: true,
           bountyFarmEnabled: true,
           timeWindowEnabled: true,
         }),
-        false,
+        true,
       );
     }
     assert.equal(fieldByKey(spec, '_skillInfo').showIf, undefined);
@@ -103,19 +116,20 @@ test('autoFarm 的 KVK 闸按地图口径：只有站在 KVK 图上才收窄字�
   // 赛季开着但人回了本服图：本服玩法（遗迹扫图/机械建造/悬赏/时段）照常可用
   withKvkSeason(true, () => {
     withMap('homeland', () => {
-      assert.equal(fieldByKey(spec, 'rules').kvkMap, false);
-      assert.equal(fieldByKey(spec, 'mechBuildEnabled').showIf({}), true);
+      assert.equal(relicDis({}), false);
+      assert.equal(relicDis({ families: [16] }), false); // 金矿/雷神无 6 级田但保留遗迹勾选权（本地口径，候选由 feat 限定油/粮）
+      assert.equal(fieldByKey(spec, 'mechBuildEnabled').showIf, undefined);
       assert.equal(fieldByKey(spec, 'mechBuildFamilies').showIf({ mechBuildEnabled: true }), true);
-      assert.equal(fieldByKey(spec, 'bountyFarmEnabled').showIf({}), true);
-      assert.equal(fieldByKey(spec, 'timeWindowEnabled').showIf({}), true);
+      assert.equal(fieldByKey(spec, 'bountyFarmEnabled').showIf, undefined);
+      assert.equal(fieldByKey(spec, 'timeWindowEnabled').showIf, undefined);
       assert.equal(fieldByKey(spec, 'timeRanges').showIf({ timeWindowEnabled: true }), true);
     });
   });
 
   // 地图读不出来（mapType 表外/未就绪）：按本服处理，派前 901 复验兜底
   withMap('', () => {
-    assert.equal(fieldByKey(spec, 'rules').kvkMap, false);
-    assert.equal(fieldByKey(spec, 'mechBuildEnabled').showIf({}), true);
+    assert.equal(relicDis({}), false);
+    assert.equal(fieldByKey(spec, 'mechBuildEnabled').showIf, undefined);
   });
 });
 
@@ -162,6 +176,12 @@ test('autoFarm KVK 静态链路：1463 只读前置、1029 补状态、共享在
   );
   assert.ok(src.includes('CMD_KVK_JUDGE_CITY_IS_CONNECT'));
   assert.ok(src.includes('CMD_SEARCH_HAMMER_MAXLEVEL'));
+  // 1029 补状态双通道（用户 20261230 定案 A+B）：嗅游戏自己的应答优先，嗅不到补一发；
+  // 旧 isOriginServer 外层闸与形态位互斥（进 KVK 连世界服）是死锁，必须不在本函数体内
+  assert.ok(src.includes('ctx.on.resp(CMD_SEARCH_HAMMER_MAXLEVEL, onHammerResp)'));
+  const hammerFn = src.match(/function ensureKvkSearchInfo\(\)[\s\S]*?\n}/);
+  assert.ok(hammerFn, 'ensureKvkSearchInfo 在场');
+  assert.ok(!hammerFn[0].includes('isOriginServer'), '1029 补发不再被老服闸挡死');
   assert.ok(src.includes('judgeKvkConnect(cand.x, cand.y)'));
   assert.ok(src.includes('ensureKvkSearchInfo()'));
   assert.ok(src.includes("owner: 'autoFarm'"));
@@ -169,6 +189,39 @@ test('autoFarm KVK 静态链路：1463 只读前置、1029 补状态、共享在
   assert.ok(src.includes("marchClaimedByOther(mid, 'autoFarm')"));
   assert.ok(src.includes('homeAliveFn'));
   assert.ok(src.includes("releaseOwner('autoFarm')"));
+  // 批次③（20261230）：mech/bounty 写请求前的 KVK 前置闸走宿主同一套 kvkHost（本服图直通、零影响）
+  assert.ok(src.includes('kvk: kvkHost'));
+  assert.ok(src.includes('async function kvkPass(x, y)'));
+  const mechSrc = fs.readFileSync(
+    new URL('../../extension/src/feats/player/auto-farm/mech-build.js', import.meta.url),
+    'utf8',
+  );
+  // 选地：在途登记点跳过 + 1463 不通 5min 短黑降级；1033 受理后按 marchId 认领；换图边沿脏 1031 TTL
+  assert.ok(mechSrc.includes('kvk.claims.claimed(pt.x | 0, pt.y | 0)'));
+  assert.ok(mechSrc.includes('await kvk.pass(pt.x | 0, pt.y | 0)'));
+  assert.ok(mechSrc.includes("owner: 'autoFarm', marchId: marchId"));
+  assert.ok(
+    mechSrc.includes('if (lastKvkMap !== null && lastKvkMap !== onKvk) towersLoadedAt = 0;'),
+  );
+  const bountySrc = fs.readFileSync(
+    new URL('../../extension/src/feats/player/auto-farm/bounty-farm.js', import.meta.url),
+    'utf8',
+  );
+  // 902 前：claimed 点让路 + 1463 不通短黑换点；受理后带 marchId 认领（复用宿主到家边沿释放链）
+  assert.ok(bountySrc.includes('kvk.claims.claimed(pt.x, pt.y)'));
+  assert.ok(bountySrc.includes('await kvk.pass(pt.x, pt.y)'));
+  assert.ok(bountySrc.includes("owner: 'autoFarm', marchId: mid"));
+  // 批次②口径更正（20261230）：机械/悬赏子引擎只随总开关存活（homeAliveFn 仅留遗迹线）；
+  // 时段闸 KVK 同样生效；recallAllFarms 用 kvkGather 归属闸豁免中立区队；换图边沿踢活两个子引擎周期。
+  assert.match(src, /mechBuild\.install\(\{[\s\S]*?alive: aliveFn,/);
+  assert.match(src, /bountyFarm\.install\(\{[\s\S]*?alive: aliveFn,/);
+  const winFn = src.match(/function windowActive\(\)[\s\S]*?\n}/);
+  assert.ok(winFn, 'windowActive 在场');
+  assert.ok(!winFn[0].includes('onKvkMap'), '时段闸不再被 KVK 图短路');
+  assert.ok(src.includes("neutralClaims.ownerOfMarch(m.marchId) === 'kvkGather'"));
+  assert.ok(src.includes("neutralClaims.ownerOfPoint(m.x, m.y) === 'kvkGather'"));
+  assert.ok(src.includes("mechBuild.kick('map-edge')"));
+  assert.ok(src.includes("bountyFarm.kick('map-edge')"));
   const normalSrc = fs.readFileSync(
     new URL('../../extension/src/feats/player/auto-farm/normal-scan.js', import.meta.url),
     'utf8',

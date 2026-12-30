@@ -282,7 +282,7 @@ function slotHTML(s, i, fd, selId, index) {
     `</button>` +
     (hk ? `<i class="pc-dslotkhk" aria-hidden="true">${escAttr(hk)}</i>` : '') +
     `<i class="pc-dnum">${i + 1}</i>` +
-    `<button type="button" class="pc-dx" aria-label="移除「${escAttr(disp.name)}」">` +
+    `<button type="button" class="pc-dx" aria-label="删除「${escAttr(disp.name)}」">` +
     `<span class="pc-dxdot" aria-hidden="true">${X_SVG}</span>` +
     `</button>` +
     `</div>`
@@ -323,14 +323,14 @@ function detailHTML(s, i, fd, index, groups) {
       ? `<div class="pc-dtargetrow">` +
         `<span class="pc-deditlbl">保有量目标</span>` +
         `<span class="pc-dstepgrp">` +
-        `<button type="button" class="pc-dstep" data-d="-10" title="目标 −10">−</button>` +
+        `<button type="button" class="pc-dstep" data-d="-10" title="目标 −10" aria-label="目标减 10">−</button>` +
         `<input type="number" class="pc-dtarget" min="0" step="10" value="${Math.max(
           0,
           Number(s.target) || 0,
         )}" title="战场保有量目标（0=不自动补员）" aria-label="「${escAttr(
           disp.name,
         )}」保有量目标">` +
-        `<button type="button" class="pc-dstep" data-d="10" title="目标 +10">＋</button>` +
+        `<button type="button" class="pc-dstep" data-d="10" title="目标 +10" aria-label="目标加 10">＋</button>` +
         `</span>` +
         `</div>` +
         `<div class="pc-dchips">` +
@@ -444,10 +444,10 @@ function dockSlotsInnerHTML(list, fd, cfg, selId, view) {
         `<input type="text" class="pc-dgtitle" value="${escAttr(g.name)}" aria-label="分组名称">` +
         `<span class="pc-dgcount">${sub.length} 槽</span>` +
         `<span class="pc-dgactions">` +
-        `<button type="button" class="pc-dgbtn" data-gact="up" title="上移分组"${
+        `<button type="button" class="pc-dgbtn" data-gact="up" title="上移分组" aria-label="上移分组"${
           gi === 0 ? ' disabled' : ''
         }>↑</button>` +
-        `<button type="button" class="pc-dgbtn" data-gact="down" title="下移分组"${
+        `<button type="button" class="pc-dgbtn" data-gact="down" title="下移分组" aria-label="下移分组"${
           gi === groups.length - 1 ? ' disabled' : ''
         }>↓</button>` +
         `<button type="button" class="pc-dgbtn del" data-gact="del" title="删除分组（槽移到首个分组）"${

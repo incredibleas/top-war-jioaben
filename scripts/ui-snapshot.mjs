@@ -90,14 +90,174 @@ const CASES = [
     },
   },
   {
-    name: 'sortlist',
-    fid: 'snap-sortlist',
+    name: 'dynlist-sortable',
+    fid: 'snap-dynlist-sortable',
     f: {
       fields: [
-        { key: 'order', type: 'sortlist', label: '领取优先级', checkable: true, offKey: 'off' },
+        {
+          key: 'order',
+          type: 'dynlist',
+          sortable: true,
+          label: '领取优先级',
+          checkable: true,
+          offKey: 'off',
+        },
       ],
     },
     cfg: { order: ['a', 'b', 'c'], off: ['b'] },
+  },
+  {
+    name: 'dynlist-complex',
+    fid: 'snap-dynlist-complex',
+    f: {
+      fields: [
+        {
+          key: 'rules',
+          type: 'dynlist',
+          label: '采集规则',
+          addNoun: '规则',
+          form: [
+            {
+              key: 'type',
+              label: '矿种',
+              kind: 'chips',
+              options: [
+                { value: 1, label: '铁' },
+                { value: 2, label: '铜' },
+              ],
+            },
+            {
+              key: 'level',
+              label: '等级',
+              kind: 'select',
+              options: [
+                { value: 0, label: '不限' },
+                { value: 5, label: '5级' },
+              ],
+            },
+            {
+              key: 'star',
+              label: '星级',
+              kind: 'chips',
+              options: [
+                { value: 0, label: '不限' },
+                { value: 3, label: '3★' },
+              ],
+            },
+          ],
+          newRule: () => ({ type: 1, level: 5, star: 3 }),
+          summary: (r) => ({
+            name: r.type === 1 ? '铁矿' : '铜矿',
+            val: (r.level ? r.level + '级' : '不限') + ' · ' + (r.star ? r.star + '★' : '不限'),
+          }),
+        },
+      ],
+    },
+    cfg: {
+      rules: [
+        { type: 1, level: 5, star: 3 },
+        { type: 2, level: 0, star: 0 },
+      ],
+    },
+  },
+  {
+    name: 'dynlist-twoline',
+    fid: 'snap-dynlist-twoline',
+    f: {
+      fields: [
+        {
+          key: 'rules',
+          type: 'dynlist',
+          label: '下田规则',
+          addNoun: '队伍',
+          form: [
+            {
+              key: 'preset',
+              label: '预设',
+              kind: 'select',
+              options: () => [
+                { value: 5, label: '战斗5' },
+                { value: 9, label: '采集9', dis: true, title: '已被其它队伍占用，先释放或换一支' },
+                { value: 2, label: '战斗2' },
+              ],
+            },
+            {
+              key: 'families',
+              label: '资源类型',
+              kind: 'multichips',
+              options: [
+                { value: 7, label: '金', title: '金矿' },
+                { value: 1, label: '油', title: '石油' },
+                { value: 16, label: '雷', title: '雷神' },
+              ],
+            },
+            {
+              key: 'kinds',
+              label: '资源种类',
+              kind: 'multichips',
+              options: [
+                { value: 'relic', label: '遗', dis: true, title: 'KVK 图无遗迹田，遗迹不可选' },
+                { value: 'tower', label: '机' },
+                { value: 'normal', label: '普' },
+              ],
+            },
+            {
+              key: 'skill',
+              label: '技能',
+              kind: 'check',
+              text: '派兵前自动装配采集技能（派完即卸归还）',
+            },
+          ],
+          summary: (r) => ({
+            name: '战斗' + r.preset,
+            badge: r.skill ? '技' : '',
+            sub:
+              (r.families.length
+                ? r.families.map((x) => ({ 7: '金', 1: '油', 16: '雷' })[x]).join('-')
+                : '未选') +
+              ' · ' +
+              (r.kinds.length
+                ? r.kinds.map((x) => ({ relic: '遗', tower: '机', normal: '普' })[x]).join('-')
+                : '未选'),
+          }),
+          newRule: () => ({ preset: 2, families: [7], kinds: ['tower', 'normal'], skill: false }),
+          topBtn: {
+            label: '归还技能组2',
+            title: '把被征用的技能组2恢复到征用前原样并清除征用快照',
+            onClick: () => {},
+          },
+        },
+      ],
+    },
+    cfg: {
+      rules: [
+        { preset: 5, families: [7, 1, 16], kinds: ['relic', 'tower', 'normal'], skill: true },
+        { preset: 9, families: [7], kinds: ['tower', 'normal'], skill: false },
+      ],
+    },
+  },
+  {
+    name: 'dynlist-uid',
+    fid: 'snap-dynlist-uid',
+    f: {
+      fields: [
+        {
+          key: 'friends',
+          type: 'dynlist',
+          label: '好友清单',
+          max: 3,
+          rowCheck: true,
+          hint: '勾选的玩家才入池（批次6 继任 uidlist）',
+          uidItem: '好友',
+        },
+      ],
+    },
+    cfg: {
+      friends: [
+        { uid: '100861234', name: 'ღ桃宝', on: true },
+        { uid: '100998877', name: '苁苁初', on: false },
+      ],
+    },
   },
   {
     name: 'multiopts',
@@ -596,7 +756,14 @@ const CASES = [
     f: {
       fields: [
         { key: 'friends', type: 'uidlist', label: '好友', max: 5, itemCheck: true },
-        { key: 'order', type: 'sortlist', label: '优先级', checkable: true, offKey: 'off' },
+        {
+          key: 'order',
+          type: 'dynlist',
+          sortable: true,
+          label: '优先级',
+          checkable: true,
+          offKey: 'off',
+        },
         {
           key: 'items',
           type: 'itemlist',
@@ -937,6 +1104,54 @@ CASES.push(
       team: [1, 3],
       prior: 1,
       more: false,
+    },
+  },
+);
+
+// 雪原列车（cq26Train）：5 行状态位 + 全设置区（picklist 清单：已添加行 + 「＋添加物品」下拉）。
+// 全卡可整体渲染：status get（stateText/todayLootText/todayGradeText）在 node 桩下走「未探测/—」分支，无游戏副作用。
+await import('../extension/src/feats/cq26/train/index.js');
+const cq26Train = findFeature('cq26Train');
+CASES.push(
+  {
+    name: 'feat-cq26-train-status',
+    fid: 'cq26Train',
+    f: { fields: cq26Train.fields.filter((x) => x.status === true) },
+    cfg: {},
+  },
+  {
+    name: 'feat-cq26-train-fields',
+    fid: 'cq26Train',
+    f: { fields: cq26Train.fields.filter((x) => !x.status) },
+    cfg: {
+      enabled: true,
+      boardEnabled: true,
+      boardPreset: 1,
+      lootEnabled: true,
+      lootPreset: 1,
+      maxPercent: 95,
+      lootItems: [820016, 820015, 69359],
+      lootPollSec: 90,
+      refreshEnabled: true,
+      refreshGrade: 5,
+      refreshItems: [41142, 820016],
+      refreshDiamondCap: 1000,
+      refreshMax: 10,
+      settleEnabled: true,
+    },
+  },
+  {
+    // 刷奖/拦截关闭态：验证 showIf 折叠后无残留可见行（data-dep 标记仍在，运行时由 refreshFieldVisibility 收起）
+    name: 'feat-cq26-train-fields-min',
+    fid: 'cq26Train',
+    f: { fields: cq26Train.fields.filter((x) => !x.status) },
+    cfg: {
+      enabled: true,
+      boardEnabled: true,
+      boardPreset: 1,
+      lootEnabled: false,
+      refreshEnabled: false,
+      settleEnabled: true,
     },
   },
 );
