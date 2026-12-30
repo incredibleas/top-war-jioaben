@@ -216,7 +216,7 @@ function buildFields() {
       label: '候选站优先级',
       type: 'select',
       options: [
-        { value: 0, label: '剩余时间优先' },
+        { value: 0, label: '剩余时间最多优先' },
         { value: 1, label: '距离最近优先' },
       ],
     },
@@ -230,6 +230,7 @@ reactor.register({
   symbols: [],
   kinds: ['kvk'],
   places: ['base', 'world'],
+  offInCombat: true,
   available: function () {
     return kvk.isKVK() ? true : { ok: false, reason: 'KVK 赛季未开启' };
   },
