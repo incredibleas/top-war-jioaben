@@ -2350,9 +2350,9 @@ test('dynlist 复杂档走 module：摘要行「名 …… 值 ✎ 🗑」+ 表�
     ],
   };
   const html = buildFieldsHTML('ft-dlcplx', f);
-  assert.match(html, /class="pc-dlist-row pc-dl-sum" data-didx="0" tabindex="0"/);
+  assert.match(html, /class="pc-dlist-row pc-dl-sum" data-didx="0">/); // 批次B：行无 tabindex（整行编辑入口退役）
   assert.match(html, /<span class="pc-dlval" title="5级">5级<\/span>/);
-  assert.match(html, /<span class="pc-dlact" aria-hidden="true" title="编辑"><svg /); // 行尾铅笔（批次6 替换 ›）
+  assert.match(html, /<button type="button" class="pc-dlact" aria-label="编辑「铁矿」"><svg /); // 行尾铅笔=原生按钮（批次B 唯一编辑入口）
   assert.match(html, /aria-label="删除「铁矿」"><svg /); // 行尾垃圾桶（批次6 替换 ×）
   assert.match(html, /class="pc-dlchip on" aria-pressed="true" data-fk="type" data-fv="1">铁</);
   assert.match(html, /<select class="pc-fsel" data-fk="level"/);
@@ -2557,6 +2557,57 @@ test('dynlist uid 档装配：空 UID 保存拦截、落盘剔内部键、rowChe
   box.__pcDlistCpxInput({ dataset: { dck: '0' }, checked: false });
   assert.equal(configs['ft-dluid-ev'].friends[0].on, false);
   assert.equal(commits.length, 2);
+});
+
+test('dynlist 复杂档装配（批次B）：编辑弹层只由 ✎ 打开，点名称/值段不再进编辑', () => {
+  reactor.register({
+    id: 'ft-dlcplx-ev',
+    label: '复杂事件',
+    storageKey: 'pocketcc.ft-dlcplx-ev.config',
+    defaults: { rules: [] },
+    toModuleCfg: (cfg) => cfg,
+    fields: [
+      {
+        key: 'rules',
+        type: 'dynlist',
+        label: '采集规则',
+        form: [
+          { key: 'level', kind: 'select', label: '等级', options: [{ value: 5, label: '5级' }] },
+        ],
+        summary: (it) => ({ name: it.name || '规则', val: it.level + '级' }),
+      },
+    ],
+  });
+  configs['ft-dlcplx-ev'] = { rules: [{ name: '金矿', level: 5 }] };
+  let popOpen = 0;
+  const pop = {
+    showPopover() {
+      popOpen++;
+    },
+    setAttribute() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const box = {
+    dataset: { id: 'ft-dlcplx-ev', fkey: 'rules' },
+    innerHTML: '',
+    classList: { add() {}, remove() {}, toggle() {} },
+    addEventListener() {},
+    querySelector: (sel) => (sel === '.pc-dlist-pop' ? pop : null),
+    querySelectorAll: () => [],
+    closest: () => null,
+  };
+  dynlistType.sync(box, { commit() {} });
+  const mkRow = (on) => {
+    const hit = on ? {} : null;
+    if (hit) hit.closest = (sel) => (sel === '.pc-dl-sum' ? { dataset: { didx: '0' } } : null);
+    return { closest: (sel) => (sel === on ? hit : null) };
+  };
+  box.__pcDlistOps(mkRow('.pc-dlname')); // 名称段：批次B 后不再命中编辑
+  box.__pcDlistOps(mkRow('.pc-dlval')); // 值段同上
+  assert.equal(popOpen, 0);
+  box.__pcDlistOps(mkRow('.pc-dlact')); // ✎ 按钮：唯一编辑入口
+  assert.equal(popOpen, 1);
 });
 
 test('itemlist 走 module：pc-ilist 外壳 + 池行', () => {

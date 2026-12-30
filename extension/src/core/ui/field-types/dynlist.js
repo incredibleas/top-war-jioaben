@@ -10,7 +10,7 @@
  *   组合档（§2.3，fd.sortable+fd.addNoun）：清单不再全量补尾，行尾挂 🗑 移出、「＋ 添加XX」开候选弹层
  *   （常用在前 +「展开全部」，与简单档同款就地更新——弹层打开态跨加删存活）；在列=参与，不与 checkable 混用。
  * 复杂档（§2.2，fd.form）：带值规则的摘要行 + 表单弹层（继任 minerules 交互层，2026-12-30 批次3）——
- *   行 `名称 …… 值摘要 ✎ 🗑`（整行=编辑入口，Enter 同点击；行尾图标 2026-12-30 批次6 替换 ›/×，防误触+语义显性），
+ *   行 `名称 …… 值摘要 ✎ 🗑`（✎=唯一编辑入口，2026-12-30 批次B 收窄——整行点击/Enter 路径退役；行尾图标批次6 替换 ›/×，语义显性），
  *   弹层为小型表单（chips 胶囊/下拉/文本/UID 反查），
  *   编辑态底栏「删除｜取消｜保存」、添加态「取消｜＋添加」；cfg[fd.key] 仍是规则对象数组，旧档零迁移。
  *   两行式摘要（§2.1 第三档，继任 farmrules，2026-12-30 批次4）：summary 返回 {name,badge?,sub?} 时行升为
@@ -50,7 +50,7 @@ const DL_ADD = '.pc-dlist-add';
 const DL_X = '.pc-dlist-px';
 /** sortable 档行（closest/委托共用选择器） */
 const SROW = '.pc-dlist-srow';
-/** 复杂档摘要行（整行=编辑入口） */
+/** 复杂档摘要行（✎ 按钮=唯一编辑入口，批次B） */
 const CSUM = '.pc-dl-sum';
 /** 行尾图标（feather 风格描边、currentColor 随主题；14px 视觉 + 20px 钮位，命中经 ::before 补到 24px，编辑/删除视觉间距 10px） */
 const ICON_EDIT =
@@ -311,7 +311,7 @@ function complexSummary(fd, item, c) {
 }
 
 /**
- * 摘要行 HTML（整行=编辑入口，tabindex=0，Enter 同点击；§2.1）：
+ * 摘要行 HTML（批次B：✎ 为真按钮且唯一编辑入口，行本身不可点、无 tabindex；键盘 Tab 直达 ✎）：
  * 单行式 `名称 …… 值摘要 ✎ 🗑`；两行式（summary.sub）第一行 `名称 [徽标] ✎ 🗑`、第二行弱色摘要串。
  * fd.rowCheck 行首前置勾选框（写行对象 .on，缺省视为勾选）；未勾行灰显（复用 sortable 档 off 样式）。
  * @param {object} fd 字段描述符
@@ -330,12 +330,12 @@ function complexRowsHTML(fd, c, arr) {
         ? `<input type="checkbox" class="pc-dlist-ck" data-dck="${i}" aria-label="启用「${escAttr(s.name)}」"${off ? '' : ' checked'}>`
         : '';
       return (
-        `<div class="pc-dlist-row pc-dl-sum${two ? ' pc-dl-sum2' : ''}${off ? ' pc-dlist-off' : ''}" data-didx="${i}" tabindex="0">` +
+        `<div class="pc-dlist-row pc-dl-sum${two ? ' pc-dl-sum2' : ''}${off ? ' pc-dlist-off' : ''}" data-didx="${i}">` +
         chk +
         `<span class="pc-dlname">${escAttr(s.name)}</span>` +
         (s.badge ? `<span class="pc-dlbadge">${escAttr(s.badge)}</span>` : '') +
         (two ? '' : `<span class="pc-dlval" title="${escAttr(s.val)}">${escAttr(s.val)}</span>`) +
-        `<span class="pc-dlact" aria-hidden="true" title="编辑">${ICON_EDIT}</span>` +
+        `<button type="button" class="pc-dlact" aria-label="编辑「${escAttr(s.name)}」">${ICON_EDIT}</button>` +
         `<button type="button" class="pc-dlist-x" aria-label="删除「${escAttr(s.name)}」">${ICON_DEL}</button>` +
         (two ? `<span class="pc-dlsub">${escAttr(s.sub)}</span>` : '') +
         '</div>'
@@ -786,7 +786,7 @@ function mountSortMode(box, ctx, f, fd, c, fid) {
  * 控件改动后重刷表单主体（fd.onDraft 先做跨字段联动收敛，如只剩雷神剔遗迹），置灰/选中态随草稿就地回显；
  * 行/计数就地更新（不整块重刷，弹层开合由基座管）；× 与底栏「删除」直删即落盘；
  * 加行 fd.onAdd(c,ctx) 承接 feat 语义（如加行暂停总开关）；标头 fd.topBtn.onClick(c,ctx) 由 feat 自接（如 bus 归还技能组2）。
- * 事件复用容器级委托（__pcDlistBound/__pcDlistOps 同款换指向，防面板重装配叠加监听），Enter/Space 开编辑弹层另挂一次键闸。
+ * 事件复用容器级委托（__pcDlistBound/__pcDlistOps 同款换指向，防面板重装配叠加监听）；编辑入口=✎ 原生 button（批次B，无行级键闸）。
  * @param {HTMLElement} box .pc-dlist 容器
  * @param {object} ctx 字段上下文（commit 收口 save+apply+log）
  * @param {object} f 该 feature 注册项（defaults 兜底）
@@ -1003,8 +1003,12 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
       ctx.commit();
       return;
     }
-    const row = el.closest(CSUM);
-    if (row) openPop(Number(row.dataset.didx));
+    // 批次B：编辑入口收窄到 ✎ 钮（整行点击路径退役）
+    const edit = el.closest('.pc-dlact');
+    if (edit) {
+      const row = edit.closest(CSUM);
+      if (row) openPop(Number(row.dataset.didx));
+    }
   };
   // select/checkbox 改值走 change（委托容器级，只挂一次经换指向防叠加）；rowCheck 行勾选（data-dck）同源
   if (!box.__pcDlistCpxCh) {
@@ -1102,19 +1106,7 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
       setHint(res.msg || '查无此人', true);
     }
   };
-  // 摘要行 Enter/Space = 编辑入口的键盘路径（§2.1；容器级键闸只挂一次；行首勾选框除外，Space 归复选框）
-  if (!box.__pcDlistCpxKb) {
-    box.__pcDlistCpxKb = true;
-    box.addEventListener('keydown', (e) => {
-      const el = e.target;
-      const row = el && el.closest ? el.closest(CSUM) : null;
-      if (!row || (e.key !== 'Enter' && e.key !== ' ') || !box.__pcDlistCpxOpen) return;
-      if (el.closest && el.closest('.pc-dlist-ck')) return;
-      e.preventDefault();
-      box.__pcDlistCpxOpen(Number(row.dataset.didx));
-    });
-  }
-  box.__pcDlistCpxOpen = openPop;
+  // 批次B：行 Enter/Space 键闸随整行点击退役——✎ 为原生 button，Enter/Space 由平台直接送达 openPop
 }
 
 /**

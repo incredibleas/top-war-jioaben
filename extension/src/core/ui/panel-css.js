@@ -514,16 +514,16 @@ export const PANEL_CSS = `
     .pc-dlist-sortop{color:var(--pc-muted);font-size:var(--pc-fs-s2);}
     /* 复杂档（fd.form，规范 §2.1/§2.2，继任 minerules/farmrules/uidlist 交互层）：摘要行「名 …… 值 ✎ 🗑」或两行式（sub 占满第二行）+ 表单弹层（chips 胶囊/下拉/勾选/文本/UID 反查）+ 底栏。
        值段右对齐等宽数字；弹层底栏编辑态「删除（danger 描边推左）｜取消｜保存」、添加态「取消｜＋添加」。 */
-    .pc-dlist-row.pc-dl-sum{cursor:pointer;}
     /* 两行式（§2.1 第三档）才允许换行铺开；单行档禁折，值位超长走 ellipsis+title（完整值见编辑弹层） */
     .pc-dlist-row.pc-dl-sum2{flex-wrap:wrap;}
     /* 单行档：名称（预设名，短）不折不让位，压缩全部由值位 ellipsis 承担，保证「一队一行」 */
     .pc-dlist-row.pc-dl-sum:not(.pc-dl-sum2) .pc-dlname{flex:0 0 auto;white-space:nowrap;}
-    .pc-dl-sum:focus-visible{outline:2px solid var(--pc-value);outline-offset:-1px;}
     .pc-dlval{flex:0 1 auto;min-width:0;margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--pc-value);font-variant-numeric:tabular-nums;font-size:var(--pc-fs-s2);text-align:right;}
-    /* 编辑入口=同族铅笔图标（2026-12-30 批次6 替换 ›；整行仍是命中区，图标只作显性提示），与删除钮视觉间距 10px（行 gap 6 + 4）防误触 */
-    .pc-dlact{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;color:var(--pc-muted);}
+    /* 编辑入口=✎ 原生按钮（批次B 收窄：唯一入口，整行点击/行焦点环退役），钮位/命中与删除钮同款（14px 图标 + 20px 钮位，::before 补到 24px），视觉间距 10px（行 gap 6 + 4）防误触 */
+    .pc-dlact{appearance:none;-webkit-appearance:none;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;position:relative;width:20px;height:20px;padding:0;border:0;background:transparent;cursor:pointer;color:var(--pc-muted);font:inherit;}
+    .pc-dlact::before{content:"";position:absolute;inset:-2px;}
     .pc-dlact svg{width:14px;height:14px;}
+    .pc-dlact:focus-visible{outline:2px solid var(--pc-value);outline-offset:-1px;border-radius:6px;}
     .pc-dl-sum .pc-dlact{margin-left:4px;}
     /* 两行式（§2.1 第三档）：徽标 accent 描边小胶囊；第二行 s2 弱色摘要串换行占满整行 */
     .pc-dlbadge{flex:0 0 auto;padding:0 6px;border-radius:999px;border:1px solid #4aa3ff;color:#7fc4ff;font-size:var(--pc-fs-s2);line-height:16px;}
@@ -532,7 +532,7 @@ export const PANEL_CSS = `
     .pc-dl-topbtn{appearance:none;-webkit-appearance:none;flex:0 0 auto;padding:2px 8px;border-radius:7px;cursor:pointer;
       border:1px solid rgba(var(--pc-w),.35);background:transparent;color:var(--pc-muted);font:inherit;font-size:var(--pc-fs-s2);}
     @media (hover:hover){.pc-dl-topbtn:hover{color:var(--pc-title);background:rgba(var(--pc-w),.08);}}
-    @media (hover:hover){.pc-dlist-row.pc-dl-sum:hover .pc-dlact{color:var(--pc-value);}}
+    @media (hover:hover){.pc-dlact:hover{color:var(--pc-value);}}
     .pc-dlform{display:flex;flex-direction:column;gap:10px;}
     .pc-dlfrow{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;}
     /* 标签列定宽 56px（现役最长标签「资源种类/昵称备注」≈44px），各行输入/胶囊左缘同线；行 gap 8 → 控件列起点 64px */
