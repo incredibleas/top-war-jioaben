@@ -2570,6 +2570,114 @@ test('itemlist 走 module：pc-ilist 外壳 + 池行', () => {
   assert.match(html, /pc-irow/);
 });
 
+test('itemlist pickMode 渲染：dynlist 同款虚线添加钮+候选弹层（已添加置灰✓），无旧下拉、无 ↑↓ 按钮', () => {
+  const fd = {
+    key: 'pick',
+    type: 'itemlist',
+    label: '抢购物品',
+    pickMode: true,
+    sortable: true,
+    orderKey: 'pickOrder',
+    items: [
+      { id: 'a', label: '甲' },
+      { id: 'b', label: '乙' },
+      { id: 'c', label: '丙' },
+    ],
+  };
+  const c = { pick: { a: { on: 1 } }, pickOrder: ['a'] };
+  const html = itemlistType.render(c.pick, fd, c, 'ft-ilev');
+  assert.match(
+    html,
+    /<button type="button" class="pc-dlist-add"[^>]*popovertarget="pc-ilpop-ft-ilev-pick"/,
+  );
+  assert.match(html, /＋ 添加物品/);
+  assert.match(html, /<div class="pc-dlist-pop" id="pc-ilpop-ft-ilev-pick" popover="auto"/);
+  assert.match(html, /class="pc-dlist-item pc-dlist-on" data-did="a" aria-disabled="true"/);
+  assert.match(html, /已添加 ✓/);
+  assert.match(html, /class="pc-dlist-item" data-did="b"/);
+  assert.doesNotMatch(html, /pc-ipisel|<select/);
+  assert.doesNotMatch(html, /pc-rmvgrp|pc-rmv-up|pc-rmv-down/);
+  assert.match(html, /data-ikey="a" tabindex="0"/);
+});
+
+test('itemlist pickMode 全添加：添加钮置灰带 title，弹层体全为置灰✓', () => {
+  const fd = {
+    key: 'pick',
+    type: 'itemlist',
+    label: '抢购物品',
+    pickMode: true,
+    items: [
+      { id: 'a', label: '甲' },
+      { id: 'b', label: '乙' },
+    ],
+  };
+  const html = itemlistType.render({ a: { on: 1 }, b: { on: 1 } }, fd, {}, 'ft-ilev2');
+  assert.match(html, /class="pc-dlist-add"[^>]*disabled title="候选已全部添加"/);
+  assert.equal((html.match(/pc-dlist-item pc-dlist-on/g) || []).length, 2);
+});
+
+test('itemlist pickMode 装配：弹层点候选即登记 {on:1} 追加序尾并 commit；已添加项点击不重复加', () => {
+  reactor.register({
+    id: 'ft-ilev',
+    label: '清单装配',
+    storageKey: 'pocketcc.ft-ilev.config',
+    defaults: { pick: {}, pickOrder: [] },
+    toModuleCfg: (cfg) => cfg,
+    fields: [
+      {
+        key: 'pick',
+        type: 'itemlist',
+        label: '抢购物品',
+        pickMode: true,
+        sortable: true,
+        orderKey: 'pickOrder',
+        items: [
+          { id: 'a', label: '甲' },
+          { id: 'b', label: '乙' },
+          { id: 'c', label: '丙' },
+        ],
+      },
+    ],
+  });
+  configs['ft-ilev'] = { pick: { a: { on: 1, max: 2 } }, pickOrder: ['a'] };
+  const commits = [];
+  const attrs = {};
+  const box = {
+    dataset: { id: 'ft-ilev', fkey: 'pick' },
+    innerHTML: '',
+    classList: { add() {}, remove() {}, toggle: () => false },
+    addEventListener() {},
+    setAttribute: (k, v) => {
+      attrs[k] = v;
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  itemlistType.sync(box, {
+    commit() {
+      commits.push(1);
+    },
+  });
+  assert.ok('data-dpop-root' in attrs, 'pickMode 容器须挂 [data-dpop-root] 复用 dynlist 弹层基座');
+  assert.equal(typeof box.__pcIlSortMove, 'function', 'orderKey 在场须有聚焦行 ↑/↓ 换位入口');
+  box.__pcIlOps({
+    closest: (sel) =>
+      sel === '.pc-dlist-item'
+        ? { dataset: { did: 'b' }, classList: { contains: () => false } }
+        : null,
+  });
+  assert.deepEqual(configs['ft-ilev'].pick.b, { on: 1 });
+  assert.deepEqual(configs['ft-ilev'].pickOrder, ['a', 'b']);
+  assert.equal(commits.length, 1);
+  box.__pcIlOps({
+    closest: (sel) =>
+      sel === '.pc-dlist-item'
+        ? { dataset: { did: 'a' }, classList: { contains: (c) => c === 'pc-dlist-on' } }
+        : null,
+  });
+  assert.equal(commits.length, 1, '已添加项点击不得重复登记');
+});
+
 // uid 事件级（enableKey 勾选，dispatcher 内联路径经 findFieldOwner 路由）
 const uidEv = (on) => uidType.events.find((e) => e.on === on);
 

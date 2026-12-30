@@ -37,7 +37,11 @@ import { attachRowDrag } from './row-drag.js';
 import { lookupPlayerName, uidFormFields } from './uid-core.js';
 
 /** 组件内关键选择器（装配闭包与面板级弹层基座共用） */
-const DL_ROOT = '.pc-dlist';
+// 弹层基座根：dynlist 容器（.pc-dlist）之外，挂 [data-dpop-root] 的容器（如 itemlist pickMode）同样享受
+// mountDListPop 的定位/降级/滚动收起生命周期（2026-12-30 批次A：添加器统一）
+const DL_ROOT = '.pc-dlist, [data-dpop-root]';
+/** 展开态根（注意：逗号选择器不能与类名串接，.pc-open 必须逐段拼全） */
+const DL_OPEN = '.pc-dlist.pc-open, [data-dpop-root].pc-open';
 const DL_BOX = '.pc-dlist-box';
 const DL_POP = '.pc-dlist-pop';
 /** 弹层主体（复杂档表单/简单档候选共用；委托与重刷多处引用，收口常量） */
@@ -1130,7 +1134,7 @@ function mountDListPop(panel, log) {
   if (supported) panel.classList.add('pc-dlistpop');
   else log.debug('popover API unavailable, dynlist popup falls back to in-flow expand.');
   const hideAll = () => {
-    panel.querySelectorAll(DL_ROOT + '.' + OPEN_CLS).forEach((x) => {
+    panel.querySelectorAll(DL_OPEN).forEach((x) => {
       const p = x.querySelector(DL_POP);
       if (supported && p && p.hidePopover) {
         try {
@@ -1207,7 +1211,7 @@ function mountDListPop(panel, log) {
       hideAll();
     });
     panel.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && panel.querySelector(DL_ROOT + '.' + OPEN_CLS)) {
+      if (e.key === 'Escape' && panel.querySelector(DL_OPEN)) {
         hideAll();
         e.stopPropagation();
       }

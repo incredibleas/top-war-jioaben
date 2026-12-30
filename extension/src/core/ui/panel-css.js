@@ -446,9 +446,7 @@ export const PANEL_CSS = `
     .pc-slisttop > .pc-rnghint{color:var(--pc-value);opacity:1;font-variant-numeric:tabular-nums;}
     /* 拖拽手柄（row-drag 共用 handleSel，现 itemlist·sortable 在用）：手势拦截只在柄上，行体不拦面板纵向滚动 */
     .pc-shandle{flex:0 0 auto;width:12px;text-align:center;opacity:.8;font-size:var(--pc-fs-l1);line-height:1;letter-spacing:-2px;cursor:grab;touch-action:none;}
-    /* 行序 ↑↓ 按钮（拖拽之外的键盘/单指针替代，见 attachRowMove）：行尾两个小方块。
-       gap=4px 使 20px 按钮 + 4px 间距 = 24px 节距，与 ::before 的 24px 命中区恰好边贴边不重叠（2.5.8） */
-    .pc-rmvgrp{flex:0 0 auto;display:inline-flex;gap:4px;}
+    /* 行序 ↑↓ 按钮已退役（2026-12-30 批次A，§2.3 口径）：排序走 ≡ 拖拽 + 聚焦行 ↑/↓ 键（.pc-irow[tabindex] 焦点环见下） */
     .pc-rmv{appearance:none;-webkit-appearance:none;position:relative;flex:0 0 auto;width:20px;height:20px;padding:0;border-radius:5px;cursor:pointer;
       border:1px solid rgba(var(--pc-w),.4);background:transparent;color:var(--pc-title);font:inherit;font-size:var(--pc-fs);line-height:18px;}
     @media (hover:hover){.pc-rmv:hover{background:rgba(var(--pc-w),.1);}}
@@ -490,7 +488,7 @@ export const PANEL_CSS = `
     /* 弹层：降级档流内撑开（.pc-open 时 display:flex 排在容器下方）；主路径 fixed 浮层，定位内联样式由 mount 注入 */
     .pc-dlist-pop{display:none;flex-direction:column;width:100%;border-radius:10px;overflow:hidden;
       background:rgba(var(--pc-w),.05);border:1px solid rgba(var(--pc-w),.4);}
-    .pc-dlist.pc-open .pc-dlist-pop{display:flex;}
+    .pc-dlist.pc-open .pc-dlist-pop,[data-dpop-root].pc-open .pc-dlist-pop{display:flex;}
     .pc-dlist-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;font-weight:600;color:var(--pc-title);
       border-bottom:1px solid rgba(var(--pc-w),.10);}
     .pc-dlist-hd .pc-dlist-px{appearance:none;-webkit-appearance:none;border:none;background:none;color:var(--pc-muted);font-size:var(--pc-fs-l1);line-height:1;cursor:pointer;padding:0;}
@@ -615,6 +613,8 @@ export const PANEL_CSS = `
     .pc-ilisttop > .pc-rngtitle{flex:0 0 auto;}
     .pc-irows{display:flex;flex-direction:column;gap:2px;width:100%;padding-right:2px;}
     .pc-irow{display:flex;align-items:center;gap:4px;padding:2px 4px;border-radius:4px;background:rgba(var(--pc-w),.03);}
+    /* 可排序清单行（tabindex=0）：聚焦后 ↑/↓ 换位（§2.3 键盘路径），焦点环与 dynlist 行同款 */
+    .pc-irow[tabindex]:focus-visible{outline:2px solid var(--pc-value);outline-offset:-1px;}
     /* 可拖拽排序的 itemlist（fd.sortable）：只手柄可起拖（行内有输入框，整行起拖会抢焦点/选字）；
        手柄的 touch-action:none 见 .pc-shandle（保证触摸上 pointermove 不被滚动抢走）。 */
     .pc-irow.pc-sdragging{opacity:.35;}
