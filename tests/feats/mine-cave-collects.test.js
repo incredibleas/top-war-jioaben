@@ -48,6 +48,7 @@ globalThis.clearTimeout = (h) => {
 };
 
 const { MiningEngine } = await import('../../extension/src/feats/player/mine-cave/mining.js');
+const { worldState } = await import('../../extension/src/core/world/state.js');
 
 // ── 实录形状 fixture（Int64 原样 {_low,_high}，id 逐位取自 7428 应答 collects[]）──
 const ID_A = { _low: 1402724918, _high: 284191480, _unsigned: false }; // pos1 specId72 state4
@@ -102,14 +103,15 @@ function selfInfo(collects) {
   };
 }
 
-/** 桩 env：ask 记录全部发包；7428 回 fixture；无采集规则→占领/探测线不动。 */
-function makeEnv(data) {
+/** 桩 env：ask 记录全部发包；7428 回 fixture；7422 默认成功；无采集规则→占领/探测线不动。 */
+function makeEnv(data, rewardRet) {
   const calls = [];
   let alive = true;
   const env = {
     ask: async (cmd, payload) => {
       calls.push({ cmd, payload });
       if (cmd === 7428) return { ok: true, code: 0, data };
+      if (cmd === 7422 && rewardRet) return rewardRet;
       return { ok: true, code: 0, data: {} };
     },
     cfgSeg: () => 0,
@@ -207,6 +209,71 @@ test('panelStatus 只读快照：探测/占领/待领口径与回收同源，零
     const n = calls.length;
     engine.panelStatus();
     assert.equal(calls.length, n, 'panelStatus 纯读不发包');
+  } finally {
+    stop();
+    cleanup();
+  }
+});
+
+// ── mine_cave105 异战区持有闸（八国图领取死循环回归）──────────────────
+// 实证 dashcam-rec-20261230T110352（uid=11981629951662）：进 8 国图后两条盟友矿行军礼包
+// 每 5s 一轮 7422 → s=3 reason=mine_cave105「与该盟友不在相同战区」，游戏对每次拒绝弹 toast。
+// 期望：被 105 拒的 id 立即持有不再重发；折回本服图（crossMap true→false）释放重试；
+//       其他业务拒绝维持原样（无持有闸，照常下轮重试）。
+const REJ_105 = { ok: false, code: 3, reason: 'mine_cave105', data: {} };
+
+test('mine_cave105 拒绝即持有：后续扫描不再重发 7422', async () => {
+  const data = selfInfo([collectEntry(ID_A, 4, 1)]);
+  const { env, calls, stop } = makeEnv(data, REJ_105);
+  const engine = new MiningEngine(env);
+  try {
+    engine.start({ on: { push() {} } });
+    await waitUntil(() => calls.filter((c) => c.cmd === 7422).length >= 1);
+    await waitUntil(() => calls.filter((c) => c.cmd === 7428).length >= 2, 12000); // 第二轮扫描已发生
+    await new Promise((r) => realSetTimeout(r, 500));
+    stop();
+    assert.equal(calls.filter((c) => c.cmd === 7422).length, 1, '105 持有后不再 hammer 7422');
+  } finally {
+    stop();
+    cleanup();
+  }
+});
+
+test('异战区持有随折回本服图释放：crossMap true→false 后恢复领取', async () => {
+  const orig = worldState.crossMap;
+  worldState.crossMap = () => true; // 模拟人在 8 国图
+  const data = selfInfo([collectEntry(ID_A, 4, 1)]);
+  const { env, calls, stop } = makeEnv(data, REJ_105);
+  const engine = new MiningEngine(env);
+  try {
+    engine.start({ on: { push() {} } });
+    await waitUntil(() => calls.filter((c) => c.cmd === 7422).length >= 1);
+    await waitUntil(() => calls.filter((c) => c.cmd === 7428).length >= 2, 12000);
+    assert.equal(calls.filter((c) => c.cmd === 7422).length, 1, 'KVK 图上持有不重发');
+    worldState.crossMap = () => false; // 折回本服图
+    await waitUntil(() => calls.filter((c) => c.cmd === 7422).length >= 2, 12000);
+    stop();
+    assert.equal(calls.filter((c) => c.cmd === 7422).length, 2, '回本服释放后重试一次');
+  } finally {
+    worldState.crossMap = orig;
+    stop();
+    cleanup();
+  }
+});
+
+test('非 105 业务拒绝不触发持有闸：下轮照常重试', async () => {
+  const data = selfInfo([collectEntry(ID_A, 4, 1)]);
+  const { env, calls, stop } = makeEnv(data, {
+    ok: false,
+    code: 3,
+    reason: 'mine_cave72',
+    data: {},
+  });
+  const engine = new MiningEngine(env);
+  try {
+    engine.start({ on: { push() {} } });
+    await waitUntil(() => calls.filter((c) => c.cmd === 7422).length >= 2, 12000);
+    stop();
   } finally {
     stop();
     cleanup();
