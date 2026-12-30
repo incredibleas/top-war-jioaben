@@ -2273,6 +2273,40 @@ test('dynlist 组合档装配：fd.all 不补尾（清单=已添加）、弹层�
   assert.equal(commits.length, 2);
 });
 
+test('dynlist mount scroll 捕获：弹层内部滚动不收浮层，面板滚动照收（一滚即关回归）', () => {
+  const listeners = [];
+  let hides = 0;
+  const root = {
+    classList: { remove() {} },
+    querySelector: (sel) =>
+      sel === '.pc-dlist-pop'
+        ? {
+            hidePopover() {
+              hides++;
+            },
+          }
+        : null,
+  };
+  const panel = {
+    classList: { add() {} },
+    addEventListener: (on, fn, opts) => listeners.push({ on, fn, opts }),
+    querySelectorAll: (sel) => (sel.includes('.pc-dlist.pc-open') ? [root] : []),
+  };
+  const origCreate = globalThis.document.createElement;
+  globalThis.document.createElement = () => ({ showPopover() {}, hidePopover() {} });
+  try {
+    dynlistType.mount(panel, { debug() {} });
+  } finally {
+    globalThis.document.createElement = origCreate;
+  }
+  const scroll = listeners.find((l) => l.on === 'scroll');
+  assert.ok(scroll && scroll.opts && scroll.opts.capture === true, 'scroll 必须捕获阶段注册');
+  scroll.fn({ target: { closest: (sel) => (sel === '.pc-dlist-pop' ? root : null) } });
+  assert.equal(hides, 0, '弹层内 .pc-dlist-bd 滚动不得收起浮层');
+  scroll.fn({ target: { closest: () => null } });
+  assert.equal(hides, 1, '面板自身滚动照旧收起（浮层跟丢锚点）');
+});
+
 test('dynlist 复杂档走 module：摘要行「名 …… 值 ✎ 🗑」+ 表单弹层（chips/下拉/添加态底栏，无删除钮）', () => {
   configs['ft-dlcplx'] = {
     rules: [

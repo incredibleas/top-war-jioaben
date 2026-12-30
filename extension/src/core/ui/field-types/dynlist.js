@@ -1116,7 +1116,7 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
 /**
  * 面板级 dynlist 弹层生命周期（定位 + 降级收起），与 kindpop 同纪律、独立幂等闸。
  * 主路径：beforetoggle 时把弹层 fixed 到「＋ 添加」按钮下方（放不下翻上方），<420px 视口按面板宽度出底部式抽屉；
- * 降级路径：点容器外/Esc 收起 .pc-open；面板滚动一律收起（浮层会跟丢锚点）。
+ * 降级路径：点容器外/Esc 收起 .pc-open；面板滚动一律收起（浮层会跟丢锚点），弹层内部滚动不在此列。
  * @param {Element} panel 面板根
  * @param {object} log 日志器（createLog 实例）
  */
@@ -1213,7 +1213,17 @@ function mountDListPop(panel, log) {
       }
     });
   }
-  panel.addEventListener('scroll', hideAll, { capture: true, passive: true });
+  // 面板滚动一律收起（浮层跟丢锚点）；弹层自身（.pc-dlist-bd）滚动除外——scroll 不冒泡但走捕获，
+  // 不剔除会「候选列表一滚就关」（2026-12-30 用户实证）。bd 已 overscroll-behavior:contain，不会链到面板。
+  panel.addEventListener(
+    'scroll',
+    (e) => {
+      const t = e.target;
+      if (t && t.closest && t.closest(DL_POP)) return;
+      hideAll();
+    },
+    { capture: true, passive: true },
+  );
 }
 
 /** 动态添加列表类型（box 容器，assemble/sync 同源 mountDList；interface 形状见 index.js 头注释） */
