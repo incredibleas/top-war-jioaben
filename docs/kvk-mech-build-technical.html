@@ -497,9 +497,19 @@ y = floor(l / 1000000) - 100
 <p>轴序以实测为准：源码里的变量名与真实轴是反的，照变量名取会把整块领地镜像到另一侧，现象是"点都在领地里却全被判为领地外"。</p>
 <p>环内顶点少于 3 个、或出现非正数顶点，整环丢弃（<code>points</code> 的环可能不足三个点，属于脏数据，不该让它把多边形撑坏）。</p>
 
-<p><strong>⑤ 合并：按 <code>sid</code> 整组替换，不是逐点合并。</strong>一条 <code>sid</code> 就是一座站贡献的那块领地，合并粒度是"整组替换或整组删除"。而且要特别注意顺序：<strong>同一个 <code>sid</code> 会同时出现在 <code>delTerritory</code> 与 <code>addTerritory</code> 里</strong>（del 是替换前的旧组、add 是替换后的新组），所以合并次序必须是 <strong>全量 → 删 → 加</strong>。先加后删会把刚换上的新组删掉，本盟多边形归零，整张地图上一个点都选不出来。</p>
+<p><strong>⑤ 合并：按 <code>(aid, sid)</code> 整组替换，不是逐点合并。</strong><code>sid</code> <strong>不是站号</strong>——同一份全量应答里 23 个盟只用到 8 个 <code>sid</code>（实测 serverId 30639 那一拍：23 条条目、23 个 aid、8 个 sid、44 个环、821 个顶点，最大的一环 64 个顶点），它是图/势力维度的编号。<strong>一个 <code>(aid, sid)</code> 才是本盟在该图的一整份领地</strong>：一个组里有 1～4 个环，环是许多菱形拼出来的外轮廓（不是一座站一个环）。合并粒度因此是"整组替换或整组删除"，改一个组就要重放它的全部环。而且要特别注意顺序：<strong>同一个 <code>(aid, sid)</code> 会同时出现在 <code>delTerritory</code> 与 <code>addTerritory</code> 里</strong>（del 是替换前的旧组、add 是替换后的新组），所以合并次序必须是 <strong>全量 → 删 → 加</strong>。先加后删会把刚换上的新组删掉，本盟多边形归零，整张地图上一个点都选不出来。</p>
 
-<p><strong>⑥ 可用性：有至少一个多边形才算能用。</strong><code>ownPolys()</code> 返回所有 <code>sid</code> 组拍平后的多边形集合；为空就说明这份缓存不可用，本拍直接不派单（fail-closed），而不是"当作没有领地"去乱建。请求失败、被拒、在飞一律<strong>不清缓存</strong>，沿用上次可用的值，只把"可用性"按现值返回。</p>
+<p><strong>⑥ 可用性：有至少一个环才算能用。</strong><code>ownRings()</code> 返回所有 <code>sid</code> 组拍平后的环集合（每个环带逐边灰标记，见 ⑦）；为空就说明这份缓存不可用，本拍直接不派单（fail-closed），而不是"当作没有领地"去乱建。请求失败、被拒、在飞一律<strong>不清缓存</strong>，沿用上次可用的值，只把"可用性"按现值返回。</p>
+
+<p><strong>⑦ 灰边：失效电站的痕迹，藏在同一个整数的十位上。</strong>电站失效后游戏不删它的多边形，而是把它的边画成灰色（<code>#5e6266</code>），激活的边画成红色（<code>#ff6b6b</code>）。这个"灰不灰"就编码在顶点串的高位里，<strong>解码时不能丢</strong>。源码里两处互相印证：<code>findRealPos</code> 取 <code>p = Math.floor(n % 100 / 10)</code> 存进 <code>realColor</code>；<code>createOneRectObj</code> 逐顶点取 <code>p.realColor ? "#5e6266" : 联盟色</code>，并把这对端点记成一条边（<code>sp = p.pos</code>、<code>fp = 下一个点.pos</code>）。所以<strong>灰标记属于"本顶点 → 下一个顶点"这条边</strong>，不是属于顶点本身。</p>
+<pre>l = 563079311
+x    = floor((l % 1000000) / 100) - 100
+y    = floor(l / 1000000) - 100
+dir  = l % 10
+grey = floor((l % 100) / 10)
+<i># 例：693, 463, dir=1, grey=1（灰边）</i></pre>
+<p>灰边必须还原成<strong>区域</strong>才能用：连续的 k 条灰边覆盖 k+1 个顶点，用弦闭合就是一块灰区（一块菱形四边全灰，还原出来正好是原菱形）；只有 1 条灰边时仅剩 2 个点，退化成一条带宽度的线段。环形首尾相接的那一段不能拆成两段（先找一条<em>活边</em>再起扫，否则绕一圈会把同一段数两遍）。改一个组的环时灰区随之重算，之后每条候选点、每个窗口的判定都是纯几何查询，零请求。</p>
+<p>灰区在三处生效，对应三种不同的代价：<strong>① 入池前剔掉</strong>（灰区里的田不可能是合法落点，进池只会白占一个候选名额）；<strong>② 整窗灰占比过高的窗不扫</strong>（一个窗 901 只能捞回一堆注定被拒的田，而扫描预算按"每族够 2 个就停"来算，扫死窗等于把预算扔进失效电站——这是大面积失效时唯一还能把引擎拉回正轨的闸）；<strong>③ 053 命中的扫描桶退避</strong>。第 ③ 条是行为上最关键的修正：<strong>一次 <code>kvk_info_053</code> 只说明"这个点所在的那一小块"不对，不说明整份领地错了</strong>。把整池作废、窗队列清零，在"取到半路大面积失效"时会让每一拍都打回重扫第一个窗，池永远攒不满，实际表现就是"整天不建塔"。所以现在只熏黑它踩中的那个 110×70 桶（候选点连同该桶的窗一起摘掉，退避 10 分钟），整份领地照用；只有<strong>同一个桶 5 分钟内连撞 3 次</strong>才升级为"本地地权与服务器不一致"——此时强制走 1083 全量（游标增量可能一直回"没变化"，纠正不了地权）并重建窗队列。另外灰边占比越过 35% 会打一条告警：那是"电站大面积失效"的早期信号，此时能选的田可能已经不够所有家族分了。</p>
 
 <div class="tw"><table>
   <caption>表 3 · 领地链每一步：拿什么、丢什么、判据是什么</caption>
@@ -508,12 +518,84 @@ y = floor(l / 1000000) - 100
     <tr><td style="white-space:nowrap">① 产生</td><td>游戏侧：电站 / 堡垒放置 + 入驻</td><td>—</td><td>聊天模板 <code>kvk_alliance_info_001</code>；一座站 = 一小块菱形</td></tr>
     <tr><td style="white-space:nowrap">② 发包</td><td><code>1083 {time, k}</code></td><td><code>k ≤ 0</code>、同号在途、发送异常 → 本拍不发</td><td>发了必 <code>world_130512</code> 并弹 toast</td></tr>
     <tr><td style="white-space:nowrap">③ 解析</td><td><code>territory / addTerritory / delTerritory</code></td><td>非数组按空数组处理</td><td>请求仅两键，应答三数组</td></tr>
-    <tr><td style="white-space:nowrap">④ 筛盟</td><td>只留 <code>aid === 本人 Aid</code></td><td>他人联盟条目整条丢</td><td>应答含本图其他条目</td></tr>
-    <tr><td style="white-space:nowrap">⑤ 解码</td><td>顶点串 → <code>{x, y}</code></td><td><code>l ≤ 0</code> 的顶点；环内不足 3 点</td><td><code>l%100</code> 是角型，坐标见上</td></tr>
-    <tr><td style="white-space:nowrap">⑥ 合并</td><td>按 <code>sid</code> 整组替换</td><td><code>del</code> 命中的组整个移除</td><td>实测同 sid 同时在增删：del 2 组 234 点 + add 2 组 244 点</td></tr>
-    <tr><td style="white-space:nowrap">⑦ 可用</td><td><code>ownPolys()</code> 非空</td><td>空集 → 本拍不派单</td><td>未入盟 / 未就绪 / 被拒 / 空集 一律不派；失败不清缓存，沿用上次值</td></tr>
+    <tr><td style="white-space:nowrap">④ 筛盟</td><td>只留 <code>aid === 本人 Aid</code></td><td>他人联盟条目整条丢</td><td>应答含本图其他条目（一拍 23 盟）</td></tr>
+    <tr><td style="white-space:nowrap">⑤ 解码</td><td>顶点串 → <code>{x, y}</code> + 逐边灰标记</td><td><code>l ≤ 0</code> 的顶点；环内不足 3 点</td><td><code>l%10</code> 角型、<code>floor(l%100/10)</code> = realColor</td></tr>
+    <tr><td style="white-space:nowrap">⑤′ 灰区</td><td>连续灰边 → 灰区多边形 / 线段</td><td>单条灰边退化成带宽 2 格的线段</td><td>k 条灰边 = k+1 顶点；整环全灰 = 原多边形</td></tr>
+    <tr><td style="white-space:nowrap">⑥ 合并</td><td>按 <code>(aid, sid)</code> 整组替换</td><td><code>del</code> 命中的组整个移除</td><td><code>sid</code> 是图维度：23 盟 / 8 sid；且同组同时在增删</td></tr>
+    <tr><td style="white-space:nowrap">⑦ 可用</td><td><code>ownRings()</code> 非空</td><td>空集 → 本拍不派单</td><td>未入盟 / 未就绪 / 被拒 / 空集 一律不派；失败不清缓存，沿用上次值</td></tr>
   </tbody>
 </table></div>
+
+<figure>
+  <svg viewBox="0 0 940 300" role="img" aria-label="灰边怎么变成灰区：环上逐边灰标记、连续灰边用弦闭合成灰区、单条灰边退化成带宽线段，右侧为三道拦在派单前的灰闸">
+    <defs>
+      <marker id="gA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="var(--muted)" />
+      </marker>
+    </defs>
+
+    <!-- 环：v0..v5，灰边 v1→v2→v3（k=2）与 v5→v0（k=1） -->
+    <polygon points="78,94 150,60 222,94 222,166 150,200 78,166" fill="var(--series-1)" fill-opacity="0.08" />
+    <polygon points="150,60 222,94 222,166" fill="#8a8f95" fill-opacity="0.26" />
+
+    <g stroke="var(--series-1)" stroke-width="1.8" fill="none">
+      <line x1="78" y1="94" x2="150" y2="60" />
+      <line x1="222" y1="166" x2="150" y2="200" />
+      <line x1="150" y1="200" x2="78" y2="166" />
+    </g>
+    <g stroke="#8a8f95" stroke-width="4" stroke-linecap="round" fill="none">
+      <line x1="150" y1="60" x2="222" y2="94" />
+      <line x1="222" y1="94" x2="222" y2="166" />
+    </g>
+    <line x1="78" y1="166" x2="78" y2="94" stroke="#8a8f95" stroke-width="5.5" stroke-linecap="round" opacity="0.8" />
+
+    <g fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.4">
+      <circle cx="78" cy="94" r="3.4" /><circle cx="150" cy="60" r="3.4" /><circle cx="222" cy="94" r="3.4" />
+      <circle cx="222" cy="166" r="3.4" /><circle cx="150" cy="200" r="3.4" /><circle cx="78" cy="166" r="3.4" />
+    </g>
+    <g font-family="var(--mono)" font-size="9.5" fill="var(--muted)">
+      <text x="64" y="88" text-anchor="end">v0</text><text x="150" y="50" text-anchor="middle">v1</text>
+      <text x="230" y="106">v2</text><text x="232" y="170">v3</text>
+      <text x="150" y="212" text-anchor="middle">v4</text><text x="64" y="170" text-anchor="end">v5</text>
+    </g>
+
+    <g stroke="var(--muted)" stroke-width="1.1" fill="none" marker-end="url(#gA)">
+      <line x1="230" y1="70" x2="192" y2="76" />
+      <line x1="244" y1="114" x2="214" y2="106" />
+      <line x1="70" y1="256" x2="77" y2="182" />
+    </g>
+    <g font-family="var(--sans)" font-size="10.5" fill="var(--fg)">
+      <text x="236" y="66">十位 = 1 → 这条边画灰</text>
+      <text x="248" y="118">k 条灰边 = k+1 个顶点</text>
+      <text x="16" y="266">k = 1：只剩 2 点 → 带宽 2 格的线段</text>
+    </g>
+    <g font-family="var(--sans)" font-size="9.5" fill="var(--muted)">
+      <text x="236" y="81">#5e6266 · 失效电站覆盖</text>
+      <text x="248" y="196">灰区里的田：服务端回 kvk_info_053</text>
+    </g>
+
+    <!-- 右：三道灰闸 -->
+    <g font-family="var(--sans)">
+      <text x="452" y="34" font-size="12" font-weight="500" fill="var(--fg)">三道灰闸：越靠前越省</text>
+    </g>
+    <g font-family="var(--sans)">
+      <rect x="448" y="46" width="476" height="56" rx="8" fill="var(--surface-2)" stroke="var(--border)" />
+      <text x="462" y="68" font-size="11.5" fill="var(--fg)">① 入池前剔灰点</text>
+      <text x="462" y="86" font-size="9.5" fill="var(--muted)">灰区里的田不进候选池——进池只会白占一个候选名额</text>
+
+      <rect x="448" y="110" width="476" height="56" rx="8" fill="var(--surface-2)" stroke="var(--border)" />
+      <text x="462" y="132" font-size="11.5" fill="var(--fg)">② 整窗灰占比 ≥ 90% → 不扫这个窗</text>
+      <text x="462" y="150" font-size="9.5" fill="var(--muted)">一个 901 只会换回一堆注定被拒的田；扫描预算按「每族够 2 个就停」算</text>
+
+      <rect x="448" y="174" width="476" height="56" rx="8" fill="var(--surface-2)" stroke="var(--border)" />
+      <text x="462" y="196" font-size="11.5" fill="var(--fg)">③ 053 只熏黑命中的那个 110×70 桶（退避 10min）</text>
+      <text x="462" y="214" font-size="9.5" fill="var(--muted)">同桶 5min 内连撞 3 次 → 判地权不一致，强制 1083 全量并重建窗队列</text>
+    </g>
+    <text x="452" y="252" font-family="var(--sans)" font-size="10.5" fill="var(--series-5)">灰边占比 ≥ 35% → 告警：电站大面积失效，可建田可能不够分</text>
+    <text x="452" y="270" font-family="var(--sans)" font-size="9.5" fill="var(--muted)">灰区每份领地只算一次（1083 落地时），之后是纯几何查询、零请求。</text>
+  </svg>
+  <figcaption>图 3 · 灰边怎么变成灰区：灰标记属于"顶点 → 下一顶点"这条边，连续 k 条灰边覆盖 k+1 个顶点，用弦闭合就是一块灰区（菱形四边全灰还原出原菱形）；单条灰边只剩 2 个点，退化成带宽线段。右图三道闸按代价从低到高排列——入池剔点最省，整窗不扫次之，053 桶退避是"已经付过一次代价"之后的止损。</figcaption>
+</figure>
 
 <figure>
   <svg viewBox="0 0 900 320" role="img" aria-label="领地数据链：游戏侧产生、1083 按游标拉取、aid 过滤与顶点解码、按 sid 整组合并、得到本盟多边形并集">
@@ -537,7 +619,7 @@ y = floor(l / 1000000) - 100
       <text x="616" y="82">按 sid 合并</text><text x="616" y="100" font-size="10.5" fill="var(--muted)">全量 → 删 → 加</text>
 
       <rect x="712" y="52" width="156" height="74" rx="9" fill="var(--accent-soft)" stroke="var(--accent)" />
-      <text x="790" y="82" font-family="var(--mono)">ownPolys()</text><text x="790" y="100" font-size="10.5" fill="var(--muted)">多菱形并集</text>
+      <text x="790" y="82" font-family="var(--mono)">ownRings()</text><text x="790" y="100" font-size="10.5" fill="var(--muted)">多菱形并集</text>
     </g>
 
     <g stroke="var(--border-strong)" stroke-width="1.4" marker-end="url(#pa)">
@@ -570,7 +652,7 @@ y = floor(l / 1000000) - 100
       <text x="196" y="304">游标 = 上次应答的 time；领地有任何变化即作废扫描窗队列重铺。</text>
     </g>
   </svg>
-  <figcaption>图 3 · 领地数据链：游戏侧产生 → 1083 按游标拉取 → aid 白名单过滤 → 顶点串解码 → 按 sid 整组替换 → 得到本盟多边形并集。虚线箭头是推送唤醒（只置脏），不是数据通路。</figcaption>
+  <figcaption>图 4 · 领地数据链：游戏侧产生 → 1083 按游标拉取 → aid 白名单过滤 → 顶点串解码 → 按 sid 整组替换 → 得到本盟多边形并集。虚线箭头是推送唤醒（只置脏），不是数据通路。</figcaption>
 </figure>
 
 <p><strong>什么时候走全量，什么时候走增量。</strong>全量只在五种情况下发生：无缓存、换盟（<code>aid</code> 变了）、换图（<code>k</code> 变了）、全量缓存到 30 分钟 TTL、或显式强制。<strong>换盟与换图无视 TTL 直接全量</strong>——旧盟、旧图的多边形在新上下文里毫无意义，继续用会拿别人的地权去选点。其余一律带游标走增量，5 分钟节流一次；收到 <code>10020</code> 领地推送或被 <code>kvk_info_053</code> 拒绝时置脏，脏标记可以越过节流立即拉。</p>
@@ -614,7 +696,7 @@ y = floor(l / 1000000) - 100
 
     <b>if</b> scanQueue == null:
         <b>if</b> now - lastScanBuiltAt &lt; rescanDelay: <b>return</b> null
-        scanQueue = buildWindows(ownPolys(), home)   <i># 纯几何，零请求</i>
+        scanQueue = buildWindows(ownRings(), home)   <i># 纯几何，零请求</i>
         lastScanBuiltAt = now
     <b>if</b> scanQueue.exhausted: scanQueue = null; <b>return</b> null
 
@@ -787,7 +869,7 @@ y = floor(l / 1000000) - 100
       <text x="586" y="424">tie  = x → y</text>
     </g>
   </svg>
-  <figcaption>图 4 · 粮食族的选点全过程：扫描窗按中心距离编号（1 最先扫）→ 窗内点位按"等级↓、距离↑"入池并截到 2 个 → 出池时逐个过连通闸，最近的那个（✕）判定 1463 不通被弹出，头表第二个（1 号）派出。灰化的 lv4 田比派出的那座更近，但等级低，先被水位截掉。</figcaption>
+  <figcaption>图 5 · 粮食族的选点全过程：扫描窗按中心距离编号（1 最先扫）→ 窗内点位按"等级↓、距离↑"入池并截到 2 个 → 出池时逐个过连通闸，最近的那个（✕）判定 1463 不通被弹出，头表第二个（1 号）派出。灰化的 lv4 田比派出的那座更近，但等级低，先被水位截掉。</figcaption>
 </figure>
 
 <div class="legend">
@@ -811,7 +893,7 @@ y = floor(l / 1000000) - 100
   <b>while</b> pool[family] not empty:
     c = head(pool[family])
     <b>if</b> expired(c) or blacklisted(c) or claimedInFlight(c): pop; <b>continue</b>
-    <b>if</b> not connected(c): blacklist(c, 5min); pop; <b>continue</b>   <i># 图 4 的 ✕</i>
+    <b>if</b> not connected(c): blacklist(c, 5min); pop; <b>continue</b>   <i># 图 5 的 ✕</i>
     <b>return</b> c                                   <i># 第一个能过的 = "最近可建"</i>
 
   <i># ② 池空才扫，一次一窗，近的窗先扫</i>
@@ -911,7 +993,7 @@ y = floor(l / 1000000) - 100
       <text x="280" y="196" fill="var(--muted)" font-size="11" text-anchor="middle">单兵行军 21s</text>
     </g>
   </svg>
-  <figcaption>图 5 · 建成与单兵入塔同拍：塔状态跃迁由推送即时给出，因此"建成立即撤回"可以做到零轮询。</figcaption>
+  <figcaption>图 6 · 建成与单兵入塔同拍：塔状态跃迁由推送即时给出，因此"建成立即撤回"可以做到零轮询。</figcaption>
 </figure>
 
 <h3>6.1 四条必须明确的语义</h3>
@@ -1203,6 +1285,11 @@ y = floor( l / 1_000_000 )       - 100
     <tr><td>扫描 tick</td><td class="mono">15 s</td><td><span class="tag-d choice">选择</span></td><td>队列未扫完时的快醒间隔</td></tr>
     <tr><td>领地轮询</td><td class="mono">5 min</td><td><span class="tag-d choice">选择</span></td><td>增量；脏标记可越节流</td></tr>
     <tr><td>领地全量 TTL</td><td class="mono">30 min</td><td><span class="tag-d choice">选择</span></td><td>游标链过时的兜底</td></tr>
+    <tr><td>灰区判定带宽</td><td class="mono">2 格</td><td><span class="tag-d choice">选择</span></td><td>只作用于单条灰边退化的线段，灰区多边形用自带边界容差</td></tr>
+    <tr><td>窗灰占比闸</td><td class="mono">90%</td><td><span class="tag-d choice">选择</span></td><td>整窗灰占比 ≥ 此值不扫该窗（6×4 样点）</td></tr>
+    <tr><td>灰边占比告警</td><td class="mono">35%</td><td><span class="tag-d choice">选择</span></td><td>越线提示"电站大面积失效，可建田可能不够"</td></tr>
+    <tr><td>053 桶退避</td><td class="mono">10 min</td><td><span class="tag-d choice">选择</span></td><td>只熏黑命中的 110×70 桶，整份领地照用</td></tr>
+    <tr><td>053 同桶熔断</td><td class="mono">3 次 / 5 min</td><td><span class="tag-d choice">选择</span></td><td>越线判地权不一致，强制 1083 全量并重建窗队列</td></tr>
     <tr><td>权威塔表 TTL</td><td class="mono">3 min</td><td><span class="tag-d choice">选择</span></td><td>主要靠推送维持，此为漏推兜底</td></tr>
     <tr><td>塔表失败重试</td><td class="mono">30 s</td><td><span class="tag-d choice">选择</span></td><td>未加载成功前不派建</td></tr>
     <tr><td>建造轮询</td><td class="mono">60 s</td><td><span class="tag-d choice">选择</span></td><td>st 2→3 靠推送，这是兜底</td></tr>

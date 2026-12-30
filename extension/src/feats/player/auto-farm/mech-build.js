@@ -59,8 +59,15 @@
  *     按到主城距离升序由近及远）→ 每拍 ≤1 窗，
  *     命中田按族入池（等级降序+距离升序定序）；**每族攒够 kvkPoolWant 个即停扫**——扫描代价 O(所需点数)，
  *     与领地铺多少区块无关。派单前仍以 901 应答 allianceAreaOwner 谓词为权威（多边形只是筛窗依据），
- *     1463 连通与 kvk.claims 在途闸保留在取点环节。失效链：10020 领地推送只当脏标记 kick；kvk_info_053 被拒
- *     → 清池 + 置脏让下拍 1083 增量；换图/换盟整份作废。家图行为不变。
+ *     1463 连通与 kvk.claims 在途闸保留在取点环节。失效链：10020 领地推送只当脏标记 kick。
+ *
+ *     **失效电站（灰边）**：顶点串 l 的十位（floor(l%100/10)）是游戏渲染用的 realColor——非 0 时这条边画成灰
+ *     #5e6266（电站失效），0 画成红 #ff6b6b（本盟激活，见 NWorldMapTerritoryData.createOneRectObj）。灰边覆盖的
+ *     区间建不了机械田（服务器回 kvk_info_053）。本引擎在解码时就留着这个标记 → buildGreyRegions 把连续灰边还原成
+ *     灰区多边形（单条灰边退化成带宽线段）→ 三道闸：入池剔灰点、整窗灰占比 ≥ kvkGreyWinDrop 的窗不扫、053 命中的
+ *     扫描桶退避 kvkGreyBackoffMs。大面积失效时这三道闸让引擎「少扫、不乱派」，而不是每拍重扫到手就撞 053；
+ *     灰边占比越过 kvkGreyRatioWarn 会报一条告警。地权真不一致（同桶 5min 内连撞 kvk053BurnIn 次）才升级为
+ *     1083 全量重拉 + 清窗队列。换图/换盟整份作废。家图行为不变。
  *
  *  ⑧ 换图规则（游戏侧硬约束，上面几条失效链的语义都由它定；改跨图逻辑前必读）：
  *     ①「切图时身上不能有在外行军」——派建单兵在施工/返程期间玩家切不了图。所以账本里**不会**出现
@@ -236,6 +243,18 @@ const cfg = {
   kvkPoolTtlMs: 1000 * 60 * 30,
   /** KVK 窗队列扫空后的重建重扫间隔（毫秒）：池饿死才慢速重扫，领地变化经 1083/10020 提前作废队列 */
   kvkRescanMs: 1000 * 60 * 30,
+  /** 灰区判定带宽（格）：只作用于「单条灰边」退化成的线段，灰区多边形自带 ±0.5 边界容差 */
+  kvkGreyPad: 2,
+  /** 窗灰占比闸：采样灰占比 ≥ 该值的 901 窗不扫（电站大面积失效时把扫描预算留给还活的电站） */
+  kvkGreyWinDrop: 0.9,
+  /** 领地灰边占比告警线：≥ 该值提示「电站大面积失效」——灰区过滤后能选的田可能不够 */
+  kvkGreyRatioWarn: 0.35,
+  /** 同桶 053 熔断阈值（次数，落在 kvk053BurnMs 窗口内）：达到即判本地地权与服务器不一致，强制全量重拉 1083 */
+  kvk053BurnIn: 3,
+  /** 053 熔断计数窗口（毫秒） */
+  kvk053BurnMs: 1000 * 60 * 5,
+  /** 053 命中桶的退避时长（毫秒）：该桶内的候选点与扫描窗在这段时间内不派单、不扫 */
+  kvkGreyBackoffMs: 1000 * 60 * 10,
 };
 
 /** @type {function():boolean} 运行态探针（=宿主 autoFarm 的 aliveFn；install 注入，未注入前恒 false） */
@@ -336,15 +355,20 @@ var KVK_SKIP_MS = 5 * 60 * 1000;
 /** @type {boolean|null} 上一拍的 KVK 图档（1031 分服：翻转即置脏 towerRefresh TTL，强制重拉活表） */
 var lastKvkMap = null;
 /**
- * @type {{aid:number, k:number, cursor:number, fullAt:number, at:number, polysBySid:Object<string,Array<Array<{x:number,y:number}>>>}|null}
- * 本盟 1083 领地缓存：polysBySid=sid→已解码多边形组（增量按 sid 整组替换/删除）；cursor=上次应答 .time；
- * at=最近落地时刻（terrPollMs 节流）、fullAt=最近全量时刻（terrFullTtlMs 兜底）。
+ * @type {{aid:number, k:number, cursor:number, fullAt:number, at:number, polysBySid:Object<string,Array<{pts:Array<{x:number,y:number}>,grey:number[]}>>, grey:object, greyRatio:number}|null}
+ * 本盟 1083 领地缓存：polysBySid=sid→已解码多边形组（增量按 sid 整组替换/删除，环带逐边灰边标记）；
+ * cursor=上次应答 .time；at=最近落地时刻（terrPollMs 节流）、fullAt=最近全量时刻（terrFullTtlMs 兜底）；
+ * grey=灰边还原出的灰区几何（buildGreyRegions，失效电站覆盖范围）、greyRatio=灰边占比（大面积失效观测量）。
  */
 var terr = null;
 /** @type {Promise<boolean>|null} 1083 在飞 promise（单飞去重，并发 await 者共享同一等待） */
 var terrInflight = null;
 /** @type {boolean} 领地脏标记（10020 推送 / kvk_info_053 被拒）：下拍 refreshTerritory 不等节流立即增量 */
 var terrDirty = false;
+/** @type {boolean} 下次 1083 走全量的请求标志（053 熔断用：游标增量可能一直回「没变化」，唯有全量能纠正地权） */
+var terrForceFull = false;
+/** @type {boolean} 灰边占比是否已越过告警线（越线只报一次，回落到线下再重置） */
+var greyWarned = false;
 /** @type {boolean} 领地前置未就绪（未入盟/服号未同步）：驱动 towerRetryMs 短重试，别用 5min idle 盖过刚开页的窗口 */
 var terrNotReady = false;
 /** @type {{queue:Array<{x:number,y:number}>, idx:number}|null} KVK 选地窗队列（本盟领地铺窗、按到主城距离升序，逐拍轮转） */
@@ -353,6 +377,10 @@ var kvkScan = null;
 var kvkScanBuiltAt = 0;
 /** @type {Object<number, Array<{x:number,y:number,itemId:number,level:number,at:number}>>} 家族 → KVK 候选池（入池定序：等级降序→距离升序） */
 var kvkPool = {};
+/** @type {Object<string, number>} 扫描桶键 → 灰窗退避到期时刻（毫秒）：053 只熏黑它踩中的那个桶，整份领地照用 */
+var kvkGreyWins = {};
+/** @type {Object<string, number[]>} 扫描桶键 → 近期 053 时刻表（窗口内计数达 kvk053BurnIn 即熔断全量重拉） */
+var kvk053Hits = {};
 /** @type {boolean} 本拍是否「想派建但 freeSlots=0」被卡（驱动 slotRetryMs 短重试，cyclePass 每拍复位） */
 var slotStarved = false;
 /** @type {boolean} 本拍 KVK 选地是否仍在铺窗轮转（队列还有未扫窗，驱动 kvkScanTickMs 快醒，cyclePass 每拍复位） */
@@ -961,7 +989,8 @@ export function mergeTerritoryCache(groups, res, myAid) {
  *  terrPollMs 节流（terrDirty 可越节立即拉）。应答合并：全量整组重建，增量按 sid「整组替换/删除」——
  *  **同一 sid 会同时出现在 add 与 del 里（del=旧组、add=新组），故必须先删后加**（证据见调用处注释）。
  *  只认 aid===本人 Aid 的条目；游标推进 resp.time。领地内容变化（全量或增量有动）→ 作废 KVK 窗队列。
- * @param {boolean} force 跳过节流并整份全量重建（游标链可疑时用；kvk_info_053 被拒走 terrDirty 增量即可）
+ * @param {boolean} force 跳过节流并整份全量重建（游标链可疑时用；单次 kvk_info_053 只走 terrDirty 增量，
+ *  同桶连续被拒的熔断才把 terrForceFull 点亮走全量）
  * @returns {Promise<boolean>} 「本盟领地缓存可用（至少一个多边形）」；未入盟/服号未就绪/在飞/被拒一律按现值回
  */
 function refreshTerritory(force) {
@@ -980,14 +1009,14 @@ function refreshTerritory(force) {
   }
   if (terrInflight) return terrInflight;
   var stale = !terr || terr.aid !== myAid || terr.k !== k;
-  var full = stale || force || Date.now() - terr.fullAt > cfg.terrFullTtlMs;
-  if (!force && !stale && Date.now() - terr.at < cfg.terrPollMs && !terrDirty)
-    return Promise.resolve(ownPolys().length > 0);
+  var full = stale || force || terrForceFull || Date.now() - terr.fullAt > cfg.terrFullTtlMs;
+  if (!force && !stale && !terrForceFull && Date.now() - terr.at < cfg.terrPollMs && !terrDirty)
+    return Promise.resolve(ownRings().length > 0);
   var job = map
     .fetchMixTerritory(net, full ? 1 : terr.cursor || 1, k)
     .then(function (res) {
       if (terrInflight === job) terrInflight = null;
-      if (!res.ok) return ownPolys().length > 0;
+      if (!res.ok) return ownRings().length > 0;
       var groups = full ? {} : terr ? terr.polysBySid : {};
       var changed = mergeTerritoryCache(groups, res, myAid) || full;
       terr = {
@@ -998,6 +1027,21 @@ function refreshTerritory(force) {
         at: Date.now(),
         polysBySid: groups,
       };
+      if (full) terrForceFull = false;
+      // 灰区几何与灰边占比只在这里算一次：之后每条候选点/每个窗的灰判定都是纯几何查询
+      terr.grey = map.buildGreyRegions(ownRings());
+      terr.greyRatio = terr.grey.verts ? terr.grey.greyEdges / terr.grey.verts : 0;
+      if (terr.greyRatio >= cfg.kvkGreyRatioWarn) {
+        if (!greyWarned) {
+          greyWarned = true;
+          log.info(
+            'kvk territory grey edges %d%% (%d/%d): 电站大面积失效，灰区内的田不派单',
+            Math.round(terr.greyRatio * 100),
+            terr.grey.greyEdges,
+            terr.grey.verts,
+          );
+        }
+      } else greyWarned = false;
       terrDirty = false;
       terrNotReady = false;
       if (changed) {
@@ -1005,18 +1049,18 @@ function refreshTerritory(force) {
         kvkScan = null;
         kvkScanBuiltAt = 0;
       }
-      return ownPolys().length > 0;
+      return ownRings().length > 0;
     })
     .catch(function () {
       if (terrInflight === job) terrInflight = null;
-      return ownPolys().length > 0;
+      return ownRings().length > 0;
     });
   terrInflight = job;
   return job;
 }
 
-/** @returns {Array<Array<{x:number,y:number}>>} 本盟全部领地多边形（拍平 sid 组；缓存未建回空数组） */
-function ownPolys() {
+/** @returns {Array<{pts:Array<{x:number,y:number}>,grey:number[]}>} 本盟全部领地环（拍平 sid 组；缓存未建回空数组） */
+function ownRings() {
   var out = [];
   if (!terr) return out;
   for (var sid in terr.polysBySid) {
@@ -1027,19 +1071,49 @@ function ownPolys() {
 }
 
 /**
+ * 点/窗中心 → 所属 KVK 扫描桶键。铺窗相位与点无关，用桶而不是「原窗」来记 053 命中：
+ * 一个被拒点只能反推它落在哪个 110×70 桶里，反推不出它出自哪个相位的窗。
+ * @param {number} x @param {number} y game 坐标
+ * @returns {string}
+ */
+function kvkBucket(x, y) {
+  return Math.floor(x / KVK_SCAN_W) + ',' + Math.floor(y / KVK_SCAN_H);
+}
+
+/**
+ * 把一个扫描桶从候选池与窗队列里摘掉（053 只污染一个桶，不动整份领地）。
+ * @param {string} bt kvkBucket 键
+ */
+function dropKvkBucket(bt) {
+  for (var f in kvkPool) {
+    if (!Object.prototype.hasOwnProperty.call(kvkPool, f)) continue;
+    kvkPool[f] = kvkPool[f].filter(function (c) {
+      return kvkBucket(c.x, c.y) !== bt;
+    });
+  }
+  if (kvkScan && Array.isArray(kvkScan.queue)) {
+    kvkScan.queue = kvkScan.queue.filter(function (w) {
+      return kvkBucket(w.x, w.y) !== bt;
+    });
+    if (kvkScan.idx > kvkScan.queue.length) kvkScan.idx = kvkScan.queue.length;
+  }
+}
+
+/**
  * 本盟领地多边形 → KVK 选地 901 窗队列（纯几何、零报文）：逐菱形交给 core/kvk-area-select 铺 KVK_SCAN_W×KVK_SCAN_H
  * 网格（相位取窗数最少、坐标为格左上角），跨菱形去重、按到主城距离升序（由近及远：建造行军短、
  * 联盟电站链核心区先出候选），最后换算成**窗中心**（901 的 x/y 是中心，实测见 KVK_SCAN_W 注释）。
+ * 两道灰闸在此拦下无用的扫描：整窗灰占比 ≥ kvkGreyWinDrop 的窗不扫、正在 053 退避的桶不扫。
  * **不是全局 bbox**：跨区块再多也只铺领地本身。空领地/无多边形回空队列。
  * @param {{x:number,y:number}|null} home 主城坐标（缺省按 x/y 定序，保证确定）
  * @returns {Array<{x:number,y:number}>} 窗中心序列
  */
 function buildKvkWindows(home) {
-  var polys = ownPolys();
-  if (!polys.length) return [];
+  var rings = ownRings();
+  if (!rings.length) return [];
   var cells = {};
-  for (var i = 0; i < polys.length; i++) {
-    var poly = polys[i];
+  for (var i = 0; i < rings.length; i++) {
+    var poly = rings[i].pts || [];
     var flat = [];
     for (var j = 0; j < poly.length; j++) flat.push(poly[j].x, poly[j].y);
     var wins = districtWindows(flat, KVK_SCAN_W, KVK_SCAN_H);
@@ -1054,12 +1128,53 @@ function buildKvkWindows(home) {
     if (Object.prototype.hasOwnProperty.call(cells, k)) list.push(cells[k]);
   }
   var ordered = orderWindows(list, KVK_SCAN_W, KVK_SCAN_H, home);
+  var regions = terr && terr.grey;
+  var now = Date.now();
+  var greyed = 0;
+  var backed = 0;
   var out = [];
   for (var m = 0; m < ordered.length; m++) {
     var cx = ordered[m].x + KVK_SCAN_W / 2,
       cy = ordered[m].y + KVK_SCAN_H / 2;
     if (cx < 0 || cy < 0) continue;
+    var until = kvkGreyWins[kvkBucket(cx, cy)];
+    if (until) {
+      if (until > now) {
+        backed++;
+        continue;
+      }
+      delete kvkGreyWins[kvkBucket(cx, cy)];
+    }
+    if (
+      regions &&
+      map.greyRatioInRect(
+        regions,
+        ordered[m].x,
+        ordered[m].y,
+        KVK_SCAN_W,
+        KVK_SCAN_H,
+        cfg.kvkGreyPad,
+      ) >= cfg.kvkGreyWinDrop
+    ) {
+      greyed++;
+      continue;
+    }
     out.push({ x: cx, y: cy });
+  }
+  if (greyed || backed) {
+    log.debug(
+      'kvk scan windows: %d usable, %d all-grey skipped, %d 053-backoff skipped.',
+      out.length,
+      greyed,
+      backed,
+    );
+  }
+  if (!out.length) {
+    log.info(
+      'kvk scan: 领地内没有可扫窗（灰窗 %d / 退避 %d）——电站大面积失效或地权未同步，等下次重铺。',
+      greyed,
+      backed,
+    );
   }
   return out;
 }
@@ -1077,7 +1192,8 @@ function kvkCmp(home) {
 
 /**
  * 901 窗点 → 按族入池：meta 轴直取家族（KVK 行 id 段），只收面板勾选族、isFreeField KVK 轴复核、
- * 剔拉黑/重复点；各池按 kvkCmp 定序。返回本窗新增候选数。
+ * **剔灰区点**（失效电站覆盖范围，服务器必回 kvk_info_053）、剔拉黑/重复点；各池按 kvkCmp 定序。
+ * 灰区在这一步就拦掉，而不是派单被拒后再补：拒绝要花一次 1033 + 一次行军名额 + 30min 族冷却。
  * @param {object[]} points map.fetchWindow 的 pointList
  * @param {number} myAid 本人联盟 Aid（>0 已由调用方保证）
  * @param {{x:number,y:number}|null} home 主城坐标（定序用）
@@ -1086,6 +1202,7 @@ function kvkCmp(home) {
 function feedKvkPool(points, myAid, home) {
   var now = Date.now();
   var batch = {};
+  var grey = terr && terr.grey;
   for (var i = 0; i < points.length; i++) {
     var p = points[i];
     var r = (p && p.r) || {};
@@ -1096,6 +1213,7 @@ function feedKvkPool(points, myAid, home) {
     if (!isFreeField(p, meta.family, { myAid: myAid })) continue;
     var x = p.x | 0,
       y = p.y | 0;
+    if (map.inGreyArea(grey, x, y, cfg.kvkGreyPad)) continue;
     var bl = pointBlacklist[x + ',' + y];
     if (bl && bl > now) continue;
     var pool = kvkPool[meta.family] || (kvkPool[meta.family] = []);
@@ -1389,15 +1507,40 @@ function dispatchBuild(family) {
           }
           if (!ret || !ret.ok) {
             registerRejectPoint(pt); // MA-5：同点反复被拒才持久拉黑，令下一拍 906 搜索跳过该坐标、降级重搜
-            // KVK 领地拒（kvk_info_053「只能在联盟领地范围操作」，报文实证）：候选池整份作废 + 置脏，
-            // 下拍 refreshTerritory 越节流拉 1083 增量并按新多边形重铺窗队列（领地缓存与服务器地权漂移即此形态）
+            // kvk_info_053「只能在联盟领地范围内操作」：要么这个点踩在失效电站的灰区（本地灰边还没更新），
+            // 要么本地地权整份过期。旧做法整池作废 + 清窗队列 → 大面积失效时每拍都打回重扫首窗、池永远攒不满；
+            // 现在只熏黑**它踩中的那个扫描桶**，整份领地照用，同桶连续被拒才升级为全量重拉。
             var raw = String((ret && ret.reason) || (ret && ret.data) || '');
             if (raw.indexOf(KVK_TERRITORY_REJECT_KEY) >= 0) {
-              kvkPool = {};
-              kvkScan = null;
-              kvkScanBuiltAt = 0; // 清慢速重扫闸：增量落地后立即按新领地重铺
+              var bt = kvkBucket(pt.x, pt.y);
+              var nowAt = Date.now();
+              var hits = (kvk053Hits[bt] || []).filter(function (t) {
+                return nowAt - t < cfg.kvk053BurnMs;
+              });
+              hits.push(nowAt);
+              kvk053Hits[bt] = hits;
+              kvkGreyWins[bt] = nowAt + cfg.kvkGreyBackoffMs;
+              dropKvkBucket(bt);
               terrDirty = true;
-              log.info('kvk territory reject: kvk pool purged, 1083 re-sync next pass.');
+              if (hits.length >= cfg.kvk053BurnIn) {
+                // 同桶反复被拒 = 本地这份多边形与服务器地权对不上，游标增量可能一直报「没变化」→ 强制全量
+                kvk053Hits[bt] = [];
+                terrForceFull = true;
+                kvkScan = null;
+                kvkScanBuiltAt = 0;
+                log.info(
+                  'kvk territory reject x%d in 5min at bucket %s: 地权不一致，强制全量重拉 1083。',
+                  hits.length,
+                  bt,
+                );
+              }
+              log.info(
+                'kvk territory reject at (%d,%d): bucket %s grey, skip %dmin, 1083 re-sync next pass.',
+                pt.x,
+                pt.y,
+                bt,
+                Math.round(cfg.kvkGreyBackoffMs / 60000),
+              );
             }
             familyCooldown[family] = Date.now() + cfg.familyCooldownMs;
             rejectStreak++;
@@ -1834,9 +1977,13 @@ async function cyclePass() {
       // 1083 分图：换图边沿整份作废领地缓存与 KVK 选地质料（旧图多边形在新图毫无意义）
       terr = null;
       terrDirty = false;
+      terrForceFull = false;
+      greyWarned = false;
       kvkScan = null;
       kvkScanBuiltAt = 0;
       kvkPool = {};
+      kvkGreyWins = {};
+      kvk053Hits = {};
     }
     lastKvkMap = onKvk;
   }
@@ -2142,10 +2289,14 @@ function run(ctx) {
   terr = null;
   terrInflight = null;
   terrDirty = false;
+  terrForceFull = false;
+  greyWarned = false;
   terrNotReady = false;
   kvkScan = null;
   kvkScanBuiltAt = 0;
   kvkPool = {};
+  kvkGreyWins = {};
+  kvk053Hits = {};
   slotStarved = false;
   kvkScanArmed = false;
   ctx.on.push(CMD_PUSH_TOWER, onTowerPushEvent);
