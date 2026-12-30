@@ -10,8 +10,8 @@ use dashcam_core::update::{
 };
 use dashcam_core::util::{dir_size_bytes, disk_space, now_ms};
 use dashcam_core::{
-    resolve_paths, Paths, Receiver, RuntimeEvent, RuntimeStats, SessionInfo, Settings, Store,
-    StoreConfig,
+    resolve_paths, ArchiveStatus, Paths, Receiver, RuntimeEvent, RuntimeStats, SessionInfo,
+    Settings, Store, StoreConfig,
 };
 use serde::Serialize;
 use tauri::AppHandle;
@@ -56,6 +56,8 @@ pub struct SettingsView {
     pub auto_start: bool,
     pub auto_receive: bool,
     pub log_max_seg_mb: u32,
+    pub archive_enabled: bool,
+    pub archive_days: u32,
     pub update_dismissed: String,
 }
 
@@ -105,6 +107,8 @@ pub struct Snapshot {
     pub paths: PathsView,
     pub build: BuildInfo,
     pub update: UpdateView,
+    /// 服务运行中才有值：归档扫描状态（已归档数、节省量、下次扫描时间）。
+    pub archive: Option<ArchiveStatus>,
     pub platform: String,
 }
 
@@ -262,7 +266,7 @@ impl Runtime {
             let c = lock(&self.cache);
             (c.disk_free, c.store_used)
         };
-        let (service, last_error, mut stats, mut sessions, run_start, store_events) = {
+        let (service, last_error, mut stats, mut sessions, run_start, store_events, mut archive) = {
             let svc = lock(&self.service);
             if let Some(rx) = &svc.receiver {
                 let snap = rx.store().snapshot();
@@ -273,6 +277,7 @@ impl Runtime {
                     snap.sessions,
                     Some(snap.run_start),
                     snap.events,
+                    Some(snap.archive),
                 )
             } else {
                 (
@@ -282,6 +287,7 @@ impl Runtime {
                     Vec::new(),
                     None,
                     Vec::new(),
+                    None,
                 )
             }
         };
@@ -292,6 +298,7 @@ impl Runtime {
         if service != "running" {
             stats = RuntimeStats::default();
             sessions = Vec::new();
+            archive = None;
         }
         Snapshot {
             service,
@@ -311,6 +318,8 @@ impl Runtime {
                 auto_start: settings.auto_start,
                 auto_receive: settings.auto_receive,
                 log_max_seg_mb: settings.log_max_seg_mb,
+                archive_enabled: settings.archive_enabled,
+                archive_days: settings.archive_days,
                 update_dismissed: settings.update_dismissed.clone(),
             },
             paths: PathsView {
@@ -322,6 +331,7 @@ impl Runtime {
             },
             build,
             update: update_view,
+            archive,
             platform: std::env::consts::OS.to_string(),
         }
     }
@@ -348,7 +358,10 @@ impl Runtime {
             return Ok(());
         }
         let log_max_seg = settings.log_max_seg_mb as u64 * 1024 * 1024;
-        let store = match Store::new(StoreConfig::new(out, log_max_seg)) {
+        let mut store_config = StoreConfig::new(out, log_max_seg);
+        store_config.archive_enabled = settings.archive_enabled;
+        store_config.archive_days = settings.archive_days;
+        let store = match Store::new(store_config) {
             Ok(s) => s,
             Err(e) => {
                 svc.state = "failed".to_string();
@@ -516,6 +529,48 @@ impl Runtime {
             );
         }
         Ok(())
+    }
+
+    pub fn set_archive_enabled(&self, enabled: bool) -> Result<(), String> {
+        let old = self.settings().archive_enabled;
+        if old != enabled {
+            self.mutate_settings(|s| {
+                s.archive_enabled = enabled;
+                Ok(())
+            })?;
+            self.apply_archive_to_store();
+            self.push_event(
+                "info",
+                format!("自动归档旧录制已{}", if enabled { "开启" } else { "关闭" }),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn set_archive_days(&self, days: u32) -> Result<(), String> {
+        if !(1..=3650).contains(&days) {
+            return Err("归档天数需在 1–3650 之间".to_string());
+        }
+        let old = self.settings().archive_days;
+        if old != days {
+            self.mutate_settings(|s| {
+                s.archive_days = days;
+                Ok(())
+            })?;
+            self.apply_archive_to_store();
+            self.push_event("info", format!("归档天数已从 {old} 天改为 {days} 天"));
+        }
+        Ok(())
+    }
+
+    /// 归档开关/天数支持热更：写入运行中 Store 即生效，无需重启服务。
+    fn apply_archive_to_store(&self) {
+        let settings = self.settings();
+        let svc = lock(&self.service);
+        if let Some(rx) = &svc.receiver {
+            rx.store()
+                .set_archive(settings.archive_enabled, settings.archive_days);
+        }
     }
 
     pub fn open_out_dir(&self) -> Result<(), String> {

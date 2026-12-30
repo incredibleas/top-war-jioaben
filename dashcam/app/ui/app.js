@@ -130,8 +130,11 @@
     portError: '',
     formMaxSeg: null,
     maxSegError: '',
+    formArchiveDays: null,
+    archiveError: '',
     autoStartOverride: undefined,
     autoReceiveOverride: undefined,
+    archiveEnabledOverride: undefined,
     mainSig: '',
     settingsSig: '',
     eventsSig: '',
@@ -166,11 +169,17 @@
     if (state.autoReceiveOverride !== undefined) return state.autoReceiveOverride;
     return !!(snap() && snap().autoReceive);
   }
+  function archiveEnabledCur() {
+    if (state.archiveEnabledOverride !== undefined) return state.archiveEnabledOverride;
+    return !!(snap() && snap().settings && snap().settings.archiveEnabled);
+  }
   function resetDrafts() {
     state.formPort = null;
     state.portError = '';
     state.formMaxSeg = null;
     state.maxSegError = '';
+    state.formArchiveDays = null;
+    state.archiveError = '';
   }
   function latestSessions(s) {
     return (s && s.sessions) || [];
@@ -586,6 +595,52 @@
   function updateGroupHtml(s) {
     return '<div class="set-group" id="update-group">' + updateGroupInner(s) + '</div>';
   }
+  function archGroupHtml(s) {
+    const archVal =
+      state.formArchiveDays !== null ? state.formArchiveDays : String(s.settings.archiveDays);
+    const enabled = archiveEnabledCur();
+    const archMsg = state.archiveError
+      ? '<p class="field-error">' +
+        icon('alert') +
+        '<span>' +
+        esc(state.archiveError) +
+        '</span></p>'
+      : '<p class="hint">定稿超过 N 天的 .ndjson 录制与日志压缩为同名 .gz，内容不变；分析工具可直接读取 .gz。默认 3 天，关闭仅停止新归档，已归档文件保留。</p>';
+    let archStat = '';
+    const a = s.archive;
+    if (a && a.enabled) {
+      const parts = [];
+      if (a.nextScan > 0) parts.push('下次扫描 ' + fmtTimeSec(a.nextScan));
+      if (a.archivedFiles > 0)
+        parts.push('已归档 ' + a.archivedFiles + ' 个文件，节省 ' + fmtSize(a.savedBytes || 0));
+      if (parts.length)
+        archStat =
+          '<p class="arch-stat"><span>' + parts.join('</span><i>·</i><span>') + '</span></p>';
+    }
+    return (
+      '<div class="set-group">' +
+      '<div class="set-group-title">存储</div>' +
+      '<div class="set-row"><div class="set-info"><div class="set-label">自动归档旧录制</div><div class="set-desc">' +
+      (enabled ? '定时扫描数据目录，把超龄文件压缩为 .gz' : '超龄录制与日志保持原样，不压缩') +
+      '</div></div>' +
+      '<button class="switch ' +
+      (enabled ? 'on' : '') +
+      '" type="button" role="switch" aria-checked="' +
+      enabled +
+      '" aria-label="自动归档旧录制" data-action="toggle-archive"></button></div>' +
+      '<div class="set-row col">' +
+      '<label class="set-label" for="in-archdays">归档天数</label>' +
+      '<div class="inline-field"><input id="in-archdays" type="text" inputmode="numeric" autocomplete="off" value="' +
+      esc(archVal) +
+      '" aria-invalid="' +
+      (state.archiveError ? 'true' : 'false') +
+      '"><span class="unit">天</span><button class="btn" type="button" data-action="apply-archdays">应用</button></div>' +
+      archMsg +
+      archStat +
+      '</div>' +
+      '</div>'
+    );
+  }
   function settingsHtml(s) {
     const portVal = state.formPort !== null ? state.formPort : String(s.port);
     const segVal = state.formMaxSeg !== null ? state.formMaxSeg : String(s.logMaxSegMb);
@@ -658,6 +713,7 @@
       segMsg +
       '</div>' +
       '</div>' +
+      archGroupHtml(s) +
       updateGroupHtml(s) +
       '<p class="footnote">配置文件：<span class="path">' +
       esc(configPath) +
@@ -753,6 +809,16 @@
       s.logMaxSegMb,
       s.autoStart,
       s.autoReceive,
+      s.settings ? [s.settings.archiveEnabled, s.settings.archiveDays] : 0,
+      s.archive
+        ? [
+            s.archive.archivedFiles,
+            s.archive.savedBytes,
+            s.archive.lastScan,
+            s.archive.nextScan,
+            s.archive.enabled ? 1 : 0,
+          ]
+        : 0,
       s.outDir || '',
       s.paths ? s.paths.configPath : '',
       s.paths ? (s.paths.green ? 1 : 0) : 0,
@@ -1320,6 +1386,75 @@
       runApply();
     }
   }
+  async function toggleArchive() {
+    if (isBusy() || state.settingBusy || !snap()) return;
+    const next = !archiveEnabledCur();
+    state.settingBusy = true;
+    state.archiveEnabledOverride = next;
+    renderPop();
+    let ok = true,
+      err = '';
+    try {
+      await invoke('set_archive_enabled', { enabled: next });
+    } catch (e) {
+      ok = false;
+      err = String(e);
+    }
+    state.settingBusy = false;
+    state.archiveEnabledOverride = undefined;
+    await refresh(true);
+    renderPop();
+    if (ok)
+      toast(next ? '已开启自动归档：超龄文件压缩为 .gz' : '已关闭自动归档，已归档文件保留', 2600);
+    else toast('设置失败：' + err, 3200, 'warn');
+  }
+  async function applyArchiveDays() {
+    if (isBusy() || !snap()) return;
+    const raw = String(
+      state.formArchiveDays !== null ? state.formArchiveDays : snap().settings.archiveDays,
+    ).trim();
+    if (!/^\d+$/.test(raw)) {
+      state.archiveError = '请输入 1–3650 的整数（天）';
+      renderPop();
+      focusInput('in-archdays');
+      return;
+    }
+    const val = Number(raw);
+    if (val < 1 || val > 3650) {
+      state.archiveError = '请输入 1–3650 的整数（天）';
+      renderPop();
+      focusInput('in-archdays');
+      return;
+    }
+    if (val === snap().settings.archiveDays) {
+      state.formArchiveDays = null;
+      state.archiveError = '';
+      toast('天数未变化');
+      renderPop();
+      return;
+    }
+    state.formArchiveDays = null;
+    state.archiveError = '';
+    state.mutating = true;
+    let err = '';
+    try {
+      await invoke('set_archive_days', { days: val });
+    } catch (e) {
+      err = String(e);
+    } finally {
+      state.mutating = false;
+    }
+    if (err) {
+      state.archiveError = err;
+      state.view = 'settings';
+      renderPop();
+      focusInput('in-archdays');
+      return;
+    }
+    await refresh(true);
+    renderPop();
+    toast('归档天数已改为 ' + val + ' 天 · 运行中即时生效', 2500);
+  }
   function normPath(p, platform) {
     let x = String(p || '').trim();
     if (platform === 'windows') x = x.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
@@ -1489,8 +1624,10 @@
       else if (act === 'pick-dir') openPicker();
       else if (act === 'toggle-auto-start') toggleAutoStart();
       else if (act === 'toggle-auto-receive') toggleAutoReceive();
+      else if (act === 'toggle-archive') toggleArchive();
       else if (act === 'apply-port') applyPort();
       else if (act === 'apply-maxseg') applyMaxSeg();
+      else if (act === 'apply-archdays') applyArchiveDays();
       else if (act === 'dialog-cancel') cancelDialog();
       else if (act === 'dialog-confirm') confirmDialog();
       else if (act === 'check-update') checkUpdate();
@@ -1541,6 +1678,9 @@
       } else if (e.target.id === 'in-maxseg') {
         state.formMaxSeg = e.target.value;
         if (state.maxSegError) state.maxSegError = '';
+      } else if (e.target.id === 'in-archdays') {
+        state.formArchiveDays = e.target.value;
+        if (state.archiveError) state.archiveError = '';
       }
     });
     pop.addEventListener('keydown', (e) => {
@@ -1551,6 +1691,9 @@
       } else if (e.key === 'Enter' && e.target.id === 'in-maxseg') {
         e.preventDefault();
         applyMaxSeg();
+      } else if (e.key === 'Enter' && e.target.id === 'in-archdays') {
+        e.preventDefault();
+        applyArchiveDays();
       }
     });
     document.addEventListener('keydown', (e) => {
