@@ -27,7 +27,10 @@ export function customBodyRequested(args) {
 
 export function requireCustomBodyRelease(repoRoot, channel) {
   if (channel !== 'release') throw new Error('[mobile] custom-main 正文仅支持 release 通道');
-  const git = spawnSync('git', ['branch', '--show-current'], { cwd: repoRoot, encoding: 'utf8' });
+  const git = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
   if (git.status !== 0 || git.stdout.trim() !== 'main') {
     throw new Error('[mobile] custom-main 正文仅允许在 main 分支构建');
   }
