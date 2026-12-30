@@ -160,7 +160,7 @@ const TEAM_STALE_REASONS = new Set(['update_0013', 'ava_team_tips_011']);
  */
 
 /**
- * 归一化 uid 列表 → Set<string>（rolePool 是 uidlist `[{uid,name}]`，也接受裸字符串数组）。
+ * 归一化 uid 列表 → Set<string>（rolePool 是 dynlist uid 档 `[{uid,name,on}]`，也接受裸字符串数组）。
  * @param {*} raw 面板配置原值
  * @returns {Set<string>} 非空 uid 集合
  */
@@ -1364,7 +1364,7 @@ export class TeamEngine {
    *   报文实证实录：630 应答 data.playerInfo(JSON 串).username=昵称；7530 请求 {likeName}，
    *   应答 crossTreasureSearchTeamList.team[]（row.id/uid 为 Long，members/maxMembers/applied）；7522 {teamId:Long,op:1}。
    *   已知局限：likeName 是子串匹配，昵称含 emoji/空格时整串搜可能搜不到（真机手动也常剥字搜），故查无即跳过下一个成员。
-   * @param {object} cfg 模块配置（rolePool: uidlist `[{uid,name}]`）
+   * @param {object} cfg 模块配置（rolePool: dynlist uid 档 `[{uid,name,on}]`）
    * @returns {Promise<number>} 下一拍间隔
    */
   async #joinTeam(cfg) {

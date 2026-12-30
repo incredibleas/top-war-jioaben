@@ -173,6 +173,18 @@ export function channel(key, status, confidence, reason) {
 }
 
 /**
+ * 计划备注里是否已有「主城落兵空间」裁剪提示（多个训练渠道只提示一次）。
+ * @param {string[]} notes base.notes
+ * @returns {boolean}
+ */
+export function hasPlaceNote(notes) {
+  for (var i = 0; i < notes.length; i++) {
+    if (String(notes[i]).indexOf('主城落兵空间仅') === 0) return true;
+  }
+  return false;
+}
+
+/**
  * 展示聚合：把内部动作行按渠道合并成「一行一个渠道」。
  * 有任意可执行行的渠道只展示合计 take；让位渠道单列；全部不可用的渠道合并成一条未采用原因。
  * 顺序按 routes（有效设置顺序）排，派生渠道跟随其所属渠道的位置。
@@ -658,9 +670,10 @@ export function campsLeft(camps, spent) {
  * @param {number} need 剩余缺口
  * @param {number} [now] 服务器秒
  * @param {number|null} [freeBudget] 全局免费立即完成额度剩余（多轮渠道共享；null 取 camps.freeBuild）
+ * @param {number|null} [placeCap] 主城落兵空间剩余（多训练渠道共享；null=未知不设限）
  * @returns {{instant:object|null, item:object|null, gold:object|null, plain:object|null, emptyReason:string}|null}
  */
-export function trialCamps(camps, need, now, freeBudget) {
+export function trialCamps(camps, need, now, freeBudget, placeCap) {
   if (!camps || !camps.ready) return null;
   if (!camps.list || !camps.list.length) {
     return {
@@ -671,10 +684,21 @@ export function trialCamps(camps, need, now, freeBudget) {
       emptyReason: '无可产该规格的营地',
     };
   }
+  // 落兵空间闸门：训练单没有落点服务器必拒，试算先按全图可落格数裁剪总量
+  var placeLeft = placeCap == null ? null : Math.max(0, Math.floor(Number(placeCap) || 0));
+  if (placeLeft === 0) {
+    return {
+      instant: null,
+      item: null,
+      gold: null,
+      plain: null,
+      emptyReason: '主城落兵空间不足，无格可放',
+    };
+  }
   var nowSec = Number(now) || 0;
   var coin = camps.coin == null ? null : Number(camps.coin);
   var oil = camps.oil == null ? null : Number(camps.oil);
-  var remain = Math.max(0, need);
+  var remain = placeLeft == null ? Math.max(0, need) : Math.min(Math.max(0, need), placeLeft);
   var missingRes = false;
 
   // 免费立即完成：不占付费队列（队列满也能点），只受剩余全局额度/剩余缺口/资源限制

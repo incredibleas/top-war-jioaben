@@ -1,7 +1,7 @@
 /**
  * KVK 赛季 · 中立区采集（kvkGather）M3 实现。
  *
- * 状态区 4 行只读（目标区由引擎自动选址后回填）；设置区只有采集队伍行（kvkgather，行内含加速档位）。
+ * 状态区 4 行只读（目标区由引擎自动选址后回填）；设置区只有采集队伍行（dynlist 复杂档，行内含加速档位）。
  * 选区不再由用户勾选：运行期按「已开放 → 最高档 → 离自身最近」自动选一个中立区。
  * 生产发包含闸已打开（901 只读扫描 + 902/920 派兵）；902 只派坐标落在目标区多边形内的资源点，
  * 判不了（形态无几何/坐标不可读）一律不派；N 行配置最多 N 支在采（区内 GATHER_RESOURCE 行军占额度），
@@ -18,7 +18,9 @@ import { netApi } from '../../../core/net.js';
 import { march } from '../../../core/march.js';
 import { Battle } from '../../../core/battle.js';
 import * as map from '../../../core/map.js';
-import { KVK_GATHER_LIVE_READY } from './constants.js';
+import { GATHER_TYPES, typesSummary } from '../../../core/kvk-gather-meta.js';
+import { presetLabel } from '../../../core/preset-label.js';
+import { KVK_GATHER_LIVE_READY, TEAM_MIN, TEAM_MAX, MAX_ROWS } from './constants.js';
 import * as logic from './logic.js';
 import { KvkGatherEngine } from './engine.js';
 
@@ -129,6 +131,62 @@ function pause() {
   }
 }
 
+/** 加速档位（值 = 目标缩短秒数；0 = 不加速、不发 920）。迁自旧 kvkgather 字段类型，2026-12-30 添加器统一 */
+const SPEED_OPTS = [
+  { value: 0, label: '不加速' },
+  { value: 5, label: '5 秒' },
+  { value: 15, label: '15 秒' },
+  { value: 30, label: '30 秒' },
+  { value: 60, label: '1 分钟' },
+];
+
+function speedLabelOf(v) {
+  const n = Number(v) > 0 ? Math.floor(Number(v)) : 0;
+  const hit = SPEED_OPTS.find((o) => o.value === n);
+  return hit ? hit.label : n + ' 秒';
+}
+
+/** 预设候选：1–8 战斗 / 9–16 采集整表互斥，占用置灰防呆（替代旧「等价交换」，口径同 autoFarm 下田规则） */
+function gatherTeamOptions(_c, q) {
+  const arr = (q && q.arr) || [];
+  const idx = q && typeof q.idx === 'number' ? q.idx : -1;
+  const used = {};
+  arr.forEach((r, i) => {
+    if (i !== idx) used[Number(r && r.team) | 0] = true;
+  });
+  const out = [];
+  for (let t = TEAM_MIN; t <= TEAM_MAX; t++) {
+    out.push(
+      used[t]
+        ? { value: t, label: presetLabel(t), dis: true, title: '已被其它队伍占用，先释放或换一支' }
+        : { value: t, label: presetLabel(t) },
+    );
+  }
+  return out;
+}
+
+/** 行摘要：名 = 预设名，值 = 资源短名串联 · 加速档 */
+function gatherRowSummary(row) {
+  const team = Number(row && row.team) || 0;
+  return {
+    name: team ? presetLabel(team) : '未选预设',
+    val:
+      typesSummary(Array.isArray(row && row.types) ? row.types : []) +
+      ' · ' +
+      speedLabelOf(row && row.speed),
+  };
+}
+
+/** 新行默认：优先首个空闲采集预设（9–16），再战斗（1–8）——口径同旧 kvkgather 加行 */
+function gatherNewRule(c) {
+  const list = Array.isArray(c && c.rows) ? c.rows : [];
+  const used = new Set(list.map((r) => Number(r && r.team) || 0));
+  let free = 0;
+  for (let t = 9; t <= TEAM_MAX && !free; t++) if (!used.has(t)) free = t;
+  for (let t = TEAM_MIN; t < 9 && !free; t++) if (!used.has(t)) free = t;
+  return { team: free || 9, types: [], speed: 0 };
+}
+
 function buildFields() {
   return [
     {
@@ -170,7 +228,19 @@ function buildFields() {
     {
       key: 'rows',
       label: '采集队伍',
-      type: 'kvkgather',
+      type: 'dynlist',
+      // 复杂档（2026-12-30 由旧 kvkgather 行编辑器迁统一添加器）：行=「预设名 | 资源串 · 加速档」+ ✎ 弹层表单；
+      // 存储形状与旧档同形 {team,types,speed}，零迁移；引擎 normalizeRows 兜底不变
+      addNoun: '队伍',
+      max: MAX_ROWS,
+      form: [
+        { key: 'team', label: '预设队伍', kind: 'select', options: gatherTeamOptions },
+        { key: 'types', label: '资源类型', kind: 'multichips', options: GATHER_TYPES },
+        { key: 'speed', label: '加速档位', kind: 'select', options: SPEED_OPTS },
+      ],
+      summary: gatherRowSummary,
+      newRule: gatherNewRule,
+      hint: '预设 1–8 战斗 / 9–16 采集；一行最多一队在采，资源类型全不选 = 该行不派兵。',
     },
   ];
 }
@@ -182,6 +252,7 @@ reactor.register({
   symbols: [],
   kinds: ['kvk'],
   places: ['base', 'world'],
+  offInCombat: true,
   available: function () {
     return kvk.isKVK() ? true : { ok: false, reason: 'KVK 赛季未开启' };
   },

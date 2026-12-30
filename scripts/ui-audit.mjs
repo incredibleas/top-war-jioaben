@@ -113,10 +113,10 @@ const LANDSCAPE_VIEWPORTS = [
 const PROBE_NAME = '__shell__';
 const PROBE_FIXTURE =
   '<div class="pc-grid">' +
-  '<label class="pc-cell"><span class="pc-clabel">自动领取邮件</span><input type="checkbox" class="pc-en" checked></label>' +
-  '<label class="pc-cell"><span class="pc-clabel">自动领取战备补给</span><input type="checkbox" class="pc-en"></label>' +
+  '<div class="pc-cell"><label class="pc-clabel" for="probe-en-1">自动领取邮件</label><input type="checkbox" class="pc-en" id="probe-en-1" checked></div>' +
+  '<div class="pc-cell"><label class="pc-clabel" for="probe-en-2">自动领取战备补给</label><input type="checkbox" class="pc-en" id="probe-en-2"></div>' +
   '</div>' +
-  '<label class="pc-row"><span>数量</span><input type="number" value="3"></label>';
+  '<div class="pc-row"><label class="pc-rlab" for="probe-num">数量</label><input type="number" id="probe-num" value="3"></div>';
 
 function extractTitlebar(html) {
   const tb = extractBalancedDiv(html, '<div class="pc-titlebar">', '标题栏');

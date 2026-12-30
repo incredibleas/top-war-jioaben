@@ -375,7 +375,7 @@ function normNums(v) {
 }
 
 /**
- * UID 数组归一：面板 uidlist 存的是 [{uid,name}]，这里压成去空去重的字符串名单
+ * UID 数组归一：面板 dynlist uid 档存的是 [{uid,name}]，这里压成去空去重的字符串名单
  * @param {*} v 原值（对象数组 / 字符串数组 / 标量）
  * @returns {string[]} 名单
  */
@@ -1571,13 +1571,12 @@ reactor.register({
     {
       key: 'uids',
       label: '指定玩家名单',
-      type: 'uidlist',
+      type: 'dynlist',
       max: 20,
       section: '培育对象',
-      itemLabel: '玩家',
-      placeholder: '请输入玩家UID',
       hint: '拜访与同意申请都只在这份名单内；名单内等概率随机一个空着的家',
       showIf: isSpecify,
+      uidItem: '玩家',
     },
     {
       key: 'agreeList',

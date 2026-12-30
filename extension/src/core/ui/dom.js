@@ -34,6 +34,17 @@ export function fieldBox(cls, fid, key, inner) {
 }
 
 /**
+ * 字段控件的 DOM id（行标题 label for= 关联用）：fid+key 拼唯一 id，过滤非标识符字符防选择器注入。
+ * 热区收窄配套：整行不再是 label，只有「标题 + 控件本身」可点。
+ * @param {string} fid 功能 id
+ * @param {string} key 字段 key
+ * @returns {string}
+ */
+export function fieldDomId(fid, key) {
+  return `pc-${String(fid).replace(/[^A-Za-z0-9_-]/g, '')}-${String(key).replace(/[^A-Za-z0-9_-]/g, '')}`;
+}
+
+/**
  * 字符串载荷尝试 JSON.parse；非串或失败原样返回
  * @param {*} s 原值
  * @returns {*} 解析结果
@@ -112,4 +123,24 @@ export function findFieldOwner(f, key) {
     }
   }
   return null;
+}
+
+/**
+ * 屏幕阅读器播报（批次D-10）：向面板根的稳定空 `role=status` 区写入文本，加/删/落位等非聚焦变化即时播报。
+ * 惰性在 panel 上挂一个常驻 `.pc-sr-live` 区（空区先渲染，文本更新才可靠播报；role=status 自带 polite）。
+ * @param {HTMLElement|null} el 触发元素（沿祖先找 .pc-panel）
+ * @param {string} text 播报内容
+ */
+export function srAnnounce(el, text) {
+  const panel = el && el.closest ? el.closest('.pc-panel') : null;
+  if (!panel) return;
+  let live = panel.querySelector('.pc-sr-live');
+  if (!live) {
+    live = panel.ownerDocument.createElement('div');
+    live.className = 'pc-sr-live';
+    live.setAttribute('role', 'status');
+    panel.appendChild(live);
+  }
+  live.textContent = '';
+  live.textContent = text;
 }

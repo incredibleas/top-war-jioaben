@@ -17,7 +17,7 @@ import { CHANNEL_NAME } from '../constants.js';
 import { SHELL_REMIND } from '../shell-remind.js';
 import { hostKind, dashcamAvailable } from '../host.js';
 import { runSource, updateSnapshot } from '../update-client.js';
-import { escAttr, findFieldDescriptor } from './dom.js';
+import { escAttr, fieldDomId, findFieldDescriptor } from './dom.js';
 import { LOG_LEVELS, LOG_LEVEL_LABELS, normalizeLogLevel } from '../log-level.js';
 import { cardHead, buildFieldsHTML, refreshFieldBox } from './fields.js';
 import { getTypeModule, assembleTypeModules, syncTypeModules } from './field-types/index.js';
@@ -81,6 +81,8 @@ export function buildDiamondStatus(d) {
  * 一个分组下的字段全被隐藏时，其 .pc-fsec 小标题一起收起；可折叠子分组的字段包在 .pc-fsec-body 里，
  * 不是标题的弟弟元素，故保守当「有内容」不收标题。
  * showIf 抛错按**可见**处理：宁可多显一行，也静默不掉用户能改的字段。
+ * 顺带回写可折叠头摘要（fd.secSummary，data-secsum 标记）：摘要文本在 buildFieldsHTML 一次性渲染，
+ *   不随 cfg 变更自更新，借本函数的同一触发时机（change 委托/刷新一拍/展开补核）就地刷新。
  * @param {Element} root 扫描范围（整个面板）
  */
 export function refreshFieldVisibility(root) {
@@ -122,6 +124,22 @@ export function refreshFieldVisibility(root) {
     }
     head.hidden = !visible;
   });
+  // 折叠头摘要随当前 cfg 回写（开/关、计数）：抛错保持原文案不动，不把摘要刷成空迷惑用户
+  root.querySelectorAll('[data-secsum]').forEach((el) => {
+    const f = findFeature(el.dataset.secsumfid);
+    if (!f) return;
+    const fd = f.fields.find(
+      (x) => x.section === el.dataset.secsum && typeof x.secSummary === 'function',
+    );
+    if (!fd) return;
+    let s;
+    try {
+      s = String(fd.secSummary(configs[f.id], f.id) || '');
+    } catch (e) {
+      return;
+    }
+    if (el.textContent !== s) el.textContent = s;
+  });
 }
 
 /**
@@ -142,7 +160,8 @@ function renderGroupCard(node, open = false) {
       const c = configs[ch.id] || { enabled: false };
       const f = findFeature(ch.id);
       const label = ch.label || (f && f.label) || ch.id;
-      const lab = `<span class="pc-clabel" title="${escAttr(label)}">${label}</span>`;
+      const enId = fieldDomId(ch.id, 'en');
+      const lab = `<label class="pc-clabel" for="${enId}" title="${escAttr(label)}">${label}</label>`;
       // inlineStatus: 将第一个 text 字段的值内联到勾选行
       if (ch.inlineStatus && f && f.fields && f.fields.length) {
         const fd = f.fields.find((x) => x.type === 'text');
@@ -155,14 +174,14 @@ function renderGroupCard(node, open = false) {
           }
         }
         return (
-          `<label class="pc-cell">${lab}` +
+          `<div class="pc-cell">${lab}` +
           `<span class="pc-fval" data-fid="${ch.id}" data-fkey="${fd ? fd.key : ''}" title="${escAttr(val)}">${val}</span>` +
-          `<input type="checkbox" class="pc-en" data-id="${ch.id}" ${c.enabled ? 'checked' : ''}></label>`
+          `<input type="checkbox" class="pc-en" id="${enId}" data-id="${ch.id}" ${c.enabled ? 'checked' : ''}></div>`
         );
       }
       const cell =
-        `<label class="pc-cell">${lab}` +
-        `<input type="checkbox" class="pc-en" data-id="${ch.id}" ${c.enabled ? 'checked' : ''}></label>`;
+        `<div class="pc-cell">${lab}` +
+        `<input type="checkbox" class="pc-en" id="${enId}" data-id="${ch.id}" ${c.enabled ? 'checked' : ''}></div>`;
       // 组内子项一般只出 checkbox；若个别子项声明了 showFields，则紧随其勾选行展开该功能的详细字段（通用备用能力），
       //   number/checkbox 控件由 wirePanel 的全局面板委托统一接好（按 data-id 定位功能），无需在此单独绑定。
       //   含子字段的格子跨两列（.pc-cellwide），避免详细字段被网格切成半宽。
@@ -631,9 +650,9 @@ export function updateSysBody(s, r, view = 'main') {
       `${fmtCheckedAt(s.checkedAt)}${s.lastErr ? ' · 失败：' + s.lastErr : ''}`,
       s.lastErr || '',
     ) +
-    `<label class="pc-row"><span>自动检查更新</span><input type="checkbox" class="pc-fchk pc-upd-auto"${
+    `<div class="pc-row"><label class="pc-rlab" for="pcUpdAuto">自动检查更新</label><input type="checkbox" id="pcUpdAuto" class="pc-fchk pc-upd-auto"${
       s.autoCheck === false ? '' : ' checked'
-    }></label>` +
+    }></div>` +
     '<div class="pc-upd-btns">' +
     (shellUpd
       ? `<button class="pc-btn pc-upd-shell" type="button">下载新壳 v${escAttr(shellUpd.ver)}</button>`
@@ -861,13 +880,13 @@ function chatCard() {
     `<div class="pc-msel-panel" role="group" aria-label="快捷切换栏频道" hidden>${opts}</div>` +
     `</div>` +
     `</div>` +
-    `<label class="pc-row"><span>时间戳格式</span>` +
+    `<div class="pc-row"><label class="pc-rlab" for="chatTimeFmt">时间戳格式</label>` +
     `<select class="pc-fsel ms-chatsel" id="chatTimeFmt" aria-label="消息时间戳显示格式" title="消息时间戳格式">` +
     `<option value="none"${fmt === 'none' ? ' selected' : ''}>不显示</option>` +
     `<option value="time"${fmt === 'time' ? ' selected' : ''}>仅时间</option>` +
     `<option value="datetime"${fmt === 'datetime' ? ' selected' : ''}>日期时间</option>` +
     `</select>` +
-    `</label>` +
+    `</div>` +
     `<div class="pc-fnote" id="chatTimeHint">${escAttr(CHAT_TIME_HINTS[fmt] || CHAT_TIME_HINTS.none)}</div>`;
   return (
     `<div class="pc-sec ms-chatcard" data-fid="chatWindow">` +
@@ -911,10 +930,10 @@ function dashcamCard() {
     `<div class="ms-dashfn-row">` +
     `<div class="ms-dashfn-main"><span class="ms-dashfn-title">实时上报</span><span class="ms-dashfn-hint">上送系统日志并录制报文到本机 127.0.0.1（由卡片右上角开关控制）</span></div>` +
     `</div>` +
-    `<label class="ms-portrow${portDisabled ? ' ' + CLS_DISABLED : ''}">` +
-    `<span>端口</span>` +
+    `<div class="ms-portrow${portDisabled ? ' ' + CLS_DISABLED : ''}">` +
+    `<label class="pc-rlab" for="pc-dash-port">端口</label>` +
     `<input type="number" class="ms-portin" id="pc-dash-port" data-id="dashcam" data-key="port" min="1" max="65535" step="1" value="${escAttr(port)}" inputmode="numeric" aria-label="实时上报端口" title="本机 dashcam 端口（1-65535，默认 7391）"${portDisabled ? ' disabled' : ''}>` +
-    `</label>` +
+    `</div>` +
     `</div>`;
   const systemSection =
     `<div class="ms-dashsec" data-dash-sec="system">` +
@@ -1154,7 +1173,7 @@ export function rerenderFeatureCard(root, fid, rewire) {
     rewire(body);
   } else {
     // 兜底：没给 rewire 时只装配有状态清单/标量 UID（注册表 assemble 钩子），无状态控件靠面板级委托
-    assembleTypeModules(body, assembleCtx);
+    assembleTypeModules(body, assembleCtxBound);
   }
   refreshFieldVisibility(card); // 条件字段显隐随新行集重算
   refreshTexts(card);
@@ -1354,7 +1373,7 @@ export function syncControls(panel) {
     });
   // 有状态控件回写（T5 终态，注册表 sync 钩子）：好友/优先级/物品三清单整块重刷 + 重绑（sync=mount*），
   //   标量 UID 行只回显示态名字/UID（__pcUidRefresh，输入态下不打断编辑、绝不重绑）。四者 DOM 集互斥，序无关。
-  syncTypeModules(panel, assembleCtx);
+  syncTypeModules(panel, assembleCtxBound);
   refreshTexts(panel);
   syncCustomControls(panel);
   refreshTreeCounts(panel); // 配置整块补载后 TAB/组卡片计数跟着刷新（组闸门槛、enabled 都可能已变）
@@ -1378,4 +1397,15 @@ export function syncFeatureChecks(sec) {
     const c = configs[cb.dataset.id];
     if (c) cb.checked = !!c.enabled;
   });
+}
+
+/**
+ * 装配级 ctx 工厂（assembleCtx + syncChecks）：fd.onAdd 等 feat 回调按事件级 ctx 形状编写
+ * （加行即关总开关要回写卡片勾选），装配/回写路径必须同样供给，否则回调当场 TypeError
+ * 并吞掉 dynlist saveDraft 的关弹层+落盘收尾（表现为「＋添加队伍」点了没反应）。
+ * @param {Element} box 带 data-id 的字段容器
+ * @returns {object|null} 装配级 ctx（无法解析时 null）
+ */
+export function assembleCtxBound(box) {
+  return assembleCtx(box, { syncChecks: (sec) => syncFeatureChecks(sec) });
 }

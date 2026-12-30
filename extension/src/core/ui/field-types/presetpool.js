@@ -39,7 +39,7 @@ function presetPoolInnerHTML(list, fd) {
       return (
         `<div class="pc-pprow" data-idx="${i}">` +
         `<span class="pc-ppslot" title="打野队列顺序">打野队列${i + 1}</span>` +
-        `<select class="pc-ppsel" title="该位的战斗预设">${opts}</select>` +
+        `<select class="pc-ppsel" title="该位的战斗预设" aria-label="打野队列${i + 1}的战斗预设">${opts}</select>` +
         `<button class="pc-ppdel" type="button" title="移出战斗预设池" aria-label="移出打野队列${i + 1}">×</button>` +
         `</div>`
       );

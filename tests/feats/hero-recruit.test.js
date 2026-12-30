@@ -173,7 +173,14 @@ test('自动用券：六档券余额、改目标补差、重启/换号/日切、
     value: { locks: { request: async (_name, _options, cb) => cb(lockAvailable ? {} : null) } },
   });
   const realSetTimeout = globalThis.setTimeout;
-  t.mock.method(globalThis, 'setTimeout', (...args) => realSetTimeout(...args).unref());
+  // 862 相邻发包限速 260ms：测试里用微任务快进，避免每个 tick 实际等待；其余定时器保持真实时间并 unref。
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms > 0 && ms <= 500) {
+      queueMicrotask(() => fn(...args));
+      return { unref() {}, ref() {} };
+    }
+    return realSetTimeout(fn, ms, ...args).unref();
+  });
   t.after(() => {
     alive = false;
     spec.pause();
@@ -409,13 +416,16 @@ test('英雄招募数字输入按 3 列和 4 列排列，周计划网格保留�
   t.after(() => delete configs[spec.id]);
 
   const html = buildFieldsHTML(spec.id, spec);
-  const grids = [
-    ...html.matchAll(/<div class="pc-number-grid" style="--pc-number-cols:(\d)">(.*?)<\/div>/g),
-  ];
+  const grids = [...html.matchAll(/<div class="pc-number-grid" style="--pc-number-cols:(\d)">/g)];
+  assert.equal(grids.length, 2);
+  const keysOf = (chunk) =>
+    Array.from(chunk.matchAll(/<input type="number"[^>]*data-key="([^"]+)"/g), ([, key]) => key);
   assert.deepEqual(
-    grids.map(([, columns, rows]) => [
+    grids.map(([, columns], i) => [
       columns,
-      ...Array.from(rows.matchAll(/data-key="([^"]+)"/g), ([, key]) => key),
+      ...keysOf(
+        html.slice(grids[i].index, i + 1 < grids.length ? grids[i + 1].index : html.length),
+      ),
     ]),
     [
       [

@@ -1393,14 +1393,14 @@ reactor.register({
     },
     {
       key: 'teamUids',
-      type: 'uidlist',
+      type: 'dynlist',
       label: '组队 UID 清单',
       section: '自动组队',
       showIf: isV1Now,
-      itemCheck: true,
-      itemLabel: '玩家',
+      rowCheck: true,
       max: 10,
       hint: '同一份清单随模式切换含义：队长模式只审批勾选队员；队员模式只申请勾选队长的队伍。未勾选不会审批或申请。队长模式清单为空=自己开车，自动建队/派兵/出发但不审批任何人。',
+      uidItem: '玩家',
     },
     {
       key: 'teamAutoMarch',
@@ -1483,13 +1483,24 @@ reactor.register({
     },
     {
       key: 'buffEffects',
-      type: 'multiopts',
+      type: 'dynlist',
       label: '增益选项',
+      addNoun: '增益',
       section: '增益井 buff',
-      stack: true,
-      maxSelect: BUFF_SLOT_MAX,
-      options: buildBuffOptions,
-      hint: '空=六类全要；三槽不装同类、更强自动替换，每轮最多装一枚。仅队长生效。',
+      max: BUFF_SLOT_MAX,
+      all: function () {
+        return buildBuffOptions().map(function (o) {
+          return o.value;
+        });
+      },
+      resolve: function (v) {
+        var opts = buildBuffOptions();
+        for (var i = 0; i < opts.length; i++) {
+          if (String(opts[i].value) === String(v)) return [{ name: opts[i].label }];
+        }
+        return null;
+      },
+      hint: '空=六类全要；最多选 3 类，三槽不装同类、更强自动替换，每轮最多装一枚。仅队长生效。',
     },
     {
       key: 'autoStrongBait',
@@ -1528,7 +1539,7 @@ reactor.register({
     {
       key: 'driveEnabled',
       type: 'checkbox',
-      label: '自动驾驶（异能井/商店/BOSS）',
+      label: '自动驾驶',
       section: '自动驾驶',
       showIf: driveLeaderVisible,
       hint: '默认关（风险最高）：开启后自动驾驶统一决定去向——受击逃营帐、BOSS 窗上平台、缺料去商店、空闲巡航资源/掉落箱。仅队长生效（以游戏内队伍队长为准）。',

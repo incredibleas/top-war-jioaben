@@ -844,6 +844,41 @@ test('引擎：无空名额时按开关撤 1 条普通田', async () => {
   assert.equal(off.engine.getReason(), 'no-free-slot');
 });
 
+test('UI：方舟队列 dynlist 描述符——单兵(0)不互斥/战斗占用置灰/越界回显/摘要与新行', () => {
+  const fd = specOf().fields.find((f) => f.key === 'rows');
+  assert.equal(fd.addNoun, '队伍');
+  assert.equal(fd.max, 8);
+  assert.deepEqual(
+    fd.form.map((f) => [f.key, f.kind]),
+    [
+      ['preset', 'select'],
+      ['arks', 'multichips'],
+    ],
+  );
+  const arr = [
+    { preset: 1, arks: [1] },
+    { preset: 0, arks: [2] },
+  ];
+  const opts0 = fd.form[0].options({}, { arr, idx: 0, draft: arr[0] });
+  assert.equal(opts0.length, 9);
+  assert.equal(opts0[0].label, '单兵');
+  assert.ok(!opts0[0].dis, '单兵(0) 不占互斥，任何行可选');
+  assert.ok(!opts0[1].dis, '本行已占的战斗1 不置灰（可保持）');
+  const opts1 = fd.form[0].options({}, { arr, idx: 1, draft: arr[1] });
+  const byP = Object.fromEntries(opts1.map((o) => [o.value, o]));
+  assert.equal(byP[1].dis, true, '战斗1 被首行占用 → 编辑其它行时置灰防呆');
+  assert.match(byP[1].title, /已被其它队伍占用/);
+  // 越界序号回显：草稿含 10 号（表未就绪/换形态）不静默丢设置
+  const chips = fd.form[1].options({}, { arr, idx: 0, draft: { arks: [2, 10] } });
+  assert.deepEqual(chips.map((o) => o.value).slice(-2), [2, 10]);
+  assert.equal(chips.find((o) => o.value === 10).label, '10号');
+  // 摘要口径：名=预设名（0=单兵），值=未指定/前3个/全部 N 座
+  assert.equal(fd.summary({ preset: 0, arks: [] }, {}).name, '单兵');
+  assert.equal(fd.summary({ preset: 1, arks: [] }, {}).val, '未指定');
+  assert.equal(fd.summary({ preset: 1, arks: [2, 5] }, {}).val, '2号/5号');
+  assert.deepEqual(fd.newRule(), { preset: 0, arks: [] });
+});
+
 test('descriptor：4 行状态 + 位置图/轮换/队列/撤田字段且 id/存储键稳定', () => {
   const spec = specOf();
   assert.ok(spec);
@@ -884,7 +919,8 @@ test('descriptor：4 行状态 + 位置图/轮换/队列/撤田字段且 id/存�
     byKey.rotation.options.map((o) => o.value),
     ['onReturn', 'perRound'],
   );
-  assert.equal(byKey.rows.type, 'kvkark');
+  // 方舟队列已迁 dynlist 统一添加器（2026-12-30，旧 kvkark 行编辑器退役）
+  assert.equal(byKey.rows.type, 'dynlist');
   assert.equal(byKey.recallFarm.type, 'checkbox');
   assert.equal(spec.available().ok, false);
   assert.equal(typeof spec.available().reason, 'string');

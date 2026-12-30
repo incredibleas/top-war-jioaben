@@ -768,3 +768,17 @@ test('源码闸：configure 记录表就绪态，cyclePass/burst 在表恢复时
     /noteRowsRecovery\(\)/,
   );
 });
+
+// ── pickMode（动态添加）语义：未添加 = 不抢 ──────────────────────────
+test('pickMode 语义：表可读时未登记商品键实体化为 on:false（不再默认全买）', () => {
+  l10n.tableRows = () => [
+    { id: '1', item_id: 820001, item_num: 1, need_gold: 100, buy_limit: 2, buy_limit_all: 40 },
+    { id: '2', item_id: 820002, item_num: 3, need_gold: 60, buy_limit: 1, buy_limit_all: 30 },
+  ];
+  const out = normalizeCfg({
+    goods: { i820001x1: { on: 1, max: 2 } },
+    goodsOrder: ['i820001x1'],
+  });
+  assert.deepEqual(out.goods['i820001x1'], { on: true, max: 2 }, '已添加商品照常参与');
+  assert.equal(out.goods['i820002x3'].on, false, '未添加 = 不抢（旧「未登记=默认 on」已反转）');
+});

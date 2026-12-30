@@ -119,6 +119,17 @@ function freshCtl() {
   return state.ctl;
 }
 
+/** 服务器下发的真实采集编队槽位（VIP10 账号形态） */
+function serverSlot(id) {
+  const n = id || 0;
+  return {
+    icon: n,
+    _Armys: [{ ArmyId: 888000 + n, Pos: 0, Num: 5 }],
+    _HeroIds: [n],
+    _extraArmy: [],
+  };
+}
+
 test('gatherPreset.isOpen：默认门控关（军级不足），open() 后为真，restore 后复原', () => {
   freshCtl();
   assert.equal(gatherPreset.isOpen(), false);
@@ -193,32 +204,90 @@ test('gatherPreset.interceptSave：type=1 走旁路不发服务器，type=0 原�
   assert.equal(ctl.saved.length, 2, '还原后回到游戏原方法');
 });
 
-test('gatherPreset.applyLocal：整表替换采集列表', () => {
+test('gatherPreset.applyLocal：按索引合并，不截断服务器列表、null 槽位不动', () => {
   const ctl = freshCtl();
-  gatherPreset.inject();
-  const slot = {
+  // 服务器已下发 8 槽真实编队（VIP10 账号形态）
+  const list = ctl._gatherPresetMarchData._MarchList;
+  for (let i = 0; i < 8; i++) {
+    list.push({
+      icon: i,
+      _Armys: [{ ArmyId: 900000 + i, Pos: 0, Num: 5 }],
+      _HeroIds: [i],
+      _extraArmy: [],
+    });
+  }
+  const hosted = {
     icon: 2,
     _Armys: [{ ArmyId: 202, Pos: 1, Num: 9 }],
     _HeroIds: [11],
     _extraArmy: [],
   };
-  const ok = gatherPreset.applyLocal([slot, slot, slot]);
+  const ok = gatherPreset.applyLocal([null, hosted, null]);
   assert.equal(ok, true);
-  assert.equal(ctl._gatherPresetMarchData._MarchList.length, 3);
-  assert.equal(ctl._gatherPresetMarchData._MarchList[1]._HeroIds[0], 11);
+  assert.equal(list.length, 8, '列表长度不得被本地表截断');
+  assert.equal(list[0]._Armys[0].ArmyId, 900000, 'null 槽位保留服务器内容');
+  assert.equal(list[1]._Armys[0].ArmyId, 202, '托管槽位按索引覆盖');
+  assert.equal(list[1]._HeroIds[0], 11);
+  assert.equal(list[7]._Armys[0].ArmyId, 900007, '未托管槽位原样保留');
+  assert.ok(
+    list.every((it) => it && typeof it === 'object'),
+    '列表不得出现 null',
+  );
 });
 
-test('gatherPreset.applyLocal：null 槽位以空槽对象填充（列表不得含 null）', () => {
+test('gatherPreset.applyLocal：托管槽位超出当前列表长度时补空槽再写入', () => {
+  const ctl = freshCtl();
+  gatherPreset.applyLocal([
+    null,
+    null,
+    { icon: 0, _Armys: [{ ArmyId: 1, Pos: 0, Num: 1 }], _HeroIds: [], _extraArmy: [] },
+  ]);
+  const list = ctl._gatherPresetMarchData._MarchList;
+  assert.equal(list.length, 3);
+  assert.deepEqual(list[0].Armys, [], '前置空槽补齐为空槽对象');
+  assert.equal(list[2]._Armys[0].ArmyId, 1);
+});
+
+test('gatherPreset.nativeOpen：门控关为假；补丁后仍读原值；军级≥10 为真', () => {
+  freshCtl();
+  assert.equal(gatherPreset.nativeOpen(), false);
+  const r = gatherPreset.open();
+  assert.equal(r.ok, true);
+  assert.equal(gatherPreset.nativeOpen(), false, '补丁不改变原生真值读取');
+  r.restore();
+  const vip = freshCtl();
+  vip._vipLevel = 15;
+  assert.equal(gatherPreset.nativeOpen(), true);
+  const r2 = gatherPreset.open();
+  assert.equal(gatherPreset.nativeOpen(), true, '高军级补丁后真值仍为真');
+  r2.restore();
+  assert.equal(gatherPreset.nativeOpen(), true);
+});
+
+test('gatherPreset.nativeOpen：getter 缺失（版本形态漂移）fail-safe 返回 true', () => {
+  freshCtl();
+  const proto = Object.getPrototypeOf(state.ctl);
+  const d = Object.getOwnPropertyDescriptor(proto, 'gatherPresetMarchOpen');
+  delete proto.gatherPresetMarchOpen;
+  assert.equal(gatherPreset.nativeOpen(), true);
+  Object.defineProperty(proto, 'gatherPresetMarchOpen', d);
+  assert.equal(gatherPreset.nativeOpen(), false);
+});
+
+test('gatherPreset.applyServer：整表还原快照（含阵型两表）', () => {
   const ctl = freshCtl();
   gatherPreset.inject();
-  gatherPreset.applyLocal([null, null]);
-  const list = ctl._gatherPresetMarchData._MarchList;
-  assert.equal(list.length, 2);
-  for (const it of list) {
-    assert.ok(it && typeof it === 'object');
-    assert.deepEqual(it.Armys, []);
-    assert.deepEqual(it.HeroIds, []);
-  }
+  gatherPreset.setFormation(0, 1, 1003);
+  const snapList = ctl._gatherPresetMarchData._MarchList.slice();
+  const snapForms = gatherPreset.formations();
+  gatherPreset.applyLocal([gatherPreset.slotFromStored(saveBody())]);
+  gatherPreset.setFormation(0, 0, 0);
+  assert.equal(gatherPreset.applyServer(snapList, snapForms), true);
+  const d = ctl._gatherPresetMarchData;
+  assert.equal(d._MarchList.length, 8);
+  assert.equal(d._MarchList[0]._Armys.length, 0, '托管槽被快照覆盖回原槽');
+  assert.equal(d._formationList[0], 1);
+  assert.equal(d._formationV2List[0], 1003);
 });
 
 test('gatherPreset.interceptUseGather：开关本地生效、不发服务器、回调与原还原', () => {
@@ -508,6 +577,86 @@ test('feat：服务器推送重置列表后 tick 按指纹漂移重放本地编�
   assert.equal(ctl._gatherPresetMarchData._formationList[0], 1);
   assert.equal(ctl._gatherPresetMarchData._formationV2List[0], 1003);
   assert.equal(ctl.useGatherMarch, 1);
+});
+
+test('feat：原生门控开放（军级≥10）时整组退位：不打补丁、不拦截、不回放', async () => {
+  store.clear();
+  store.set('gatherPreset.local', { slots: [saveBody()], useGather: 1, savedAt: 1 });
+  const ctl = freshCtl();
+  ctl._vipLevel = 15;
+  gatherPreset.open().restore(); // 清掉前序用例残留在共享原型上的补丁
+  feat.resetForTest();
+  feat.setAliveForTest(true);
+  await feat.loadLocalForTest();
+  feat.tickForTest();
+  const proto = Object.getPrototypeOf(ctl);
+  const d = Object.getOwnPropertyDescriptor(proto, 'gatherPresetMarchOpen');
+  assert.equal(d.get.__pccPatched, undefined, '原生开放不打页签补丁');
+  assert.equal(ctl.requestSavePresetMarchData.__pccGatherIntercept, undefined, '不装保存拦截');
+  assert.equal(ctl.requesetUseGatherMarch.__pccGatherUseIntercept, undefined, '不装开关拦截');
+  assert.equal(ctl.requestSavePreMarchIcon.__pccGatherIconIntercept, undefined, '不装图标拦截');
+  assert.equal(ctl._gatherPresetMarchData._MarchList.length, 0, '本地托管数据不得回放进游戏');
+  assert.equal(ctl.useGatherMarch, 0, '开关本地值不得覆写服务器值');
+  assert.equal(feat.ensureHostingForTest(), false);
+});
+
+test('feat：托管中门控开放 → tick 退位，内存还原为服务器推送原表', async () => {
+  store.clear();
+  store.set('gatherPreset.local', { slots: [saveBody()], savedAt: 1 });
+  const ctl = freshCtl();
+  feat.resetForTest();
+  feat.setAliveForTest(true);
+  await feat.loadLocalForTest();
+  feat.tickForTest(); // 托管开始：记空表快照，回放本地槽 0
+  assert.equal(ctl._gatherPresetMarchData._MarchList[0]._Armys[0].ArmyId, 903103, '托管生效');
+  // 服务器在托管后推送真实编队 → drift tick 先把快照换成推送内容再重放本地
+  ctl._gatherPresetMarchData._MarchList = [serverSlot(1)];
+  feat.tickForTest();
+  // 升到军级 15 → 退位：卸钩子 + 还原快照
+  ctl._vipLevel = 15;
+  feat.tickForTest();
+  const list = ctl._gatherPresetMarchData._MarchList;
+  assert.equal(feat.ensureHostingForTest(), false, '退位后维持退位态');
+  const proto = Object.getPrototypeOf(ctl);
+  assert.equal(
+    Object.getOwnPropertyDescriptor(proto, 'gatherPresetMarchOpen').get.__pccPatched,
+    undefined,
+    '页签补丁卸除',
+  );
+  assert.equal(ctl.requestSavePresetMarchData.__pccGatherIntercept, undefined, '保存拦截卸除');
+  assert.equal(list[0]._Armys[0].ArmyId, 888001, '内存回到服务器推送的原表');
+});
+
+test('feat：控制器实例重建后 tick 在新实例上重装拦截（实例身份自检）', async () => {
+  store.clear();
+  const a = freshCtl();
+  feat.resetForTest();
+  feat.setAliveForTest(true);
+  feat.tickForTest();
+  assert.equal(a.requestSavePresetMarchData.__pccGatherIntercept, true, '首实例拦截在位');
+  // 模拟换线/重连：控制器重建（旧实例的拦截句柄指向死实例）
+  const b = freshCtl();
+  assert.equal(b.requestSavePresetMarchData.__pccGatherIntercept, undefined, '新实例初始裸奔');
+  feat.tickForTest();
+  assert.equal(b.requestSavePresetMarchData.__pccGatherIntercept, true, '新实例上重装保存拦截');
+  assert.equal(b.requesetUseGatherMarch.__pccGatherUseIntercept, true, '重装开关拦截');
+  assert.equal(b.requestSavePreMarchIcon.__pccGatherIconIntercept, true, '重装图标拦截');
+  feat.pauseForTest();
+});
+
+test('feat：pause 先还原服务器原表再还原拦截（退位顺序）', async () => {
+  store.clear();
+  const ctl = freshCtl();
+  ctl._gatherPresetMarchData._MarchList = [serverSlot(2)];
+  feat.resetForTest();
+  feat.setAliveForTest(true);
+  feat.tickForTest(); // 托管开始：快照=服务器原表，随后回放（本地 store 为空，只补槽）
+  assert.equal(ctl._gatherPresetMarchData._MarchList.length, 8, 'inject 补槽');
+  feat.pauseForTest();
+  const list = ctl._gatherPresetMarchData._MarchList;
+  assert.equal(list.length, 1, '还原快照长度（服务器原表 1 槽）');
+  assert.equal(list[0]._Armys[0].ArmyId, 888002, '服务器原槽内容还原');
+  assert.equal(ctl.requestSavePresetMarchData.__pccGatherIntercept, undefined, '拦截已还原');
 });
 
 test('feat.ensureGate：上一代已打补丁时仍接住 restore，pause 可卸干净', () => {

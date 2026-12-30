@@ -213,7 +213,7 @@ function huntListInnerHTML(list, fd, fid) {
     `<div class="pc-lvnote">留空 = 跟随系统默认，只影响搜索等级</div>` +
     `<div class="pc-lvacts"><button type="button" class="pc-lvreset" data-lvact="reset">恢复默认</button><span class="sp"></span>` +
     `<button type="button" class="pc-lvcancel" data-lvact="cancel">取消</button>` +
-    `<button type="button" class="pc-lvok" data-lvact="ok">确定</button></div>` +
+    `<button type="button" class="pc-lvok" data-lvact="ok">保存</button></div>` +
     `</div></dialog>`;
   return (
     `<div class="pc-hltop">` +

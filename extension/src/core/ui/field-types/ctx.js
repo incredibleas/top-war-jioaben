@@ -55,15 +55,20 @@ export function baseCtx(f, fd, c, box, el) {
  * 从容器外壳解析装配级 ctx（供 assembleTypeModules / syncTypeModules 的 makeCtx 工厂）。
  * 有状态清单容器带 data-fkey（= 顶层 fd.key）；标量 UID 行（.pc-uidwrap）带 data-ukey（亦 = 顶层 fd.key），
  *   故按 data-fkey ?? data-ukey 反查 owning descriptor。功能/配置查不到时返回 null（调用方跳过该容器）。
+ * extras 由调用方注入事件级 ctx 的扩展能力（如 syncChecks）：fd.onAdd 等 feat 回调历史上按事件级
+ *   ctx 形状编写（farmrules/mine-cave 加行即关总开关走 ctx.syncChecks），装配路径缺省会当场 TypeError
+ *   并吞掉整个 saveDraft 收尾。本核不 import panel.js（防循环），能力由调用方传入。
  * @param {Element} box 带 data-id 的字段容器
+ * @param {object} [extras] 叠加到 ctx 上的扩展成员（如 { syncChecks }）
  * @returns {object|null} ctx 基座（含 commit），无法解析时 null
  */
-export function assembleCtx(box) {
+export function assembleCtx(box, extras) {
   const f = findFeature(box.dataset.id);
   if (!f) return null;
   const c = configs[f.id];
   if (!c) return null;
   const key = box.dataset.fkey != null ? box.dataset.fkey : box.dataset.ukey;
   const fd = key != null ? findFieldDescriptor(f, key) : null;
-  return baseCtx(f, fd, c, box, null);
+  const ctx = baseCtx(f, fd, c, box, null);
+  return extras ? Object.assign(ctx, extras) : ctx;
 }

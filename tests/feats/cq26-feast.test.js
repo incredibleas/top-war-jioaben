@@ -601,3 +601,15 @@ test('日界键（rolloverState 的判据）：同日同键、跨本地午夜换
   assert.notEqual(todayStr(t), todayStr(nextMidnight + 60), '跨午夜必须换键（触发滚清）');
   assert.equal(todayStr(nextMidnight + 60), todayStr(nextMidnight + 3600), '新日内键稳定');
 });
+
+// ── v1 迁移：secretItems itemlist 映射 → picklist 有序数组 ────────────
+test('v1 迁移：secretItems 旧映射收集 on!==0 键为数组；数组/空值幂等', async () => {
+  const { findFeature } = await import('../../extension/src/core/registry.js');
+  const f = findFeature('cq26Feast');
+  assert.equal(f.version, 1);
+  const out = f.migrate({ secretItems: { 4501: { on: 1 }, 4502: { on: 0 }, 52082911: {} } }, 0);
+  assert.deepEqual(out.secretItems, [4501, 52082911]);
+  assert.deepEqual(f.migrate({ secretItems: [7, -1, '9'] }, 0).secretItems, [7, 9]);
+  assert.deepEqual(f.migrate({ secretItems: null }, 0).secretItems, []);
+  assert.deepEqual(f.migrate({ secretItems: [1] }, 1).secretItems, [1], 'from>=1 不动（幂等）');
+});

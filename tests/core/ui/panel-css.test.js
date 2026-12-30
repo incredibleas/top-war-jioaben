@@ -71,17 +71,23 @@ test('所有 var(--pc-fs…) 引用都能解析到定义', () => {
   assert.deepEqual(missing, [], `引用了未定义的刻度变量：${missing.join(', ')}`);
 });
 
-test('sortlist 行体不拦手势：touch-action/cursor:grab 只在拖拽手柄上', () => {
+test('清单行体不拦手势：touch-action/cursor:grab 只在拖拽手柄上（dynlist·sortable / itemlist）', () => {
   // 整行设 touch-action:none 会让触摸设备上任何从行体开始的纵向拖动都被浏览器吞掉（面板无法滚动）
-  const rowRule = code.match(/\.pc-srow\{[^}]*\}/);
-  assert.ok(rowRule, '缺少 .pc-srow 规则');
+  const rowRule = code.match(/\.pc-dlist-row\{[^}]*\}/);
+  assert.ok(rowRule, '缺少 .pc-dlist-row 规则');
   assert.ok(
     !/touch-action/.test(rowRule[0]),
-    '.pc-srow 不得设置 touch-action（会卡死触摸纵向滚动）',
+    '.pc-dlist-row 不得设置 touch-action（会卡死触摸纵向滚动）',
   );
   assert.ok(
     !/cursor:\s*grab/.test(rowRule[0]),
-    '.pc-srow 不得设置 grab 光标（整行可拖会误导拖拽区域）',
+    '.pc-dlist-row 不得设置 grab 光标（整行可拖会误导拖拽区域）',
+  );
+  const gripRule = code.match(/\.pc-dlist-grip\{[^}]*\}/);
+  assert.ok(gripRule, '缺少 .pc-dlist-grip 规则');
+  assert.ok(
+    /touch-action:\s*none/.test(gripRule[0]),
+    '.pc-dlist-grip 需要 touch-action:none 才能稳定拿到 pointermove',
   );
   const handleRule = code.match(/\.pc-shandle\{[^}]*\}/);
   assert.ok(handleRule, '缺少 .pc-shandle 规则');

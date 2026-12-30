@@ -291,9 +291,9 @@ async function cycleRun() {
         });
         return sleepToReset(roundResetTs);
       }
-      // 复核重试只在首次打 warn（日志区可见）：完成态确认期间不逐次刷屏，后续重试留 debug 供排查
+      // 复核重试只在首次打 info（日志区可见）：完成态确认期间不逐次刷屏，后续重试留 debug 供排查
       if (retries === 0) {
-        log.warn(
+        log.info(
           'sandbox 1661 returned time=0 (attempts=0, stale retry %d/%d); re-query in %d sec.',
           retries + 1,
           MAX_STALE_RETRIES,

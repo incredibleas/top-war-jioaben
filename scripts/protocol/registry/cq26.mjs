@@ -374,6 +374,21 @@ export default [
     ],
   },
   {
+    cmd: 2384,
+    dir: 'C2S',
+    note: '刷新当前车奖池（SERIES_FROST_TRAIN_REFRESH，{uuid}，仅 state=10）',
+    src: '',
+    fields:
+      'req {uuid:Int64对象}（仅 state=10，实证 refresh 面板 requestData）→ resp {isOk:1,baseReward[],shareReward[],selfRewardRefreshNum,rewardGrade}（游侧成功就地覆写 curTrain 四字段）',
+    usages: [
+      {
+        name: 'CMD_REFRESH',
+        feat: 'train',
+        file: 'feats/cq26/train/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 2385,
     dir: 'C2S',
     note: '翻卡奖池分页（TRAIN_CARD_INFO，{uuid,pageId,needEmpty}，每页 32 卡位）',

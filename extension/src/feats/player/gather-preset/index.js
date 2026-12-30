@@ -11,7 +11,12 @@
  *        客户端无法绕过（实测 v7：UI 全通、保存被拒）。
  *
  * 本 feat 的方案（本地托管）：
+ *   - 门卫 ensureHosting：原生门控已开放（军级≥10）的账号整组退位——不打补丁、不拦截、不回放，
+ *     只留巡检观察（换号/门控回落可自动恢复）；该档账号服务器本就托管编队，本地托管纯风险无收益；
+ *   - 托管期先记服务器原表快照（pristine），pause/退位时先还原原表再还原拦截，
+ *     杜绝「原生保存通道已开、内存还是本地空槽表」的窗口把空表传上服务器；
  *   - 启用后对 PresetMarchController 原型 getter 打补丁 → 页签出现（F5 后由本 feat 自动重打）；
+ *   - 回放 applyLocal 只按索引合并本地托管槽位，绝不截断列表——服务器下发的编队不得被本地更短的表覆盖；
  *   - 采集 _MarchList 补空槽位 → 槽位出「设置」按钮，游戏原生出征面板照常配置编队；
  *   - 拦截 requestSavePresetMarchData(type=GATHER)：**不发服务器**（发必被拒），把请求体存进
  *     本机扩展存储（UID 命名空间），再复刻游戏保存成功的 UI 表现（tips + 关面板 + 成功事件）；
@@ -42,6 +47,10 @@ const PANEL_COMP_CLS = 'PresetMarchNode';
 
 /** @type {object|null} reactor 上下文 */
 var ctxRef = null;
+/** @type {boolean} 本地托管是否生效（原生门控开放时退位为 false，只观察不复写） */
+var hosting = false;
+/** @type {{list:Array<object>, forms:Array<[number,number]>}|null} 托管期服务器原表快照（退位/pause 时还原） */
+var pristine = null;
 /** @type {boolean} 当前是否已打页签补丁 */
 var gatePatched = false;
 /** @type {function():void|null} 页签补丁还原函数 */
@@ -196,13 +205,109 @@ function applyAndTrack() {
 }
 
 /**
+ * 记一份服务器原表快照（浅引用：槽位对象不动，只固定数组结构）。
+ * 采集编队是服务器托管数据——回放本地托管前先记原值，pause/退位时可整表还原，
+ * 避免「拦截已还原、内存还是本地空槽表」的窗口里游戏原生保存把空表传上服务器。
+ */
+function capturePristine() {
+  var d = gatherPreset.data();
+  if (!d || !Array.isArray(d._MarchList)) {
+    pristine = null;
+    return;
+  }
+  pristine = { list: d._MarchList.slice(), forms: gatherPreset.formations() };
+}
+
+/**
+ * 还原服务器原表快照。仅当当前内存仍停在本代回放态（指纹等于 lastAppliedSig）时执行——
+ * 指纹已变说明服务器刚推过新表，现值比快照新，保留现值不回写。
+ */
+function restorePristine() {
+  if (!pristine) return;
+  if (lastAppliedSig && gameDataSig() !== lastAppliedSig) return;
+  gatherPreset.applyServer(pristine.list, pristine.forms);
+  pristine = null;
+}
+
+/**
+ * 卸下四个钩子（页签补丁 + 保存/开关/图标拦截），对称还原游戏原生路径。
+ */
+function restoreHooks() {
+  if (gateRestore) {
+    try {
+      gateRestore();
+    } catch (e) {
+      log.debug('gate restore failed: %s', e && e.message);
+    }
+    gateRestore = null;
+  }
+  gatePatched = false;
+  if (saveRestore) {
+    try {
+      saveRestore();
+    } catch (e) {
+      log.debug('save intercept restore failed: %s', e && e.message);
+    }
+    saveRestore = null;
+  }
+  if (useRestore) {
+    try {
+      useRestore();
+    } catch (e) {
+      log.debug('use-toggle intercept restore failed: %s', e && e.message);
+    }
+    useRestore = null;
+  }
+  if (iconRestore) {
+    try {
+      iconRestore();
+    } catch (e) {
+      log.debug('icon intercept restore failed: %s', e && e.message);
+    }
+    iconRestore = null;
+  }
+}
+
+/**
+ * 托管门卫（tick/run 每轮先走）：
+ *   原生门控开放（军级≥10）→ 整组退位：卸钩子、还原服务器原表，只留观察——
+ *     该档账号服务器本就托管编队，本地托管无收益，只会旁路真实保存；
+ *     退位不销毁巡检：换号/门控回落后（alive 周期内）可自动恢复托管。
+ *   原生门控关闭 → 首次进入托管时先记服务器原表快照，再装钩子。
+ * @returns {boolean} 是否处于托管态
+ */
+function ensureHosting() {
+  if (gatherPreset.nativeOpen()) {
+    if (hosting) {
+      restoreHooks();
+      restorePristine();
+      hosting = false;
+      lastAppliedSig = '';
+      lastPanelFp = '';
+      log.info('native gather gate open (VIP), local hosting retired.');
+    }
+    return false;
+  }
+  if (!hosting) {
+    hosting = true;
+    capturePristine();
+    log.info('gather hosting active (native gate closed).');
+  }
+  ensureGate();
+  ensureSaveIntercept();
+  ensureUseIntercept();
+  ensureIconIntercept();
+  return true;
+}
+
+/**
  * 复刻游戏保存成功后的 UI 表现（onSaveClick 回调链）：提示 + 关面板（游戏原回调 c 会 CloseUI）。
- * 文案 march_queue_presets_012 与源码 ShowTips 同键。
+ * 文案必须与游戏原生「已保存」区分——本地托管只落本机存储，不上服务器；
+ * 沿用 march_queue_presets_012 会让玩家误以为服务器已持久化（换设备即丢）。
  * @param {function} [closeCb] 游戏保存成功回调（拦截前原方法的第 4 参，通常执行 CloseUI 面板）
  */
 function emulateSaveSuccess(closeCb) {
-  var tip = l10n.text('march_queue_presets_012');
-  if (!ui.toast(tip || '编队已保存（本地）')) {
+  if (!ui.toast('编队已保存（仅本机扩展，不上服务器）')) {
     log.debug('native toast unavailable, save-success tip skipped.');
   }
   if (typeof closeCb === 'function') {
@@ -295,10 +400,21 @@ function ensureGate() {
 }
 
 /**
- * 确保保存拦截在位（幂等）。
+ * 确保保存拦截在位（幂等 + 实例身份自检）。
+ * 拦截挂在实例方法上，控制器重建（换线/重连）后旧句柄指向死实例且新实例裸奔——
+ * 旧版 `if (saveRestore) return` 会永久失联，此处每轮核对 wrapper 还在当前实例上。
  */
 function ensureSaveIntercept() {
-  if (saveRestore) return;
+  var pm = gatherPreset.controller();
+  if (
+    saveRestore &&
+    pm &&
+    typeof pm.requestSavePresetMarchData === 'function' &&
+    pm.requestSavePresetMarchData.__pccGatherIntercept
+  ) {
+    return;
+  }
+  saveRestore = null;
   var r = gatherPreset.interceptSave(onGatherSaveRequest);
   if (r.ok) {
     saveRestore = r.restore;
@@ -309,11 +425,20 @@ function ensureSaveIntercept() {
 }
 
 /**
- * 确保「采集队列出征时开启」开关拦截在位（幂等）。该开关原实现发 USE_EXTEND_PRE_MARCH pbv2，
+ * 确保「采集队列出征时开启」开关拦截在位（幂等 + 实例身份自检）。该开关原实现发 USE_EXTEND_PRE_MARCH pbv2，
  * 低军级服务器回「数据错误」（实测），故旁路为本地生效 + 持久化。
  */
 function ensureUseIntercept() {
-  if (useRestore) return;
+  var pm = gatherPreset.controller();
+  if (
+    useRestore &&
+    pm &&
+    typeof pm.requesetUseGatherMarch === 'function' &&
+    pm.requesetUseGatherMarch.__pccGatherUseIntercept
+  ) {
+    return;
+  }
+  useRestore = null;
   var r = gatherPreset.interceptUseGather(onUseGatherLocal);
   if (r.ok) {
     useRestore = r.restore;
@@ -340,11 +465,20 @@ function onUseGatherLocal(v) {
 }
 
 /**
- * 确保「编队类型图标」保存拦截在位（幂等）。签名实证：requestSavePreMarchIcon(type,index,icon)
+ * 确保「编队类型图标」保存拦截在位（幂等 + 实例身份自检）。签名实证：requestSavePreMarchIcon(type,index,icon)
  * 三个字符串实参；采集（"1"）本地生效，战斗原样透传。
  */
 function ensureIconIntercept() {
-  if (iconRestore) return;
+  var pm = gatherPreset.controller();
+  if (
+    iconRestore &&
+    pm &&
+    typeof pm.requestSavePreMarchIcon === 'function' &&
+    pm.requestSavePreMarchIcon.__pccGatherIconIntercept
+  ) {
+    return;
+  }
+  iconRestore = null;
   var r = gatherPreset.interceptIcon(onIconLocal);
   if (r.ok) {
     iconRestore = r.restore;
@@ -463,13 +597,12 @@ function panelFingerprint(comp) {
  */
 function tick() {
   if (!aliveFn()) return 0;
-  ensureGate();
-  ensureSaveIntercept();
-  ensureUseIntercept();
-  ensureIconIntercept();
+  // 原生门控开放（军级≥10）：退位态只观察（换号/门控回落可自动恢复），不复写任何游戏数据
+  if (!ensureHosting()) return SCAN_INTERVAL_MS;
   // 服务器推送（PushPresetMarchData → updatePresetMarchData 整体重置列表）或面板重建后，
-  // 游戏数据指纹会变；检测到漂移即重放本地托管数据与开关值。
+  // 游戏数据指纹会变；检测到漂移：先记下新到的服务器原表，再重放本地托管数据与开关值。
   if (gatherPreset.data() && gameDataSig() !== lastAppliedSig) {
+    capturePristine();
     log.info('gather preset data drift detected, replaying local presets.');
     applyAndTrack();
     lastPanelFp = '';
@@ -491,6 +624,7 @@ function tick() {
 
 /**
  * 安装：网络底座非必需（本 feat 不发包），但 storage 与 ACL 必须可用。
+ * 原生门控已开放的账号只装「观察位」：钩子一律不装，等 run/tick 依门控真值裁决。
  * @param {object} ctx reactor 上下文
  * @returns {boolean}
  */
@@ -500,17 +634,14 @@ function install(ctx) {
     log.warn('install failed: PresetMarchController unavailable.');
     return false;
   }
-  ensureGate();
-  ensureSaveIntercept();
-  ensureUseIntercept();
-  ensureIconIntercept();
   loadPromise = loadLocal();
+  ensureHosting();
   log.info('installed.');
   return true;
 }
 
 /**
- * 激活：回放本地数据 + 起巡检。
+ * 激活：托管态回放本地数据 + 起巡检；退位态只起巡检（观察门控变化）。
  * @param {object} ctx reactor 上下文
  */
 function run(ctx) {
@@ -519,13 +650,11 @@ function run(ctx) {
   panelComp = null;
   var start = function () {
     if (!aliveFn()) return;
-    applyAndTrack();
-    ensureGate();
-    ensureSaveIntercept();
-    ensureUseIntercept();
-    ensureIconIntercept();
-    var comp = findPanelComp();
-    if (comp) refreshPanel(comp);
+    if (ensureHosting()) {
+      applyAndTrack();
+      var comp = findPanelComp();
+      if (comp) refreshPanel(comp);
+    }
     scanTimer = ctx.setInterval(tick, SCAN_INTERVAL_MS);
   };
   var wait = loadPromise || loadLocal();
@@ -537,46 +666,18 @@ function run(ctx) {
 }
 
 /**
- * 暂停：还原原型补丁与保存拦截，面板恢复游戏原生表现。
+ * 暂停：还原原型补丁与保存拦截，并**先回服务器原表再还原拦截**——顺序不能反：
+ * 拦截一旦还原，游戏原生保存通道就开了，若内存还停着本地空槽表，一次保存就把空表传上服务器
+ * （军级≥10 账号实测丢数据的漏口）。快照落后于服务器新推送时（指纹已变）保留现值。
  */
 function pause() {
   if (scanTimer >= 0 && ctxRef) {
     ctxRef.clearInterval(scanTimer);
   }
   scanTimer = -1;
-  if (gateRestore) {
-    try {
-      gateRestore();
-    } catch (e) {
-      log.debug('gate restore failed: %s', e && e.message);
-    }
-    gateRestore = null;
-  }
-  gatePatched = false;
-  if (saveRestore) {
-    try {
-      saveRestore();
-    } catch (e) {
-      log.debug('save intercept restore failed: %s', e && e.message);
-    }
-    saveRestore = null;
-  }
-  if (useRestore) {
-    try {
-      useRestore();
-    } catch (e) {
-      log.debug('use-toggle intercept restore failed: %s', e && e.message);
-    }
-    useRestore = null;
-  }
-  if (iconRestore) {
-    try {
-      iconRestore();
-    } catch (e) {
-      log.debug('icon intercept restore failed: %s', e && e.message);
-    }
-    iconRestore = null;
-  }
+  restorePristine();
+  restoreHooks();
+  hosting = false;
   // 尽力刷新仍开着的面板，让页签回到门控态（原生需要重开面板才完全复原，属预期）
   if (panelComp) refreshPanel(panelComp);
   panelComp = null;
@@ -617,6 +718,7 @@ export {
   tick as tickForTest,
   onGatherSaveRequest as onGatherSaveForTest,
   ensureGate as ensureGateForTest,
+  ensureHosting as ensureHostingForTest,
   pause as pauseForTest,
 };
 /** 单测专用：发起本地数据回读。 */
@@ -649,4 +751,6 @@ export function resetForTest() {
   lastAppliedSig = '';
   panelComp = null;
   scanTimer = -1;
+  hosting = false;
+  pristine = null;
 }

@@ -7,9 +7,11 @@ import {
   CHAT_TEMPLATE_KVK_ALLIANCE_PLACE,
   DEFAULT_FORCE_CAPACITY,
   ERR_HERO_BUSY,
+  ERR_MARCH_RATE_CONTROL,
   MARCH_TYPE_TO_KVK_ALLIANCE_BUILD,
   SAFETY_MARGIN_SEC,
   TOWER_PENDING_TTL_MS,
+  TOWER_WATCH_MS,
 } from './constants.js';
 
 export const PRESET_MAX = 8;
@@ -477,6 +479,170 @@ export function reconcilePending(pending, marches, now, ttlMs) {
 }
 
 /**
+ * 原始扫描容量图（不做 st/b_end/余量过滤）：towerId → 服务端剩余容量（capacity − army_size，可为 0/负）。
+ * 供弹回结算对照「派兵时余量 vs 当前余量」；被候选过滤掉的满容站在这里仍要可见。
+ * 行缺 id/缺容量按行跳过；rows 非数组回空 Map。
+ */
+export function buildScanMap(rows, opt) {
+  var map = new Map();
+  if (!Array.isArray(rows)) return map;
+  var o = opt && typeof opt === 'object' ? opt : {};
+  var seasonId = o.seasonId;
+  var buildingRows = Array.isArray(o.buildingRows) ? o.buildingRows : null;
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    var idKey = keyOf(row.id);
+    if (!idKey) continue;
+    var armySize = toFiniteNumber(row.army_size);
+    if (armySize == null || armySize < 0) continue;
+    var info = buildingInfo(buildingRows, seasonId, row.bid);
+    map.set(idKey, info.capacity - armySize);
+  }
+  return map;
+}
+
+/** 行军是否已到站（type 命中 + state=2，与 isMarchOccupying 同口径、不含在途 state=1） */
+export function hasTowerArrivedAt(marches, x, y, marchType) {
+  if (!Array.isArray(marches)) return false;
+  var mt = toFiniteNumber(marchType);
+  if (mt == null) mt = MARCH_TYPE_TO_KVK_ALLIANCE_BUILD;
+  for (var i = 0; i < marches.length; i++) {
+    var m = marches[i];
+    if (!isTowerMarch(m, mt) || !towerAtTarget(m, x, y)) continue;
+    if (toFiniteNumber(m.state) === 2) return true;
+  }
+  return false;
+}
+
+/**
+ * 弹回结算（纯函数，不改入参）：watched 派兵记录「到达后被服务端拒收/立即弹回」的判据收敛。
+ * 每条 watched（需带 towerId + serverRemaining + at）按序判定：
+ *   - 该站当前余量 < 派兵时余量 → 丢弃不计弹回（army_size 实时计在途，服务端已接收）；
+ *   - 同坐标仍有在途（state=1）或已到站（state=2）→ kept（还在路上/已入驻，不下结论）；
+ *   - 同坐标出现返程/到家（state=3/4）且余量未降 → bounced（到达后被弹回的铁证）；
+ *   - 超观察窗且余量未降 → bounced（满员拒收：余量恒不降）；
+ *   - 超观察窗但缺派兵时基线或站点已从扫描图消失 → 丢弃不计（无法归因，不误伤）。
+ * 返回 {kept, bounced}：kept = 继续观察的记录；bounced = 判为弹回的记录（含 towerId）。
+ */
+export function settlePendingBounces(watched, marches, scanMap, now, watchTtlMs) {
+  var kept = [];
+  var bounced = [];
+  if (!Array.isArray(watched) || !watched.length) return { kept: kept, bounced: bounced };
+  var ttl = toFiniteNumber(watchTtlMs);
+  if (ttl == null || ttl <= 0) ttl = TOWER_WATCH_MS;
+  var nowN = toFiniteNumber(now);
+  var map = scanMap instanceof Map ? scanMap : null;
+  for (var i = 0; i < watched.length; i++) {
+    var p = watched[i];
+    if (!p || typeof p !== 'object') continue;
+    var px = toFiniteNumber(p.x);
+    var py = toFiniteNumber(p.y);
+    if (px == null || py == null) continue;
+    var srv = toFiniteNumber(p.serverRemaining);
+    var cur = null;
+    if (map) {
+      var idKey = keyOf(p.towerId);
+      cur = idKey ? map.get(idKey) : null;
+    }
+    if (srv != null && cur != null && cur < srv) continue;
+    if (hasTowerInFlightAt(marches, px, py, MARCH_TYPE_TO_KVK_ALLIANCE_BUILD)) {
+      kept.push(p);
+      continue;
+    }
+    if (hasTowerArrivedAt(marches, px, py, MARCH_TYPE_TO_KVK_ALLIANCE_BUILD)) {
+      kept.push(p);
+      continue;
+    }
+    if (
+      hasTowerReturningAt(marches, px, py, MARCH_TYPE_TO_KVK_ALLIANCE_BUILD) ||
+      hasTowerAtHomeAt(marches, px, py, MARCH_TYPE_TO_KVK_ALLIANCE_BUILD)
+    ) {
+      bounced.push(p);
+      continue;
+    }
+    var at = toFiniteNumber(p.at);
+    var overTtl = nowN != null && at != null && nowN - at > ttl;
+    if (!overTtl) {
+      kept.push(p);
+      continue;
+    }
+    if (srv == null || cur == null) continue;
+    bounced.push(p);
+  }
+  return { kept: kept, bounced: bounced };
+}
+
+function hasTowerReturningAt(marches, x, y, marchType) {
+  return towerMarchWithStateAt(marches, x, y, marchType, MARCH_STATE_RETURNING);
+}
+
+function hasTowerAtHomeAt(marches, x, y, marchType) {
+  return towerMarchWithStateAt(marches, x, y, marchType, MARCH_STATE_ARRIVED_HOME);
+}
+
+function towerMarchWithStateAt(marches, x, y, marchType, state) {
+  if (!Array.isArray(marches)) return false;
+  for (var i = 0; i < marches.length; i++) {
+    var m = marches[i];
+    if (isTowerMarch(m, marchType) && towerAtTarget(m, x, y) && toFiniteNumber(m.state) === state) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 站点弹回冷却表（纯函数操作，返回新表不改入参）：
+ * recordTowerBounce 累计弹回次数并记录最近时刻；达阈值时 towerCooldownActive 判定冷却中。
+ * 键 = String(towerId)；表项 {count:number, last:number}。
+ */
+export function recordTowerBounce(cooldowns, towerId, now) {
+  var idKey = keyOf(towerId);
+  if (!idKey) return cooldowns || {};
+  var nowN = toFiniteNumber(now);
+  if (nowN == null) return cooldowns || {};
+  var src = cooldowns && typeof cooldowns === 'object' ? cooldowns : {};
+  var out = {};
+  for (var k in src) {
+    if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
+    out[k] = src[k];
+  }
+  var prev = out[idKey] && typeof out[idKey] === 'object' ? out[idKey] : { count: 0, last: 0 };
+  out[idKey] = { count: (toFiniteNumber(prev.count) || 0) + 1, last: nowN };
+  return out;
+}
+
+/** 清除站点弹回计数（本拍有该站行军成功到站/正常结算时调用），返回新表 */
+export function clearTowerBounce(cooldowns, towerId) {
+  var idKey = keyOf(towerId);
+  if (!idKey) return cooldowns || {};
+  var src = cooldowns && typeof cooldowns === 'object' ? cooldowns : {};
+  if (!src[idKey]) return src;
+  var out = {};
+  for (var k in src) {
+    if (!Object.prototype.hasOwnProperty.call(src, k) || k === idKey) continue;
+    out[k] = src[k];
+  }
+  return out;
+}
+
+/** 该站是否处于弹回冷却：次数达阈值且 last+cooldownMs 未过期 */
+export function towerCooldownActive(cooldowns, towerId, now, threshold, cooldownMs) {
+  var idKey = keyOf(towerId);
+  if (!idKey) return false;
+  var rec = cooldowns && typeof cooldowns === 'object' ? cooldowns[idKey] : null;
+  if (!rec || typeof rec !== 'object') return false;
+  var count = toFiniteNumber(rec.count) || 0;
+  var last = toFiniteNumber(rec.last);
+  var nowN = toFiniteNumber(now);
+  var th = toFiniteNumber(threshold);
+  var cd = toFiniteNumber(cooldownMs);
+  if (th == null || th < 1 || cd == null || cd <= 0 || nowN == null || last == null) return false;
+  return count >= th && nowN - last < cd;
+}
+
+/**
  * 候选去重：more=true 允许同站多队，不按己方在途/已入驻/pending 排除（由剩余容量与 maxTeams 约束）；
  * more=false 每站只留 1 队，跳过已有己方占用或 pending 的站。
  */
@@ -517,6 +683,12 @@ function retText(ret) {
 export function isHeroBusy(ret) {
   if (!ret || ret.ok) return false;
   return retText(ret).indexOf(ERR_HERO_BUSY) !== -1;
+}
+
+/** 服务端「操作过快」频控拒因（march_time_control_info001）：非满容，是发兵节奏问题 */
+export function isMarchRateTooFast(ret) {
+  if (!ret || ret.ok) return false;
+  return retText(ret).indexOf(ERR_MARCH_RATE_CONTROL) !== -1;
 }
 
 /** 预设英雄是否仍挂在任一未到家行军（856 权威读；排除 state=4，与 M1/source-of-war 同口径） */

@@ -428,6 +428,9 @@ export function createTroop() {
     var stageText = '准备执行';
     var anyAction = false;
     var firstSkip = '';
+    // 「已尝试但零产出」通道的首个原因：计划列了 use 行却什么也没做成，
+    // 比首个纯跳过通道的原因更贴近本次没执行的真因（20261228 误报「重伤不足」）
+    var firstAttempt = '';
     var stopReason = '';
     var mergeUsed = Object.create(null);
     var agg = {
@@ -624,6 +627,14 @@ export function createTroop() {
       lane.state = 'run';
       stageText = rt.label + ' · 执行中';
       pushProgress(null);
+      var laneRowsOf = rowsOfRoute(fp.plan.channels, rt.route);
+      var tried = false;
+      for (var tri = 0; tri < laneRowsOf.length; tri++) {
+        if (laneRowsOf[tri] && laneRowsOf[tri].status === 'use') {
+          tried = true;
+          break;
+        }
+      }
       if (CAP_REPAIR_KEYS[rt.group]) {
         relayRound++;
         var rr = await runRepairStep(fp, rt.route);
@@ -634,6 +645,7 @@ export function createTroop() {
         lane.actions = rr.actions || null;
         lane.cost = rr.cost || null;
         if (rr.take > 0) anyAction = true;
+        else if (tried && !firstAttempt) firstAttempt = rr.reason || '';
         else if (!firstSkip) firstSkip = rr.reason || '';
         pushProgress(rt.label + (rr.take > 0 ? ' · 完成' : ' · 跳过'));
         if (abort.aborted) break;
@@ -716,6 +728,8 @@ export function createTroop() {
         lane.actions = laneActions;
         lane.cost = laneCost;
         anyAction = true;
+      } else if (tried && !firstAttempt) {
+        firstAttempt = lr.reason || '';
       } else if (!firstSkip) {
         firstSkip = lr.reason || '';
       }
@@ -753,9 +767,13 @@ export function createTroop() {
       planExec = null;
       if (view) {
         view.setPlanExec(false);
-        view.toast('补员未执行：' + (firstSkip || '当前无可执行动作'), true);
+        view.toast('补员未执行：' + (firstAttempt || firstSkip || '当前无可执行动作'), true);
       }
-      log.info('troop plan exec no-op. army=%s;reason=%s', plan.ref, firstSkip || 'none');
+      log.info(
+        'troop plan exec no-op. army=%s;reason=%s',
+        plan.ref,
+        firstAttempt || firstSkip || 'none',
+      );
       return;
     }
     planExec.state = 'reconciling';

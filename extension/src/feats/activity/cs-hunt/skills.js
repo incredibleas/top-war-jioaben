@@ -118,7 +118,7 @@ function familyName(rows) {
   return rows[0].name.replace(/[\u2160-\u2169]+$/, '');
 }
 
-/** @type {number[]} 各族代表 id（面板 sortlist `all` 铺源、defaults 铺全量用） */
+/** @type {number[]} 各族代表 id（面板 dynlist·sortable `all` 铺源、defaults 铺全量用） */
 export const SKILL_GROUP_IDS = SKILL_GROUPS.map(function (g) {
   return g.id;
 });

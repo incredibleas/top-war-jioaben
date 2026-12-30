@@ -533,7 +533,7 @@ export function buildCandidates(snap, rows, panel, nowSec, goldAvail) {
   for (var i = 0; i < order.length && out.length < cap; i++) {
     var pk = order[i];
     var g = goods[pk];
-    if (g && g.on === false) continue; // 面板取消勾选（未登记=默认 on）
+    if (g && g.on === false) continue; // 面板未添加/已移除（normalizeCfg 把未登记实体化为 on:false）
     var prod = prods[pk];
     if (!prod) continue; // 面板残留的商品键已不在表上（换季/表变）：不猜货，直接跳过
     // 逐商品本期总上限（0=无上限）：已抢(Σ各所 selfBuyCnt) + 在飞(byProduct) 先计，本批每分配一件再 +1
@@ -1366,7 +1366,7 @@ function goodsSummary(items, state) {
   var groups = [];
   for (var i = 0; i < items.length; i++) {
     var e = state && state[String(items[i].id)];
-    if (e && e.on === 0) continue; // 取消勾选（未登记=默认 on）
+    if (!e || e.on === 0) continue; // 未添加/已移除 = 不抢（不为它备钻）
     var price = Number(items[i].cost) || 0;
     if (price <= 0) continue; // 表未加载：单价未知，不计入
     var copies = Infinity;
@@ -1546,6 +1546,7 @@ function buildFields() {
       key: 'goods',
       type: 'itemlist',
       label: '抢购物品优先级',
+      pickMode: true,
       sortable: true,
       orderKey: 'goodsOrder',
       items: goodsPool,
@@ -1564,8 +1565,8 @@ function buildFields() {
       stockText: goodsStockText,
       stockTitle: '该商品在全部密所的剩余可买之和（红包期/已结束不计）',
       summary: goodsSummary,
-      topHint: '拖拽排序=优先级；取消勾选=不抢；∞=不限',
-      hint: '一行一个商品（品种+数量，如 x15 与 x3 是两件）；数字=本期总上限（含已抢），∞=不限。',
+      topHint: '拖拽/↑↓=优先级；× = 不抢；∞=不限',
+      hint: '用「＋添加物品」把要抢的商品加入清单（未添加 = 不抢）；一行一个商品（品种+数量，如 x15 与 x3 是两件）；数字=本期总上限（含已抢），∞=不限。',
     },
     {
       key: 'nearPollSec',
@@ -1580,7 +1581,7 @@ function buildFields() {
       // 说明行用 type:'note'（fields.js 的 renderCheckbox 不消费 topHint/hint，挂在上面会静默不渲染）
       key: '_shopNote',
       type: 'note',
-      text: '下单节奏、本期额度、红包领取等均由系统自动控制；你只需配置优先级与逐商品上限。',
+      text: '下单节奏、本期额度、红包领取等均由系统自动控制；你只需添加要抢的商品并配置优先级与逐商品上限（未添加 = 不抢）。',
     },
   ];
 }
@@ -1591,9 +1592,8 @@ function buildFields() {
  *   键集直接取自 goodsPool，与面板勾选写回的键必然同一套（否则用户的取消会静默失效）。
  * 注：旧存档里的 buyOn/maxPerBurst/burstGapMs/idlePollSec/goldReserve/redPack 已废弃或内化为系统值，
  *   到此直接丢弃（不留残留键，否则导出配置会带上面板上已看不见的项）。
- * 存档迁移（商品化改造的兼容点）：旧存档 goods 以纯 cfg 档号（'7' / '105'）为键，这里按当前表上的商品集
- *   把它们并到商品键下——**同一商品的任一 cfg 档曾被取消勾选即整体视为取消**（AND 语义：宁可少买，
- *   不越权买用户明确关掉的货）；表不可读时 goodsPool 退成占位键，同样从同名占位/旧 cfg 键承接。
+ * pickMode（动态添加）语义：**未登记 = 未添加 = 不抢**。旧存档 goods 以纯 cfg 档号（'7' / '105'）为键的
+ *   「默认全买」不再承接——要买的商品必须在面板「＋添加物品」显式加入（旧 cfg 键仅作 goodsOrder 映射参考）。
  * 注：max 只承接**商品键**登记的值（新 UI 的「本期总上限」）；旧存档 per-cfg 键下的 `max`
  *   （已废弃的旧「购买上限」输入，语义不同）不复活，随旧键一并丢弃。
  * 表不可读/部分表时：池外已存的商品键（`i<id>x<num>`）连同 on/max 与 goodsOrder 保留，
@@ -1610,7 +1610,7 @@ export function normalizeCfg(c) {
     var pk = String(pool[i].id);
     var e = raw[pk];
     goods[pk] = {
-      on: e ? e.on !== 0 : !anyOff(raw, pool[i].cfgs),
+      on: e ? e.on !== 0 : false, // pickMode：未添加 = 不抢（旧「未登记=默认 on」已反转）
       max: Math.max(0, Math.floor(Number(e && e.max) || 0)),
     };
   }
@@ -1620,7 +1620,7 @@ export function normalizeCfg(c) {
     if (goods[rk] || !isProductKey(rk)) continue;
     var re = raw[rk];
     goods[rk] = {
-      on: re ? re.on !== 0 : true,
+      on: re ? re.on !== 0 : false,
       max: Math.max(0, Math.floor(Number(re && re.max) || 0)),
     };
   }
@@ -1629,26 +1629,6 @@ export function normalizeCfg(c) {
     goodsOrder: migrateOrder(Array.isArray(c.goodsOrder) ? c.goodsOrder : [], goods, pool),
     nearPollSec: clamp(Number(c.nearPollSec) || 5, 1, 60),
   };
-}
-
-/** 该键在旧存档里是不是被显式取消勾选（未登记=默认 on） */
-function offOf(raw, k) {
-  var e = raw[k];
-  return !!(e && e.on === 0);
-}
-
-/**
- * 商品的全部 cfg 档里是否有曾被取消的（任一即整体取消，AND 语义）；一并承接表不可读时期的占位键记录，
- * 否则那段时间的取消会在表恢复后静默失效（用户明明关掉的货又变成抢）。
- * @param {object} raw 旧存档 goods
- * @param {string[]} cfgs 该商品的 cfg 行集
- * @returns {boolean}
- */
-function anyOff(raw, cfgs) {
-  for (var i = 0; i < cfgs.length; i++) {
-    if (offOf(raw, cfgs[i]) || offOf(raw, placeholderKey(cfgs[i]))) return true;
-  }
-  return false;
 }
 
 /**

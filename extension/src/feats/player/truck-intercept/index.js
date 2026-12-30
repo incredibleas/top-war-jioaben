@@ -111,12 +111,57 @@ const DATA_NAME = 'truckIntercept.blocked';
 const DATA_NAME_STATS = 'truckIntercept.stats';
 
 /**
- * 值得拦截的奖励物品池（itemId 直接来自 lootRewardResult，无需 rewardItems 反解）。
- * 默认优先级 = 序号顺序（面板可拖拽调整 + 逐行勾选是否参与）。itemId 经录制报文与字典表双向实证：
+ * 常用货物 4 项（组合档默认清单 + 弹层「常用在前」锚点；itemId 直接来自 lootRewardResult，无需反解）。
+ *   全量候选池不写死：由 escort_truck 表运行时推导（truckItemPool），表不可用时回退本表。itemId 经录制报文与字典表双向实证：
  *   820016=高级催化剂、69359=中级重装芯片宝箱、1600029=职业道具自选宝箱、2300003=橙色万能碎片。
  * @type {number[]}
  */
 const TRUCK_ITEM_POOL = [820016, 69359, 1600029, 2300003];
+
+/** 货物候选池缓存：表推导成功一次即定格（约 30 项，含常用 4 项）；失败不落缓存，下次面板打开重试 */
+var truckPoolCache = null;
+
+/**
+ * 目标物品候选池（游戏字典表推导，非写死）：escort_truck 表 func_type=dailyEscort 行的四个随机奖励列
+ *   （loot_reward_random / new_loot_reward_random / base_reward_random / new_base_reward_random）→ rewardItems 解析道具 id，
+ *   去重并只保留物品字典可译名者（资源/货币类混入时不展示）。固定货物列 loot_reward/new_loot_reward 不含货物，不参与推导。
+ * @returns {number[]} 候选 itemId 列表；表不可用/解析为空回退 TRUCK_ITEM_POOL
+ */
+function truckItemPool() {
+  if (truckPoolCache && truckPoolCache.length) return truckPoolCache.slice();
+  try {
+    var rows = l10n.tableRows('escort_truck') || [];
+    var cols = [
+      'loot_reward_random',
+      'new_loot_reward_random',
+      'base_reward_random',
+      'new_base_reward_random',
+    ];
+    var out = [];
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i] || {};
+      if (String(r.func_type) !== 'dailyEscort') continue;
+      for (var j = 0; j < cols.length; j++) {
+        var rid = Number(r[cols[j]]);
+        if (!rid) continue;
+        var rewards = gameData.rewardItems(rid);
+        for (var k = 0; k < rewards.length; k++) {
+          var iid = Number(rewards[k] && rewards[k].id);
+          if (!isFinite(iid) || iid <= 0 || out.indexOf(iid) !== -1) continue;
+          if (!item.sortResolve(iid)) continue; // 物品字典译不出名 = 非货物道具，不进候选
+          out.push(iid);
+        }
+      }
+    }
+    if (out.length) {
+      truckPoolCache = out;
+      return out.slice();
+    }
+  } catch (e) {
+    log.debug('truckItemPool 表推导失败，回退常用池: ' + (e && e.message));
+  }
+  return TRUCK_ITEM_POOL.slice();
+}
 
 /**
  * 内置调优常量（面板只出优先级/编队，不暴露这些间隔）。
@@ -196,8 +241,6 @@ var roundEpoch = 0;
 
 /** @type {number[]} 当前优先级顺序（itemId，靠前优先），configure 写入 */
 var order = TRUCK_ITEM_POOL.slice();
-/** @type {Set<number>} 被取消勾选（不参与匹配）的 itemId */
-var disabled = new Set();
 /** @type {Map<number,number>} itemId → rank（order 下标），O(1) 匹配与排序 */
 var rankMap = new Map();
 /** @type {number} 出征战斗预设号（1 起） */
@@ -271,7 +314,8 @@ function interceptAlive() {
 
 // ── 优先级（configure / rankMap / 匹配） ────────────────────────────────
 /**
- * 池驱动升档迁移：保留 raw 中仍在池内的 itemId（维持相对顺序），再追加池中未出现者到末尾，丢弃池中已消失者。
+ * 清单收敛（组合档语义：在列=参与，行序=优先级）：保留合法 id 并去重（维持相对顺序），不再按池过滤/补尾——
+ *   候选池由表推导且随游戏版本浮动，写死补尾会复活用户已删除的项。
  * @param {*} raw
  * @returns {number[]}
  */
@@ -279,16 +323,13 @@ function migrateOrder(raw) {
   var incoming = Array.isArray(raw) ? raw.map(Number).filter(isFinite) : [];
   var out = [];
   for (var i = 0; i < incoming.length; i++)
-    if (TRUCK_ITEM_POOL.indexOf(incoming[i]) !== -1 && out.indexOf(incoming[i]) === -1)
-      out.push(incoming[i]);
-  for (var j = 0; j < TRUCK_ITEM_POOL.length; j++)
-    if (out.indexOf(TRUCK_ITEM_POOL[j]) === -1) out.push(TRUCK_ITEM_POOL[j]);
+    if (out.indexOf(incoming[i]) === -1) out.push(incoming[i]);
   return out;
 }
 
 /**
- * 注入模块配置：写优先级顺序 + 不参与集合 + 出征预设，重建 rankMap；刷新时刻表（cap × 模板）变更即重排24 格分配。
- * @param {object} partial { order:number[], off:number[], preset:number }（toModuleCfg 产出）
+ * 注入模块配置：写优先级顺序 + 出征预设，重建 rankMap；刷新时刻表（cap × 模板）变更即重排24 格分配。
+ * @param {object} partial { order:number[], preset:number }（toModuleCfg 产出）
  */
 function configure(partial) {
   const wasOn = interceptOn;
@@ -299,11 +340,6 @@ function configure(partial) {
   }
   dispatch.configure(partial);
   order = migrateOrder(partial && partial.order);
-  disabled = new Set(
-    ((partial && partial.off) || []).map(Number).filter(function (n) {
-      return isFinite(n) && TRUCK_ITEM_POOL.indexOf(n) !== -1;
-    }),
-  );
   presetIdx = Math.max(1, Number(partial && partial.preset) || 1);
   // 品级集合：只保留合法 1~5；空集合语义=不限制（不因其误清而静默屏蔽全部）
   var gs = ((partial && partial.grades) || []).map(Number).filter(function (n) {
@@ -339,7 +375,7 @@ function configure(partial) {
 }
 
 /**
- * 一车货物里命中「已勾选参与且尚有存货」物品的最优（最小）rank；无命中返回 -1。
+ * 一车货物里命中「清单内且尚有存货」物品的最优（最小）rank；无命中返回 -1。
  * 槽位被抢后 itemId 仍留在 lootRewardResult、只有 itemCount 归 0（口径同游戏 empty.active），故空槽不算命中。
  * @param {object} view LootTruckView
  * @returns {{rank:number, itemId:number}}
@@ -353,9 +389,8 @@ function matchWanted(view) {
     var id = Number(entry.itemId);
     if (!isFinite(id)) continue;
     if (Number(entry.itemCount) <= 0) continue; // 已被抢空的槽（itemCount=0）不参与命中
-    if (disabled.has(id)) continue;
     var rank = rankMap.get(id);
-    if (rank === undefined) continue; // 池外物品不参与
+    if (rank === undefined) continue; // 清单外物品不参与
     if (best === -1 || rank < best) {
       best = rank;
       bestId = id;
@@ -1626,7 +1661,8 @@ function todayRefreshText() {
 
 /**
  * 向 reactor 注册本功能说明书：场景 Home/NWorldMap；6476 派兵出征 → offInCombat:true。
- *   面板两字段——目标物品 sortlist（勾选=参与、拖拽=优先级，checkable）+ 攻击战斗预设 select(1-8)；
+ *   面板两字段——目标物品 dynlist·sortable 组合档（在列=参与、拖拽=优先级、🗑 移出、「＋ 添加物品」弹层候选由表推导）
+ *   + 攻击战斗预设 select(1-8)；
  *   扫描节奏用复合字段 scansched（默认/全天固定/自定义时段），其余间隔/池为内置常量，funcType 恒 1 不进配置。
  */
 var presetOptions = battlePresetOptions();
@@ -1644,7 +1680,6 @@ reactor.register({
     interceptOn: true,
     ...dispatchDefaults,
     order: TRUCK_ITEM_POOL.slice(),
-    off: [],
     preset: 1,
     grades: ALL_GRADES.slice(),
     threat: true,
@@ -1657,10 +1692,11 @@ reactor.register({
       return { start: r.start, end: r.end, iv: r.iv };
     }),
   },
-  version: 4,
+  version: 5,
   // v1（24 格 × 占比 × cap）→ v2（扫描时段表）：旧键直接丢弃，新表按默认推荐时段起。
   // v2 → v3：全天固定取消静默时段概念，删 quiet* 残留键（读数已在 sanitizeScan 里忽略）。
   // v3 → v4：克制三档战力比上限的默认值丢失（存档空串/0/负数）→ 回填 1.5 / 1.2 / 0.8。
+  // v4 → v5：目标物品改「动态添加组合档」（在列=参与，🗑 移出）：旧勾选停用项从 order 剔除，off 键废弃。
   migrate: function (c) {
     delete c.refreshCap;
     delete c.refreshPreset;
@@ -1670,6 +1706,14 @@ reactor.register({
     if (!(Number(c.ratioCounter) > 0)) c.ratioCounter = RATIO_DEFAULT.counter;
     if (!(Number(c.ratioSame) > 0)) c.ratioSame = RATIO_DEFAULT.same;
     if (!(Number(c.ratioCountered) > 0)) c.ratioCountered = RATIO_DEFAULT.countered;
+    if (Array.isArray(c.order) && Array.isArray(c.off) && c.off.length) {
+      var offSet = {};
+      for (var i = 0; i < c.off.length; i++) offSet[String(Number(c.off[i]))] = 1;
+      c.order = c.order.filter(function (n) {
+        return !offSet[String(Number(n))];
+      });
+    }
+    delete c.off;
     return c;
   },
   fields: [
@@ -1688,11 +1732,13 @@ reactor.register({
     },
     {
       key: 'order',
-      type: 'sortlist',
-      checkable: true,
-      offKey: 'off',
+      type: 'dynlist',
+      sortable: true,
+      addNoun: '物品',
+      all: truckItemPool,
+      common: TRUCK_ITEM_POOL,
       label: '目标物品',
-      hint: '勾选要拦截的物品，越靠上优先级越高；命中其一即视为可打目标',
+      hint: '越靠上优先级越高，命中其一即视为可打目标；🗑 移出目标，「＋ 添加物品」从游戏配置候选中挑选',
       resolve: item.sortResolve,
     },
     {
@@ -1747,7 +1793,11 @@ reactor.register({
       section: '拦截判定',
       secCollapsible: true,
       secCollapsed: true,
-      label: '只打能赢（战力+克制判定）',
+      secSummary: function (c) {
+        return c && c.threat === false ? '关' : '开';
+      },
+      label: '只打能赢',
+      hint: '开=每轮先探我方满编战力，按「我克/同军种/被克」三档战力比上限筛车，判不赢的不拦',
     },
     {
       key: 'ratioCounter',
@@ -1818,7 +1868,6 @@ reactor.register({
       ...c,
       interceptOn: c.interceptOn !== false,
       order: Array.isArray(c.order) ? c.order.slice() : TRUCK_ITEM_POOL.slice(),
-      off: Array.isArray(c.off) ? c.off.slice() : [],
       preset: Number(c.preset) || 1,
       grades: Array.isArray(c.grades) ? c.grades.slice() : ALL_GRADES.slice(),
       threat: c.threat !== false,

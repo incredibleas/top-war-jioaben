@@ -203,7 +203,9 @@ test('空投补给：1024 全量、10181 增删、关闭重开后按蓝色限额
     );
   }
   const orderField = spec.fields.find((f) => f.key === 'exchangeOrder');
-  assert.equal(orderField.type, 'sortlist');
+  assert.equal(orderField.type, 'dynlist');
+  assert.equal(orderField.sortable, true);
+  assert.equal(orderField.checkable, true);
   assert.deepEqual(orderField.all(), spec.defaults.exchangeOrder);
   const times = { start: 1797339600, end: 1797343200 };
   const blue = { id: 22100, item: 19, point: 408247, state: 0 };
