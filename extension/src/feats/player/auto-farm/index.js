@@ -363,6 +363,27 @@ function blockKvkPoint(x, y) {
   if (timer && typeof timer.unref === 'function') timer.unref();
 }
 
+/**
+ * 子引擎（mechBuild/bountyFarm）KVK 连通闸：本服图恒过；KVK 图与主规则 902 前置完全同口径——
+ * 只读 1463 判定，不通走 5min 点黑（kvkBlockedUntil/blockKvkPoint 共享，主路径踢过点的退避这里同样省一次探测）。
+ * @param {number} x 落点坐标
+ * @param {number} y 落点坐标
+ * @returns {Promise<boolean>} 是否可对该点发写请求
+ */
+async function kvkPass(x, y) {
+  if (!onKvkMap()) return true;
+  var key = (x | 0) + ',' + (y | 0);
+  if ((kvkBlockedUntil[key] | 0) > Date.now()) return false;
+  if (!(await judgeKvkConnect(x, y))) {
+    blockKvkPoint(x, y);
+    return false;
+  }
+  return true;
+}
+
+/** 注入 mechBuild/bountyFarm 的 KVK 闸组合（判据单一来源，与主派发闸同源） */
+const kvkHost = { onMap: onKvkMap, pass: kvkPass, claims: neutralClaims };
+
 /** @param {object} o @returns {boolean} 是否自有属性 */
 function hasOwn(o, k) {
   return Object.prototype.hasOwnProperty.call(o, k);
@@ -1910,11 +1931,13 @@ function install(ctx) {
     },
     // 共享 1 个出征名额（机械田优先）：mech 发 1033 前用 bounty 的 busy 做意图双检（mech 不反向 import bounty，免环）
     peer: { busy: bountyFarm.busy },
+    // KVK 图建塔前置：1463 连通闸 + 中立区在途去重（与主规则 902 前置同口径，20261230 批次③）
+    kvk: kvkHost,
   });
   // 悬赏下田子引擎：共用 autoFarm 的 net/alive，并复用同一个「下田时段」闸（停用/时段外自动撤回自有行军）
   bountyFarm.install({
     net: ctx.net,
-    alive: aliveFn, // KVK 图同样有悬赏采集（20261230 更正）：选地复用 normal.pick，派前连通闸在批次③接入
+    alive: aliveFn, // KVK 图同样有悬赏采集（20261230 更正）：选地复用 normal.pick，902 前走同一 1463 连通闸
     signal: function () {
       return ctxRef && ctxRef.signal;
     },
@@ -1923,6 +1946,7 @@ function install(ctx) {
       isIn: inFarmWindow,
       msToStart: msToNextWindowStart,
     },
+    kvk: kvkHost,
   });
   installed = true;
   log.info('installed.');

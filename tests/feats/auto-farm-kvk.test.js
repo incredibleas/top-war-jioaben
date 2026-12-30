@@ -189,6 +189,28 @@ test('autoFarm KVK 静态链路：1463 只读前置、1029 补状态、共享在
   assert.ok(src.includes("marchClaimedByOther(mid, 'autoFarm')"));
   assert.ok(src.includes('homeAliveFn'));
   assert.ok(src.includes("releaseOwner('autoFarm')"));
+  // 批次③（20261230）：mech/bounty 写请求前的 KVK 前置闸走宿主同一套 kvkHost（本服图直通、零影响）
+  assert.ok(src.includes('kvk: kvkHost'));
+  assert.ok(src.includes('async function kvkPass(x, y)'));
+  const mechSrc = fs.readFileSync(
+    new URL('../../extension/src/feats/player/auto-farm/mech-build.js', import.meta.url),
+    'utf8',
+  );
+  // 选地：在途登记点跳过 + 1463 不通 5min 短黑降级；1033 受理后按 marchId 认领；换图边沿脏 1031 TTL
+  assert.ok(mechSrc.includes('kvk.claims.claimed(pt.x | 0, pt.y | 0)'));
+  assert.ok(mechSrc.includes('await kvk.pass(pt.x | 0, pt.y | 0)'));
+  assert.ok(mechSrc.includes("owner: 'autoFarm', marchId: marchId"));
+  assert.ok(
+    mechSrc.includes('if (lastKvkMap !== null && lastKvkMap !== onKvk) towersLoadedAt = 0;'),
+  );
+  const bountySrc = fs.readFileSync(
+    new URL('../../extension/src/feats/player/auto-farm/bounty-farm.js', import.meta.url),
+    'utf8',
+  );
+  // 902 前：claimed 点让路 + 1463 不通短黑换点；受理后带 marchId 认领（复用宿主到家边沿释放链）
+  assert.ok(bountySrc.includes('kvk.claims.claimed(pt.x, pt.y)'));
+  assert.ok(bountySrc.includes('await kvk.pass(pt.x, pt.y)'));
+  assert.ok(bountySrc.includes("owner: 'autoFarm', marchId: mid"));
   // 批次②口径更正（20261230）：机械/悬赏子引擎只随总开关存活（homeAliveFn 仅留遗迹线）；
   // 时段闸 KVK 同样生效；recallAllFarms 用 kvkGather 归属闸豁免中立区队；换图边沿踢活两个子引擎周期。
   assert.match(src, /mechBuild\.install\(\{[\s\S]*?alive: aliveFn,/);

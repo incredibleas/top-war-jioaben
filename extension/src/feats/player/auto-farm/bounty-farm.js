@@ -179,6 +179,14 @@ var ledgerLoading = null;
 var intent = false;
 /** @type {Object<string, number>} 落点键 "x,y" → 拉黑到期墙上时刻（毫秒），会话级 */
 var pointBlacklist = {};
+/**
+ * @type {{onMap:function():boolean, pass:function(number,number):Promise<boolean>, claims:object}|null}
+ * 宿主注入的 KVK 闸组合（index kvkHost，20261230 批次③）：KVK 图 902 前 1463 连通判 + 中立区在途去重；
+ * 未注入按非 KVK 处理（本服路径零影响）。
+ */
+var kvk = null;
+/** KVK 不通落点的短退避拉黑时长：与 index blockKvkPoint 的 5min 同口径（连通随图况变化，不用被拒族 30min 黑） */
+var KVK_SKIP_MS = 5 * 60 * 1000;
 /** @type {number} 902 连续被全局限流的次数（成功派兵 / 非限流拒因即清零） */
 var rejectStreak = 0;
 /** @type {object|null} 宿主 reactor ctx（run 注入；用其托管的 setTimeout 做出家沉降窗） */
@@ -677,6 +685,18 @@ async function dispatchNeed(need, list) {
       log.debug('mech-build grabbed the slot during search, abort dispatch. family=%d', family);
       return cfg.holdPollMs;
     }
+    // KVK 图（批次③）：在途已登记的点不重复派；1463 连通不过 → 5min 短黑该点下拍换点（不猜发 902，与主规则同口径）
+    if (kvk && kvk.onMap()) {
+      if (kvk.claims.claimed(pt.x, pt.y)) {
+        log.debug('kvk point claimed in flight, retry later. family=%d', family);
+        return cfg.dispatchRetryMs;
+      }
+      if (!(await kvk.pass(pt.x, pt.y))) {
+        log.info('kvk bounty point not connected, skip. family=%d x=%d y=%d', family, pt.x, pt.y);
+        pointBlacklist[pt.x + ',' + pt.y] = Date.now() + KVK_SKIP_MS;
+        return cfg.dispatchRetryMs;
+      }
+    }
     var ret = await march.attack({
       marchType: KIND_FARM,
       target: { x: pt.x, y: pt.y },
@@ -703,6 +723,9 @@ async function dispatchNeed(need, list) {
         self: true,
       };
       persist();
+      // KVK 共享在途登记（批次③）：owner 'autoFarm' 带 marchId，复用宿主到家边沿 releaseOwned 链释放
+      if (kvk && kvk.onMap())
+        kvk.claims.claim({ x: pt.x, y: pt.y, owner: 'autoFarm', marchId: mid });
       rejectStreak = 0;
       log.info(
         'bounty march ok. family=%d(%s) %d/%d lvl=%d x=%d y=%d marchId=%s',
@@ -1040,7 +1063,7 @@ function onOwnHome(m) {
 /**
  * 安装（宿主 autoFarm 在 install 中调用）：注入网络底座、运行态探针 alive、下田时段闸 gate。
  * 缺 net 即失败（不激活）；alive/gate 缺失时回退默认（恒不在场 / 全天在窗）。
- * @param {{net:object, alive:function():boolean, signal?:function():(AbortSignal|null), gate?:{active:Function,isIn:Function,msToStart:Function}}} o
+ * @param {{net:object, alive:function():boolean, signal?:function():(AbortSignal|null), gate?:{active:Function,isIn:Function,msToStart:Function}, kvk?:{onMap:function():boolean,pass:Function,claims:object}}} o
  * @returns {boolean}
  */
 function install(o) {
@@ -1055,6 +1078,7 @@ function install(o) {
     if (typeof o.gate.isIn === 'function') gate.isIn = o.gate.isIn;
     if (typeof o.gate.msToStart === 'function') gate.msToStart = o.gate.msToStart;
   }
+  if (o.kvk) kvk = o.kvk; // KVK 闸组合（1463 连通 + neutralClaims 去重，宿主 index kvkHost）
   installed = true;
   log.info('installed.');
   return true;
