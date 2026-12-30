@@ -222,6 +222,7 @@
 | `mechaTreasure` 重装母舰 | 已加 `kvk`：同上，活动快照 + 零部队派遣协议与本服同构；`available` 仍由活动在期决定                                                     |
 | `domainTreasure` 领域寻宝 | 已加 `kvk`：挖矿名额走活动协议（8623），账号级；`available` 仍由活动在期决定                                                            |
 | `aureoleSlot` 摇摇机     | 已加 `kvk`：抽取走 9628/9630 活动协议，账号级；`available` 仍由两套皮活动在期决定                                                       |
+| `aureoleGift` 英雄大满贯礼包 | 已加 `kvk`：9849 钻石购买项是账号级活动协议；`available` 仍由英雄大满贯（`ActAureole1`）在期决定（不在期整行置灰「活动未开启」）      |
 
 #### D. 保持本服关闭（KVK 内不开放）
 

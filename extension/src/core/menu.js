@@ -155,6 +155,7 @@ export const MENU = [
           },
           { id: 'redBag', kind: 'feature', label: '红包自动领取', inlineStatus: true },
           { id: 'aureoleSlot', kind: 'feature', label: '摇摇机', inlineStatus: true },
+          { id: 'aureoleGift', kind: 'feature', label: '英雄大满贯礼包', inlineStatus: true },
           { id: 'cityAward', kind: 'feature', label: '城市庆典宝箱', inlineStatus: true },
         ],
       },

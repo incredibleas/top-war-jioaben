@@ -781,6 +781,11 @@ export default [
     usages: [
       {
         name: 'CMD_ACTIVITY_GOLD_BUY_ITEM',
+        feat: 'aureole-gift',
+        file: 'feats/activity/aureole-gift/constants.js',
+      },
+      {
+        name: 'CMD_ACTIVITY_GOLD_BUY_ITEM',
         feat: 'domain-treasure-gift',
         file: 'feats/activity/domain-treasure-gift/constants.js',
       },
