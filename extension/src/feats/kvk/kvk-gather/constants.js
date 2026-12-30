@@ -36,6 +36,8 @@ export const SCAN_CACHE_MS = 90 * 1000;
 export const TICK_IDLE_MS = 20 * 1000;
 /** @type {number} 有候选/缺名额时的补扫间隔 */
 export const TICK_BUSY_MS = 6 * 1000;
+/** @type {number} 派兵成功后仍有空位+候选时的补派间隔（比补扫更紧，行军占位以 856 实查为准） */
+export const TICK_DISPATCH_MS = 4 * 1000;
 /** @type {number} 902 与 920 之间的最短间隔（同拍串行） */
 export const ATTACK_GAP_MS = 1200;
 /** @type {number} 1463 未连通退避 */

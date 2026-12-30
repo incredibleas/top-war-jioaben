@@ -604,9 +604,17 @@ test('没有开放区/形态不可辨/自身坐标不可读：不扫描、不发
   neutralClaims.clear();
   let h = makeEngine({ getAreaState: () => ({ state: 0, leastTime: 3600 }) });
   h.engine.start();
-  await h.engine.tickOnce();
+  let delay = await h.engine.tickOnce();
   assert.equal(h.map.calls.length, 0);
   assert.equal(h.engine.getState().reason, 'no-open-area');
+  assert.equal(delay, 300000); // 1 小时外的开区压到 5 分钟封顶复查
+  h.engine.stop();
+
+  // 临近开区：按 leastTime + 2s 缓冲对齐唤醒，不再等满 20s 轮询
+  h = makeEngine({ getAreaState: () => ({ state: 0, leastTime: 5 }) });
+  h.engine.start();
+  delay = await h.engine.tickOnce();
+  assert.equal(delay, 7000);
   h.engine.stop();
 
   // 形态不可辨 → 没有候选区字母，直接待机

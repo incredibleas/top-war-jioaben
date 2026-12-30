@@ -31,6 +31,7 @@ import {
   SCAN_MAX_PER_TICK,
   SCAN_WIDTH,
   TICK_BUSY_MS,
+  TICK_DISPATCH_MS,
   TICK_IDLE_MS,
 } from './constants.js';
 import * as logic from './logic.js';
@@ -194,6 +195,16 @@ export class KvkGatherEngine {
 
   _nextDelay() {
     return TICK_IDLE_MS;
+  }
+
+  /**
+   * 无已开放区时的下一拍：对齐最早开区时刻（leastTime 为服务器秒，+2s 缓冲防时钟漂移），
+   * 下限 1s 防空转；封顶 5 分钟，防锚点/表数据中途变化后长睡错过。不可读回常规轮询。
+   * @param {number} nextOpenMs 各未开区 leastTime 换算毫秒的最小值（不可读为 Infinity）
+   */
+  _nextOpenDelay(nextOpenMs) {
+    if (!Number.isFinite(nextOpenMs) || nextOpenMs <= 0) return TICK_IDLE_MS;
+    return Math.min(Math.max(nextOpenMs + 2000, 1000), 5 * 60 * 1000);
   }
 
   _ensureCycle() {
@@ -472,6 +483,7 @@ export class KvkGatherEngine {
   _openAreas(k, form, seasonId, areas) {
     var open = [];
     var unreadable = 0;
+    var nextOpenMs = Infinity;
     for (var i = 0; i < areas.length; i++) {
       var area = areas[i];
       var st;
@@ -496,9 +508,14 @@ export class KvkGatherEngine {
         unreadable++;
         continue;
       }
-      if (Number(st.state) === 1) open.push(area);
+      if (Number(st.state) === 1) {
+        open.push(area);
+      } else {
+        var lt = Number(st.leastTime);
+        if (Number.isFinite(lt) && lt > 0) nextOpenMs = Math.min(nextOpenMs, lt * 1000);
+      }
     }
-    return { open: open, unreadable: unreadable };
+    return { open: open, unreadable: unreadable, nextOpenMs: nextOpenMs };
   }
 
   _scanWindows(form, area, self) {
@@ -861,7 +878,7 @@ export class KvkGatherEngine {
       );
       this.target = null;
       this._targetKey = '';
-      return TICK_IDLE_MS;
+      return this._nextOpenDelay(areaState.nextOpenMs);
     }
 
     // 自动选址：已开放区中取最高档，同档取离自身最近（自身坐标不可读则不猜，待下一拍）
@@ -924,7 +941,8 @@ export class KvkGatherEngine {
       if (!list.length) {
         this._note(this.reason === 'scan-failed' ? 'scan-failed' : 'no-candidate');
         this._emitUI();
-        return TICK_IDLE_MS;
+        // 开区抢点：本区还有窗没铺到时空扫节拍收紧到补扫档，不等满 20s；901 本身失败仍保守退常规轮询
+        return this.reason === 'scan-failed' ? TICK_IDLE_MS : TICK_BUSY_MS;
       }
     }
 
@@ -997,7 +1015,7 @@ export class KvkGatherEngine {
     if (dispatched > 0) {
       if (this.reason !== 'speed-items-unreadable') this._note('');
       this._emitUI();
-      return this._freeSlots(march) > 0 && this.candidates.length ? TICK_BUSY_MS : TICK_IDLE_MS;
+      return this._freeSlots(march) > 0 && this.candidates.length ? TICK_DISPATCH_MS : TICK_IDLE_MS;
     }
     if (notConnected) this._note('not-connected');
     else if (heroBusy) this._note('rows-busy');
