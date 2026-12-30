@@ -2171,6 +2171,31 @@ export const gameData = {
     }
   },
 
+  /**
+   * 「挑战白须宝箱」（世界地图实体 pointType 306）可领坐标快照的内存投影。
+   * 源码逐字（CQ26ClearBossData.updateWorldRewardInfo）：`worldRewardList = e.pos || []` 且
+   *   `_worldRewardMap[e.x + '_' + e.y] = true`；`canGetWorldReward(x,y)` 就是查这张表。
+   * 只吐 `{x,y}` 标量新对象：22005 载荷本身只带坐标，`pointId` 在 306 地块里（feat 另取）。
+   * @returns {Array<{x:number,y:number}>|null} null=符号漂移/cbd 未就绪（调用方降级为 22005 推送副本）；
+   *   **空数组 = 一颗可领的都没有**（游戏侧「首份 22005 到达前」也是空数组，与「已领完」同形无从区分，
+   *   故一律按无候选处理，靠 push 唤醒即可）
+   */
+  cq26CbRewardPos() {
+    var p = this._cq26();
+    var cbd = p && p.cbd;
+    var list = cbd ? cbd.worldRewardList : null;
+    if (!Array.isArray(list)) return null;
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i] || {};
+      var x = Number(r.x) | 0;
+      var y = Number(r.y) | 0;
+      if (!x && !y) continue;
+      out.push({ x: x, y: y });
+    }
+    return out;
+  },
+
   // ── CQ26 雪原列车（印石专列，塔 id=4 = CQ26TOWERID.TRANSPORT）──────────────
   // 探针实证访问链：CQ26Controller.getInstance() → ctrl.transportData（CQ26TransportData 单例）
   // 列车权威时刻只在 2365 应答的 curTrain/lastTrain.baseInfo.times 里（顶层 data.times 实测恒为 []），

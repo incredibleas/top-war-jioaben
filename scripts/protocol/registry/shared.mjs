@@ -151,6 +151,11 @@ export default [
     usages: [
       {
         name: 'CMD_WORLD_INFO',
+        feat: 'cb-chest',
+        file: 'feats/cq26/cb-chest/constants.js',
+      },
+      {
+        name: 'CMD_WORLD_INFO',
         feat: 'feast',
         file: 'feats/cq26/feast/constants.js',
       },
@@ -771,6 +776,11 @@ export default [
         name: 'PUSH_TILEINFO',
         feat: 'auto-hunt',
         file: 'feats/player/auto-hunt/constants.js',
+      },
+      {
+        name: 'PUSH_TILE',
+        feat: 'cb-chest',
+        file: 'feats/cq26/cb-chest/constants.js',
       },
       {
         name: 'PUSH_TILE',

@@ -27,6 +27,7 @@ import './feats/cq26/train/index.js';
 import './feats/cq26/excav/index.js';
 import './feats/cq26/shop/index.js';
 import './feats/cq26/wl-chest/index.js';
+import './feats/cq26/cb-chest/index.js';
 import './feats/cq26/energy-convoy/index.js';
 import './feats/cq26/ice-shake/index.js';
 import './feats/cq26/feast/index.js';
