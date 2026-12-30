@@ -1,5 +1,5 @@
 /**
- * CQ26 印石·巨兽盛宴三腿自动化（cq26Feast）
+ * CQ26 印石·巨兽盛宴两腿自动化（cq26Feast）
  *
  * 玩法：BWL（巨兽盛宴）线阶段机 push 22032：NONE(0)→GATHER(1)→FEED(2)→SHOW(3)→END(4)。
  *   FEED 期领盛宴礼盒（2106，0-9 共 10 箱，需已加入派系）；
@@ -7,22 +7,21 @@
  *   它是 10 槽共享抢夺（310 地块 playerList 累积至 10、curPower/maxPower=10），槽满即从 22064 快照清除、再领 s=3，故到点要快；
  *   候选来自 22064 全局快照（大世界亦达，游戏 CQ26BeastSecretGiftWorldUIIcon 同源），整体替换与游戏 updateSecretGiftList 一致；
  *   领取只发 {id,received:true} 无坐标，无需站在盛宴图/盯视口（同礼盒跨图）。领取前可知礼品内容
- *   （310 地块 m.rewardItemId，经 RewardController 解成物品组），可选物品白名单只领含指定物品的巨熊宝藏；BWL 奖励宝箱（2104）是
- *   BWL 线宝箱（315 地块 specIndex=0），与 NWL 遗失之箱**共享 remainChestNum 日额度**（22072 权威）。
+ *   （310 地块 m.rewardItemId，经 RewardController 解成物品组），可选物品白名单只领含指定物品的巨熊宝藏。
  *   融冰（2103）由玩家手动，本 feat 不再管；急速解冻（2129，原「摇一摇」）已拆出为独立 feat（ice-shake.js，挂基础设置组）。
  *
+ * 315 奖励宝箱（2104 收 `specIndex===0` 箱 / 2105 已开表）**已并入「遗失之箱」feat（cq26WlChest）**：
+ *   同一份 315 实体、同一份 `remainChestNum` 日额度、游戏弹窗两条分支连标题图标都共用，拆两个所有者只会
+ *   得到两个「已领 5/5」与最后一格的互相抢；分线判据（`m.specIndex`）与出网号留在 wl-chest 一处。
+ *
  * 协议清单（报文实证 dashcam rec 11981629951662 / dashcam-rec-20261109T205818-印石-我的日常.ndjson）：
- *   2104 BWL_GET_CHEST       req `{x,y}` → resp `{rewardResult}`（**本录零样本**，形态按源码 CQ26WLWorldRewardBoxPop）
- *   2105 BWL_OPENED_CHEST_LIST req `{}` → resp `{posList:[{x,y}]}`（1 发，空表）
  *   2106 FEAST_GET_GIFT      req `{pointIndex:0-9}` → resp 空体（header.s===0 即成功，18 发）；发奖明细走 22075
  *   2108 SECRET_GIFT         req `{id:Int64,received:true}` → resp `{id,rewardId,playerInfo,record}`（12 发）
  *   22032 push `{feastPhase:{state,gatherTime,beginTime,endTime,displayEndTime}}`（4 条，GATHER 窗 300s）
  *   22064 push `{gift:[{id:Int64,pos:{x,y,k},endtime}]}` 巨熊宝藏倒计时态全局快照（41 条，含空表；礼物 endtime 前 ~32s 出现、槽满即清除，整体替换=权威）
  *   22073 push `{player:{giftCount,blue,feedCount,claimedIndexList,secretGiftCount}}`（25 条）
  *   22075 push `{pointIndex,blue,claimedIndexList,rewardResult:{items,…}}` 礼盒发奖（10 条）
- *   22072 push 额度权威 `remainChestNum`（与 wl-chest 同源；BWL/NWL 共享，源码 onClickGetReward 两分支都查它）
- *   901 resp / 10018 push：315 地块 `m.{specIndex,leftTimes,expireTime,initSid,…}`（剩余次数实证拼写 leftTimes；另留 lefftTimes 防御回落，本录/源码均未见）
- *     + 310 巨熊宝藏地块 `m.{id:Int64,rewardItemId,endTime,curPower,maxPower,initSid}`（id 与 22064 gift.id 同源，按十进制串关联；
+ *   901 resp / 10018 push：310 巨熊宝藏地块 `m.{id:Int64,rewardItemId,endTime,curPower,maxPower,initSid}`（id 与 22064 gift.id 同源，按十进制串关联；
  *       rewardItemId 实录 5 种 52082911~52082915，2108 resp receiveReward 实证其物品组）
  *
  * 闸门（每腿按序短路，每个 skip 出口一条 debug 带上下文）：
@@ -32,37 +31,30 @@
  *   巨熊宝藏：cq26IsOpen → 日上限配置可读 → secretGiftCount<cap → 快照内 endtime≤now≤endtime+600s 且未领（到点即抢，10 槽共享）
  *     → 物品白名单（空=全领；非空只领含勾选物品的巨熊宝藏，310 地块缺失/解析不到 fail-closed 跳过）→ Int64 装箱往返自校验
  *     → 每拍一发。**不做阶段闸**（源码点击处理只查 endtime/额度/playerList）。
- *   奖励宝箱：cq26IsOpen → originSid 可知 → cq26WlInfo() 三态（null 跳过/0 睡到日界）→ 乐观额度 → 2105 已开表（每日一读）
- *     → 逐点（specIndex=0、本服、未过期、leftTimes>0、未开、未拉黑）→ 每拍一发。
  *
- * 纪律：三腿串行、每腿每拍至多一发写（sendGuarded 在途闸）；日界滚清（服务器日 todayStr）；
- *   逐目标被拒冷却 5min、连续 3 次当日拉黑；与 wl-chest **不做中央额度账本**（项目既有「抢占式、服务器权威」
- *   决策：双方各自每拍读 22072、串行出网，极端并发下服务器拒绝一方按可预期业务拒绝 info 处理）。
+ * 纪律：两腿串行、每腿每拍至多一发写（sendGuarded 在途闸）；日界滚清（服务器日 todayStr）；
+ *   逐目标被拒冷却 5min、连续 3 次当日拉黑。
  *
  * 导出面：协议号/配置号/阈值常量 + 全部决策纯函数，供单测（tests/feats/cq26-feast.test.js）与
  *   replay 对拍（scripts/verify-manifests/cq26-feast.mjs）复用同一份字典，判据不另抄。
  *
- * 刻意不做：不代选派系、不发 2455 技能、不做排行查询、不动镜头、不派兵（三动作均不占行军名额）；
- *   不主动扫全图（宝箱候选纯被动嗅探，unknown 箱才定向 901 重验）。
+ * 刻意不做：不代选派系、不发 2455 技能、不做排行查询、不动镜头、不派兵（两动作均不占行军名额）；
+ *   不主动扫全图（310 地块纯被动嗅探）。
  */
 import { createLog } from '../../../core/log.js';
 import { reactor } from '../../../core/reactor.js';
-import { gameData, gameConf, bits, worldMap } from '../../../core/game-api.js';
+import { gameData, gameConf, bits } from '../../../core/game-api.js';
 import { item } from '../../../core/item.js';
 import { createCycle } from '../../../core/cycle.js';
-import { fetchWindow } from '../../../core/map.js';
 import { CODE_NOT_SENT, rejectText, todayStr } from '../../../core/util.js';
 
 import {
-  CMD_GET_CHEST,
-  CMD_OPENED_LIST,
   CMD_GET_GIFT,
   CMD_SECRET_GIFT,
   PUSH_PHASE,
   PUSH_SECRET,
   PUSH_PLAYER,
   PUSH_GIFT_REWARD,
-  PUSH_WL_INFO,
   PUSH_TILE,
   CMD_WORLD_INFO,
 } from './constants.js';
@@ -73,8 +65,6 @@ const log = createLog('CQ26-FEAST');
 // ── 常量 ──────────────────────────────────────────────────────────────
 /** 功能 id（register / aliveFn / 日志共用一处字面量） */
 const FEAT_ID = 'cq26Feast';
-/** NWorldMapEntityType.CQ_26_WL_REWARD_BOX = 315（BWL/NWL 宝箱共用地块类型，按 specIndex 分线） */
-const POINT_TYPE_CHEST = 315;
 /** 巨熊宝藏世界地块点型 = 310（m.rewardItemId 是领取前可见的礼品配置 id；m.id 与 22064 gift.id 同源） */
 const POINT_TYPE_SECRET = 310;
 /** CQ26BeastFeastPhase.GATHER：集结期（cycle 活跃档判据之一；融冰已迁出本 feat） */
@@ -94,16 +84,6 @@ const SECRET_TTL_SEC = 600;
 const CFG_SECRET_CAP = 52000078;
 /** 巨熊宝藏礼品配置 id 全集（实录 5 种礼包 52082911~52082915；面板候选池据此解析，过滤本身按地块 rewardItemId 不钉死此表） */
 const SECRET_REWARD_IDS = [52082911, 52082912, 52082913, 52082914, 52082915];
-/** 定向 901 窗宽（照抄游戏跳图那一发的实录 {width:18,height:30,viewLevel:0}） */
-const PROBE_W = 18;
-/** 定向 901 窗高 */
-const PROBE_H = 30;
-/** 定向 901 视口层级（0=最近·全量，315/310 行只在此层级稳定下发） */
-const PROBE_VIEW_LEVEL = 0;
-/** 宝箱地块 TTL（毫秒）：leftTimes 是别人的消耗，不宜信太久前的快照（同 wl-chest） */
-const TILE_TTL_MS = 5 * 60 * 1000;
-/** 定向查询「窗里没找到目标」后的重试冷却（毫秒） */
-const MISS_COOL_MS = 10 * 60 * 1000;
 /** 同一目标连续被拒达此次数即当日拉黑 */
 const MAX_REJECT = 3;
 /** 单次被拒后的冷却毫秒 */
@@ -116,8 +96,6 @@ const GIFT_FEED_TTL_MS = 60 * 1000;
 const GIFT_BUSY_BACKOFF_MS = 20 * 1000;
 /** 2106 拒绝载荷 header.d「巨兽忙」文案键（sendPBV2 拒因落 ret.reason；瞬时态，非目标无效，同 auto-farm ERR_HERO_BUSY 口径） */
 const ERR_BEAST_BUSY = 'series_frost_feast_tips_beast_busy';
-/** 乐观额度扣减的寿命（毫秒）：超此仍未被 22072 回抵 ⇒ 当推送丢了，不再计入（同 wl-chest） */
-const OPT_DEBT_TTL_MS = 10 * 1000;
 /** 阶段号 → 面板展示名 */
 const PHASE_LABELS = { 0: '未开始', 1: '集结', 2: '投喂', 3: '展示', 4: '结束' };
 
@@ -128,10 +106,6 @@ var net = null;
 var installed = false;
 /** @type {object} 运行时配置（configure 灌入） */
 var MCFG = buildDefaults();
-/** @type {boolean} 定向 901 在途（宝箱腿探针，同刻至多一发） */
-var probeInFlight = false;
-/** @type {Object<string,number>} 箱键 → 上次「窗里没找到」时刻 */
-var missAt = Object.create(null);
 /** @type {Set<number>} 礼盒已领权威集（22073/22075/投影整体替换） */
 var claimedAuth = new Set();
 /** @type {Set<number>} 礼盒已领乐观集（2106 成功即加，权威到达后剪枝、日界滚清） */
@@ -151,21 +125,6 @@ var claimedSecret = new Set();
 var secretTiles = Object.create(null);
 /** @type {boolean} 「Int64 装箱不可靠」warn 去重（恢复后复位） */
 var boxDegradedWarned = false;
-/** @type {Object<string,{x:number,y:number,k:number,specIndex:number,leftTimes:number,expireTime:number,initSid:number,atMs:number}>}
- *  宝箱地块缓存（键 x_y；只由 901/10018 的 315 行写入） */
-var chestTiles = Object.create(null);
-/** @type {Set<string>} 已开权威集（2105 posList，每日一读） */
-var openedAuth = new Set();
-/** @type {Set<string>} 已开乐观集（2104 成功即加，日界滚清） */
-var openedOpt = new Set();
-/** @type {string} 2105 已读表的服务器日键（换日重读） */
-var openedLoadedDay = '';
-/** @type {number} 尚未被 22072 回抵的成功开箱数（乐观收紧额度，同 wl-chest） */
-var localSpent = 0;
-/** @type {number} 最后一笔乐观扣减的记账时刻 */
-var localSpentAt = 0;
-/** @type {number|null} 上一条 22072 的 remainChestNum（求增量回抵） */
-var lastSnapRemain = null;
 /** @type {object|null} 22032 feastPhase 的同帧标量副本 */
 var phaseSnap = null;
 /** @type {Object<string,number>} 目标键（i:/c:/g:/s:/o: 前缀）→ 连续被拒次数 */
@@ -186,16 +145,10 @@ var giftFeedSince = 0;
 var giftBusyUntil = 0;
 /** @type {boolean} 本拍是否存在候选/探针工作（决定 activeMs 档） */
 var hadCandidate = false;
-/** @type {boolean} 宝箱额度权威见底（决定睡到日界线） */
-var chestQuotaZero = false;
 /** @type {number} 最近一枚未熟巨熊宝藏的 endtime+余量（服务器秒；0=无，决定择时唤醒） */
 var nextSecretSec = 0;
-/** @type {boolean} 「额度快照不可得」debug 去重 */
-var noSnapshotWarned = false;
 /** @type {boolean} 「巨熊宝藏上限配置不可读」warn 去重 */
 var secretCapWarned = false;
-/** @type {number} 本场成功开奖励宝箱数（面板状态用） */
-var chestOpenedCount = 0;
 
 // ── 生命周期 ──────────────────────────────────────────────────────────
 /**
@@ -217,14 +170,12 @@ function install(ctx) {
 }
 
 /**
- * 运行：从投影播种各快照基线 + 订阅七路推送/应答，然后点火（退订由 reactor 托管）。
+ * 运行：从投影播种玩家/阶段快照 + 订阅五路推送/应答，然后点火（退订由 reactor 托管）。
  * 刻意不在此清 rejectCount/coolUntil/乐观集：places/kinds 门控会反复 pause→run，
  *   清零等于给服务器永久拒绝的目标无限续命；「当日」语义由 rolloverState 收。
  * @param {object} ctx reactor 上下文
  */
 function run(ctx) {
-  var seed = gameData.cq26WlInfo();
-  lastSnapRemain = seed && seed.remainChestNum != null ? Number(seed.remainChestNum) : null;
   var pl = gameData.cq26FeastPlayer();
   if (pl) {
     playerSnap = pl;
@@ -236,9 +187,8 @@ function run(ctx) {
   ctx.on.push(PUSH_SECRET, onSecretPush);
   ctx.on.push(PUSH_PLAYER, onPlayerPush);
   ctx.on.push(PUSH_GIFT_REWARD, onGiftRewardPush);
-  ctx.on.push(PUSH_WL_INFO, onWlInfoPush);
   ctx.on.push(PUSH_TILE, onTileInfo);
-  // 游戏自己视口请求的应答也走同一条 dispatch：被动嗅探 315/310 地块，零额外报文
+  // 游戏自己视口请求的应答也走同一条 dispatch：被动嗅探 310 地块，零额外报文
   ctx.on.resp(CMD_WORLD_INFO, onTileInfo);
   log.info('started.');
   cycle.kick();
@@ -249,12 +199,10 @@ function run(ctx) {
  * cycle 自重排由 alive() 自守，push 退订由 reactor 托管；本模块无自建定时器。
  */
 function pause() {
-  chestTiles = Object.create(null);
   secretTiles = Object.create(null);
   secretGifts = new Map();
   phaseSnap = null;
   playerSnap = null;
-  probeInFlight = false;
   giftFeedPending = false;
   giftBusyUntil = 0;
 }
@@ -373,37 +321,16 @@ function onGiftRewardPush(ev) {
 }
 
 /**
- * 22072：额度快照（唯一权威）→ 按增量回抵乐观扣减 + 唤醒。
- * 持平的推送不清账（同包里别的字段变了不带额度信息，抹掉在途那笔就会多撞一条被拒）。
- */
-function onWlInfoPush(ev) {
-  var b = pushBody(ev);
-  var v = b ? b.remainChestNum : null;
-  var raw = v == null || v === '' ? NaN : Number(v);
-  var r = Number.isFinite(raw) ? raw : null;
-  if (r != null) {
-    localSpent = cancelQuotaDebt(localSpent, lastSnapRemain, r);
-    lastSnapRemain = r;
-  }
-  noSnapshotWarned = false;
-  if (aliveFn()) cycle.kick();
-}
-
-/**
- * 901 应答 / 10018 推送 → 315 行并入宝箱地块缓存 + 310 行并入巨熊宝藏地块缓存。
+ * 901 应答 / 10018 推送 → 310 行并入巨熊宝藏地块缓存。
  * 两条通道的行形状一致，共用一个 ingest。
  * @param {object} ev bus 事件
  */
 function onTileInfo(ev) {
   var b = pushBody(ev);
   if (!b) return;
-  var nowMs = Date.now();
   var n = 0;
   var list = Array.isArray(b.pointList) ? b.pointList : b.pointInfos;
-  if (Array.isArray(list)) {
-    n += ingestChestTiles(list, chestTiles, nowMs);
-    n += ingestSecretTiles(list, secretTiles, nowMs);
-  }
+  if (Array.isArray(list)) n += ingestSecretTiles(list, secretTiles, Date.now());
   if (n && aliveFn()) cycle.kick();
 }
 
@@ -600,41 +527,6 @@ export function filterSecretsByItems(ready, tileMap, resolve, whitelist) {
 }
 
 /**
- * 纯函数：报文行数组 → 315 宝箱地块并入缓存（同 wl-chest ingestChestTiles）。
- * 剩余次数字段实证拼写为 `leftTimes`（dashcam-rec-20261109T205818 的 315 行 ×272、源码
- * CQ26WLWorldRewardBoxPop 均如此）；另留 `lefftTimes` 防御回落（本录与反编译源码均未出现该笔误形态）。
- * @param {Array<object>} list 901 pointList / 10018 pointInfos
- * @param {object} into 目标缓存（键 x_y）
- * @param {number} nowMs Date.now() 基准
- * @returns {number} 并入条数
- */
-export function ingestChestTiles(list, into, nowMs) {
-  var n = 0;
-  for (var i = 0; i < (list || []).length; i++) {
-    var p = list[i];
-    if (!p || Number(p.pointType) !== POINT_TYPE_CHEST) continue;
-    var m = p.m;
-    if (!m || typeof m !== 'object') continue;
-    var x = Number(p.x) | 0;
-    var y = Number(p.y) | 0;
-    if (!x && !y) continue;
-    var left = m.leftTimes != null ? m.leftTimes : m.lefftTimes;
-    into[x + '_' + y] = {
-      x: x,
-      y: y,
-      k: Number(p.k) || 0,
-      specIndex: m.specIndex == null ? -1 : Number(m.specIndex) || 0,
-      leftTimes: Number(left) || 0,
-      expireTime: Number(m.expireTime) || 0,
-      initSid: Number(m.initSid) || 0,
-      atMs: nowMs,
-    };
-    n++;
-  }
-  return n;
-}
-
-/**
  * 纯函数：报文行数组 → 310 巨熊宝藏地块并入缓存（键=十进制串 id，与 22064 gift.id 同源）。
  * m.id 走 readGiftId（19 位雪花不经 Number）；rewardItemId 非正跳过（无礼品内容无从过滤）。
  * 只写自己 new 的标量副本，绝不存报文本体引用（对象池化复用）。
@@ -668,122 +560,6 @@ export function ingestSecretTiles(list, into, nowMs) {
   return n;
 }
 
-/**
- * 纯函数：一颗 BWL 箱的地块级不可开判据（源码 clickCQ26WLRewardBox 显示闸对齐）。
- * @param {object} t 地块（ingestChestTiles 产出形状）
- * @param {number} nowSec 服务器秒（<=0 = 跳过过期闸）
- * @param {number|null} originSid 老家服号（null = 跳过归属闸）
- * @returns {string|null} 不可开原因；null=可开
- */
-export function chestBlockReason(t, nowSec, originSid) {
-  if (!t) return 'no-tile';
-  // 0 = BWL 盛宴线（本 feat）；>0 = NWL 分区（归 wl-chest）；-1 = specIndex 缺失（不敢猜线）
-  if (t.specIndex !== 0) return 'not-bwl';
-  if (t.leftTimes <= 0) return 'used-up';
-  if (nowSec > 0 && t.expireTime > 0 && t.expireTime <= nowSec) return 'expired';
-  if (originSid != null && t.initSid > 0 && t.initSid !== originSid) return 'other-server';
-  return null;
-}
-
-/**
- * 纯函数：宝箱地块缓存 → 本轮可开队列（只认 specIndex=0；最早过期优先）。
- * @param {object} tilesMap 地块缓存（键 x_y）
- * @param {object} g 闸门入参（opened/nowSec/now/ttlMs/coolUntil/rejectCount/keyPrefix/originSid/maxReject）
- * @returns {{ready:Array<object>, unknown:Array<object>, blocked:Array<{key:string,reason:string}>}}
- *   ready=地块新鲜可直接发 2104；unknown=地块过期需定向 901 重验；blocked=本轮确定不开
- */
-export function pickBwlChests(tilesMap, g) {
-  var o = g || {};
-  var openedSet = o.opened || new Set();
-  var now = o.now == null ? Date.now() : o.now;
-  var nowSec = Number(o.nowSec) || 0;
-  var ttl = o.ttlMs == null ? TILE_TTL_MS : o.ttlMs;
-  var cool = o.coolUntil || {};
-  var rej = o.rejectCount || {};
-  var prefix = o.keyPrefix == null ? 'c:' : o.keyPrefix;
-  var maxRej = o.maxReject == null ? MAX_REJECT : o.maxReject;
-  var ready = [];
-  var unknown = [];
-  var blocked = [];
-  var keys = Object.keys(tilesMap || {});
-  for (var i = 0; i < keys.length; i++) {
-    var key = keys[i];
-    var t = tilesMap[key];
-    if (t.specIndex !== 0) continue; // NWL 箱归 wl-chest，不入本腿视野
-    var rk = prefix + key;
-    if (openedSet.has ? openedSet.has(key) : openedSet[key]) continue;
-    if ((cool[rk] || 0) > now) {
-      blocked.push({ key: key, reason: 'cooling' });
-      continue;
-    }
-    if ((rej[rk] || 0) >= maxRej) {
-      blocked.push({ key: key, reason: 'blacklisted' });
-      continue;
-    }
-    if (now - t.atMs > ttl) {
-      unknown.push({ key: key, x: t.x, y: t.y, k: t.k });
-      continue;
-    }
-    var bad = chestBlockReason(t, nowSec, o.originSid);
-    if (bad) {
-      blocked.push({ key: key, reason: bad });
-      continue;
-    }
-    ready.push({
-      key: key,
-      x: t.x,
-      y: t.y,
-      k: t.k,
-      leftTimes: t.leftTimes,
-      expireTime: t.expireTime,
-    });
-  }
-  ready.sort(function (a, b) {
-    return a.expireTime - b.expireTime || a.x - b.x || a.y - b.y;
-  });
-  unknown.sort(function (a, b) {
-    return a.k - b.k || a.x - b.x || a.y - b.y;
-  });
-  return { ready: ready, unknown: unknown, blocked: blocked };
-}
-
-/**
- * 纯函数：额度读数 = 服务器快照 − 尚未回抵的乐观扣减（只往收紧方向偏；照抄 wl-chest 模式）。
- * @param {number} snapRemain 快照 remainChestNum
- * @param {number} spentSinceSnapshot 快照尚未反映的本模块成功开箱数
- * @returns {number} >=0
- */
-export function reconcileQuota(snapRemain, spentSinceSnapshot) {
-  return Math.max(0, (Number(snapRemain) || 0) - (Number(spentSinceSnapshot) || 0));
-}
-
-/**
- * 纯函数：一条 22072 到货后还剩几笔乐观陈账（按额度增量回抵，不是无脑清零；照抄 wl-chest）。
- * @param {number} spent 到货前的乐观条数
- * @param {number|null} prevRemain 上一条 22072 的 remainChestNum（null=首条，清账）
- * @param {number} curRemain 本条 22072 的 remainChestNum
- * @returns {number} >=0
- */
-export function cancelQuotaDebt(spent, prevRemain, curRemain) {
-  var s = Math.max(0, Number(spent) || 0);
-  if (curRemain == null || !Number.isFinite(curRemain)) return s;
-  if (prevRemain == null) return 0;
-  if (curRemain < prevRemain) return Math.max(0, s - (prevRemain - curRemain));
-  if (curRemain > prevRemain) return 0;
-  return s;
-}
-
-/**
- * 纯函数：这一笔成功开箱还需不需要记乐观扣减（照抄 wl-chest，防双扣）。
- * @param {number|null} snapAtSend 出网时读到的 remainChestNum
- * @param {number|null} snapNow 结算时读到的 remainChestNum
- * @returns {boolean}
- */
-export function needOptimisticDeduct(snapAtSend, snapNow) {
-  if (snapAtSend == null || snapNow == null) return true;
-  return snapNow >= snapAtSend;
-}
-
 // ── 数据源与日界 ──────────────────────────────────────────────────────
 /**
  * 当前阶段快照：投影优先（与游戏内存同源），不可用时回落自订 22032 副本。
@@ -809,20 +585,6 @@ function pruneClaimedOpt() {
 }
 
 /**
- * 两个字符串集求并（已开权威 ∪ 乐观）。
- * @param {Set<string>} a
- * @param {Set<string>} b
- * @returns {Set<string>}
- */
-function unionSets(a, b) {
-  var s = new Set(a);
-  b.forEach(function (v) {
-    s.add(v);
-  });
-  return s;
-}
-
-/**
  * 日界滚清：以服务器秒所在日为键，换日清「当日」语义的各账（拉黑/冷却/乐观集/已开表）。
  * claimedAuth 也清：投影/22073 下一拍即重新播种，服务器日界后 claimedIndexList 归零。
  * @param {number} nowSec 服务器秒（>0，调用方已过时刻闸）
@@ -835,55 +597,11 @@ function rolloverState(nowSec) {
   coolUntil = Object.create(null);
   giftFeedPending = false;
   giftBusyUntil = 0;
-  missAt = Object.create(null);
   claimedAuth = new Set();
   claimedOpt = new Set();
   claimedSecret = new Set();
-  openedAuth = new Set();
-  openedOpt = new Set();
-  openedLoadedDay = '';
-  localSpent = 0;
   factionNoWarnDay = '';
   log.debug('day rollover. day=%s', d);
-}
-
-/**
- * 当前生效的乐观扣减（纯读）：超 OPT_DEBT_TTL_MS 未被回抵 ⇒ 当推送丢了，不再计入。
- * @param {number} nowMs Date.now()
- * @returns {number}
- */
-function quotaDebt(nowMs) {
-  if (localSpent <= 0) return 0;
-  return nowMs - localSpentAt >= OPT_DEBT_TTL_MS ? 0 : localSpent;
-}
-
-/**
- * 决策侧取乐观账：账一过期就地清账并留一行 debug（宁多撞一次被拒，不饿死最后一颗箱）。
- * @param {number} nowMs Date.now()
- * @returns {number}
- */
-function effectiveSpent(nowMs) {
-  var d = quotaDebt(nowMs);
-  if (d === 0 && localSpent > 0) {
-    log.debug(
-      'optimistic quota debt expired (spent=%d age=%dms), drop it.',
-      localSpent,
-      nowMs - localSpentAt,
-    );
-    localSpent = 0;
-  }
-  return d;
-}
-
-/**
- * 距「下一个日界线 + 1 分钟」的毫秒（额度每日刷新；同 wl-chest）。
- * @returns {number} 不可得回 0
- */
-function dayBoundaryMs() {
-  var nowSec = gameData.serverTime() | 0;
-  var reset = gameData.nextDailyResetTs();
-  if (!nowSec || !reset) return 0;
-  return Math.max(0, (reset - nowSec) * 1000 + 60000);
 }
 
 // ── 调度 cycle ────────────────────────────────────────────────────────
@@ -891,8 +609,7 @@ function dayBoundaryMs() {
 const cfg = { activeMs: 5000, chainMs: 1500, idleMs: 60000, fallback: 30000 };
 
 /**
- * 单拍择时：成功出网 → chainMs 续发；阶段活跃/有候选 → activeMs；未熟巨熊宝藏 → 锤到 endtime+余量；
- * 宝箱额度见底且全场无事 → 睡到日界线（22032/22064/22072 push 随时 kick 打断）。
+ * 单拍择时：成功出网 → chainMs 续发；阶段活跃/有候选 → activeMs；未熟巨熊宝藏 → 锤到 endtime+余量。
  * @returns {Promise<number>} 下拍延迟毫秒
  */
 async function cycleRun() {
@@ -909,10 +626,6 @@ async function cycleRun() {
       if (wait > 0 && wait < delay) delay = Math.max(cfg.chainMs, wait);
     }
   }
-  if (chestQuotaZero && !hadCandidate && !phaseActive && nextSecretSec <= 0) {
-    var until = dayBoundaryMs();
-    if (until > 0) delay = until;
-  }
   return delay;
 }
 
@@ -924,13 +637,12 @@ const cycle = createCycle({
 });
 
 /**
- * 单拍：活动闸 → 时刻闸 → 日界滚清 → 三腿串行（每腿至多一发写 + 至多一发只读探针）。
+ * 单拍：活动闸 → 时刻闸 → 日界滚清 → 两腿串行（每腿至多一发写）。
  * @returns {Promise<void>}
  */
 async function cyclePass() {
   justActed = false;
   hadCandidate = false;
-  chestQuotaZero = false;
   nextSecretSec = 0;
   if (!gameData.cq26IsOpen()) {
     log.debug('CQ26 not open, idle.');
@@ -943,12 +655,9 @@ async function cyclePass() {
   }
   rolloverState(nowSec);
   var phase = currentPhase();
-  var originSid = gameData.cq26OriginServerId();
   if (MCFG.gift) await legGift(phase);
   if (!aliveFn()) return;
   if (MCFG.secret) await legSecret(nowSec);
-  if (!aliveFn()) return;
-  if (MCFG.chest) await legChest(originSid, nowSec);
 }
 
 // ── 腿 1：盛宴礼盒 2106（仅 FEED）──────────────────────────────────────
@@ -1197,242 +906,6 @@ function boxId(idStr) {
   return boxed;
 }
 
-// ── 腿 3：奖励宝箱 2104（BWL 线宝箱，与 wl-chest 共享额度）──────────────
-/**
- * 奖励宝箱腿：阶段闸（phase∈{未开始,结束,null} 整腿跳过，2105 首刷确定性拒绝实录 12-25）→ 额度三态
- *   → 2105 已开表（每日一读；被拒走 o:list 退避，冷却/停腿期间整段跳过）
- *   → 逐点闸 → 队头出网；地块过期以该箱坐标定向 901 重验。
- * @param {number|null} originSid 老家服号
- * @param {number} nowSec 服务器秒
- * @returns {Promise<void>}
- */
-async function legChest(originSid, nowSec) {
-  if (originSid == null) {
-    log.debug('2104 skip: origin server id unknown.');
-    return;
-  }
-  // 阶段闸（实录 12-25 22:10 首刷）：BWL 未开轮（phase=NONE）或已结束时服务器对 2105 确定性回
-  //   `s=3/common_159995`（游戏侧同态根本不读已开表）。两路镜像都缺（null=尚未收到 22032）同样不撞。
-  var ph = currentPhase();
-  if (!ph || ph.state === 0 || ph.state === 4) {
-    log.debug('2105 skip: feast phase=%s (BWL line inactive).', ph ? String(ph.state) : 'unknown');
-    return;
-  }
-  var info = gameData.cq26WlInfo();
-  if (!info) {
-    if (!noSnapshotWarned) {
-      noSnapshotWarned = true;
-      log.debug('no 22072 snapshot yet, skip chest leg (must not read as quota 0).');
-    }
-    return;
-  }
-  if (info.remainChestNum <= 0) {
-    chestQuotaZero = true;
-    log.debug('chest quota used up today (limit=%d).', info.chestDailyLimit);
-    return;
-  }
-  var spent = effectiveSpent(Date.now());
-  var remain = reconcileQuota(info.remainChestNum, spent);
-  if (remain <= 0) {
-    hadCandidate = true;
-    log.debug(
-      'optimistic quota 0 (snap=%d spent=%d), wait next 22072.',
-      info.remainChestNum,
-      spent,
-    );
-    return;
-  }
-  if (!net) {
-    log.warn('net unavailable, skip chest leg.');
-    return;
-  }
-  // 已开表每日读一发 2105（权威），乐观集盖「应答已到、表未刷」那一窗；
-  //   被拒走通用逐键退避（o:list）：5min 冷却、连拒 3 次当日停腿（rolloverState 日界复位），
-  //   闸门生效期间宝箱腿整段跳过，不再逐拍出网（BWL 线未开时服务器确定性拒绝）。
-  if (openedLoadedDay !== dayKey) {
-    var olk = 'o:list';
-    if ((coolUntil[olk] || 0) > Date.now()) {
-      log.debug('2105 cooling, chest leg blocked this pass.');
-      return;
-    }
-    if ((rejectCount[olk] || 0) >= MAX_REJECT) {
-      log.debug('2105 blacklisted today, chest leg halted until rollover.');
-      return;
-    }
-    if (net.isSending && net.isSending(CMD_OPENED_LIST)) return;
-    var sendErr = '';
-    var ret = await net.sendGuarded(
-      CMD_OPENED_LIST,
-      {},
-      {
-        protocol: 'sendPBV2',
-        onError: function (err) {
-          sendErr = (err && err.message) || String(err);
-        },
-      },
-    );
-    if (!aliveFn()) return;
-    if (ret && ret.code === CODE_NOT_SENT) {
-      log.warn('2105 not sent%s.', notSentSuffix(sendErr));
-      return;
-    }
-    if (!ret || !ret.ok) {
-      noteReject(olk, CMD_OPENED_LIST, ret, 'opened-list');
-      return;
-    }
-    var posList = (ret.data && ret.data.posList) || [];
-    openedAuth = new Set(
-      posList.map(function (r) {
-        return (Number(r && r.x) | 0) + '_' + (Number(r && r.y) | 0);
-      }),
-    );
-    rejectCount[olk] = 0;
-    delete coolUntil[olk];
-    openedLoadedDay = dayKey;
-    log.debug('2105 opened list loaded. n=%d', openedAuth.size);
-  }
-  var picked = pickBwlChests(chestTiles, {
-    opened: unionSets(openedAuth, openedOpt),
-    nowSec: nowSec,
-    now: Date.now(),
-    coolUntil: coolUntil,
-    rejectCount: rejectCount,
-    originSid: originSid,
-  });
-  var head = picked.ready[0] || null;
-  if (!head && picked.unknown.length) {
-    var target = picked.unknown[0];
-    if (canProbe('c:' + target.key)) {
-      await probeChestTile(target);
-      if (!aliveFn()) return;
-      picked = pickBwlChests(chestTiles, {
-        opened: unionSets(openedAuth, openedOpt),
-        nowSec: nowSec,
-        now: Date.now(),
-        coolUntil: coolUntil,
-        rejectCount: rejectCount,
-        originSid: originSid,
-      });
-      head = picked.ready[0] || null;
-    }
-  }
-  hadCandidate = !!head || picked.unknown.length > 0;
-  if (!head) {
-    log.debug(
-      'no openable bwl chest. tiles=%d unknown=%d blocked=%d reasons=%s',
-      Object.keys(chestTiles).length,
-      picked.unknown.length,
-      picked.blocked.length,
-      briefReasons(picked.blocked),
-    );
-    return;
-  }
-  await claimBwlChest(head, remain, info.remainChestNum);
-}
-
-/**
- * 该目标现在能不能发定向 901（在途单发 + miss 冷却；宝箱腿探针用）。
- * @param {string} key 探针窗心键或 'c:'+箱键
- * @returns {boolean}
- */
-function canProbe(key) {
-  if (probeInFlight || !net) return false;
-  if (net.isSending && net.isSending(CMD_WORLD_INFO)) return false;
-  return Date.now() - (missAt[key] || 0) >= MISS_COOL_MS;
-}
-
-/**
- * 以该箱坐标为窗心发一发定向 901 重验地块（照抄 wl-chest 探针形态，镜头不动）。
- * @param {{key:string,x:number,y:number,k:number}} c unknown 项
- * @returns {Promise<void>}
- */
-async function probeChestTile(c) {
-  probeInFlight = true;
-  var r = await fetchWindow(net, c.x, c.y, {
-    k: c.k || worldMap.serverId(),
-    width: PROBE_W,
-    height: PROBE_H,
-    viewLevel: PROBE_VIEW_LEVEL,
-    marchInfo: false,
-  });
-  probeInFlight = false;
-  if (!aliveFn()) return;
-  if (!r.ok) {
-    log.debug('901 chest probe failed. chest=%s code=%s', c.key, r.code);
-    return;
-  }
-  ingestChestTiles(r.points, chestTiles, Date.now());
-  var t = chestTiles[c.key];
-  if (!t || Date.now() - t.atMs > TILE_TTL_MS) {
-    missAt['c:' + c.key] = Date.now();
-    log.debug('901 window has no fresh chest tile. chest=%s k=%d', c.key, c.k);
-  } else {
-    delete missAt['c:' + c.key];
-    log.debug('901 resolved chest %s → left=%d', c.key, t.leftTimes);
-  }
-}
-
-/**
- * 发一条 2104 并结算（每拍至多一次）：乐观已开 + 乐观扣额（22072 增量回抵防双扣）。
- * @param {object} c 候选（ready 项）
- * @param {number} remain 出网前乐观剩余额度（日志用）
- * @param {number} snapAtSend 出网时的权威 remainChestNum
- * @returns {Promise<void>}
- */
-async function claimBwlChest(c, remain, snapAtSend) {
-  var t0 = Date.now();
-  var sendErr = '';
-  var ret = await net.sendGuarded(
-    CMD_GET_CHEST,
-    { x: c.x, y: c.y },
-    {
-      protocol: 'sendPBV2',
-      onError: function (err) {
-        sendErr = (err && err.message) || String(err);
-      },
-    },
-  );
-  if (!aliveFn()) {
-    log.debug('2104 ack after pause, drop bookkeeping. chest=%s', c.key);
-    return;
-  }
-  if (ret && ret.code === CODE_NOT_SENT) {
-    log.warn('2104 not sent%s. chest=%s', notSentSuffix(sendErr), c.key);
-    return;
-  }
-  if (!ret || !ret.ok) {
-    noteReject('c:' + c.key, CMD_GET_CHEST, ret, 'chest=' + c.key);
-    return;
-  }
-  openedOpt.add(c.key);
-  var snapNow = gameData.cq26WlInfo();
-  if (needOptimisticDeduct(snapAtSend, snapNow ? snapNow.remainChestNum : null)) {
-    localSpent++;
-    localSpentAt = Date.now();
-  }
-  rejectCount['c:' + c.key] = 0;
-  delete coolUntil['c:' + c.key];
-  justActed = true;
-  chestOpenedCount++;
-  var d = (ret && ret.data) || {};
-  var items = (d.rewardResult && d.rewardResult.items) || [];
-  var got = items
-    .map(function (it) {
-      return item.label(it.itemId) + '×' + (Number(it.itemCount) || 0);
-    })
-    .join(', ');
-  log.info(
-    '2104 bwl chest opened (%d,%d) k=%d quota=%d→%d cost=%dms → %s',
-    c.x,
-    c.y,
-    c.k,
-    remain,
-    Math.max(0, remain - 1),
-    Date.now() - t0,
-    got || 'empty reward',
-  );
-}
-
 // ── 共用记账 ──────────────────────────────────────────────────────────
 /**
  * CODE_NOT_SENT 的文案后缀：带抛错文案 vs 在途闸/超时（六个 not-sent 出口共用，文案零漂移）。
@@ -1506,12 +979,12 @@ function secretRewardPool() {
 }
 
 /**
- * 面板 defaults：总开关默认关，三腿默认全开（启用即三腿齐跑，可单独关）；
+ * 面板 defaults：总开关默认关，两腿默认全开（启用即两腿齐跑，可单独关）；
  *   secretItems 空数组 = 巨熊宝藏全领（dynlist「未添加=不过滤」语义，添加物品才启用白名单）。
  * @returns {object}
  */
 function buildDefaults() {
-  return { enabled: false, gift: true, secret: true, chest: true, secretItems: [] };
+  return { enabled: false, gift: true, secret: true, secretItems: [] };
 }
 
 /**
@@ -1580,25 +1053,7 @@ function secretStatusText() {
 }
 
 /**
- * 状态区「今日奖励宝箱」：本场开箱数 + 已知共享额度时的已领/日上限；
- *   额度与「遗失之箱」共享（22072 权威）：已领 = 日上限 − 剩余（夹 [0,上限]），快照未达不拿 0 冒充已领。
- * @returns {string}
- */
-function chestStatusText() {
-  if (!gameData.cq26IsOpen()) return '—';
-  var wi = gameData.cq26WlInfo();
-  var txt = '本场 ' + chestOpenedCount;
-  var limit = wi ? Number(wi.chestDailyLimit) || 0 : 0;
-  var remain = wi && wi.remainChestNum != null ? Number(wi.remainChestNum) : NaN;
-  if (limit > 0 && Number.isFinite(remain)) {
-    var done = Math.max(0, Math.min(limit, limit - remain));
-    txt += ' · 已领 ' + done + '/' + limit;
-  }
-  return txt;
-}
-
-/**
- * 面板 fields：状态区四行（盛宴阶段 / 今日礼盒 / 今日巨熊宝藏 / 今日奖励宝箱）+ 三腿开关行 + 巨熊宝藏物品（dynlist 动态添加，同雪原列车关键物品）。
+ * 面板 fields：状态区三行（盛宴阶段 / 今日礼盒 / 今日巨熊宝藏）+ 两腿开关行 + 巨熊宝藏物品（dynlist 动态添加，同雪原列车关键物品）。
  * @returns {object[]}
  */
 function buildFields() {
@@ -1624,16 +1079,8 @@ function buildFields() {
       status: true,
       get: secretStatusText,
     },
-    {
-      key: '_feastChest',
-      type: 'text',
-      label: '今日奖励宝箱',
-      status: true,
-      get: chestStatusText,
-    },
     { key: 'gift', type: 'checkbox', label: '自动礼盒' },
     { key: 'secret', type: 'checkbox', label: '自动巨熊宝藏' },
-    { key: 'chest', type: 'checkbox', label: '自动奖励宝箱' },
     {
       key: 'secretItems',
       type: 'dynlist',
@@ -1655,17 +1102,17 @@ function buildFields() {
     },
     {
       type: 'note',
-      text: '礼盒仅投喂期且需已加入派系；奖励宝箱与「遗失之箱」共享日额度；融冰请手动。',
+      text: '礼盒仅投喂期且需已加入派系；315 奖励宝箱请用「遗失之箱」；融冰请手动。',
     },
   ];
 }
 
 /**
- * toModuleCfg：面板 cfg → 运行时配置（三腿开关缺省按 true，历史残留键不透传）。
+ * toModuleCfg：面板 cfg → 运行时配置（两腿开关缺省按 true，历史残留键不透传）。
  * secretItems 兼容两形态：旧 multiopts 存档 = number[]（勾选 id）；新 itemlist 存档 = {[idStr]:{on:0|1}}
  *   （收集 on!==0 的 key）。归一为正整数 itemId 数组（去重/去非数）；空数组 = 巨熊宝藏全领。
  * @param {object} c 面板合并后配置
- * @returns {{enabled:boolean,gift:boolean,secret:boolean,chest:boolean,secretItems:number[]}}
+ * @returns {{enabled:boolean,gift:boolean,secret:boolean,secretItems:number[]}}
  */
 function normalizeCfg(c) {
   var o = c || {};
@@ -1692,7 +1139,6 @@ function normalizeCfg(c) {
     enabled: !!o.enabled,
     gift: o.gift !== false,
     secret: o.secret !== false,
-    chest: o.chest !== false,
     secretItems: items,
   };
 }
@@ -1711,18 +1157,14 @@ function configure(partial) {
 
 // 协议号/配置号/阈值/纯函数导出给单测与 replay 对拍（scripts/verify-manifests/cq26-feast.mjs）复用同一份字典
 export {
-  CMD_GET_CHEST,
-  CMD_OPENED_LIST,
   CMD_GET_GIFT,
   CMD_SECRET_GIFT,
   PUSH_PHASE,
   PUSH_SECRET,
   PUSH_PLAYER,
   PUSH_GIFT_REWARD,
-  PUSH_WL_INFO,
   PUSH_TILE,
   CMD_WORLD_INFO,
-  POINT_TYPE_CHEST,
   POINT_TYPE_SECRET,
   PHASE_GATHER,
   PHASE_FEED,
@@ -1731,10 +1173,6 @@ export {
   SECRET_TTL_SEC,
   CFG_SECRET_CAP,
   SECRET_REWARD_IDS,
-  PROBE_W,
-  PROBE_H,
-  PROBE_VIEW_LEVEL,
-  TILE_TTL_MS,
   MAX_REJECT,
   REJECT_COOL_MS,
   GIFT_FEED_TTL_MS,
@@ -1754,14 +1192,16 @@ reactor.register({
   kinds: ['homeland'],
   // 面板可用性：活动未开启时整卡置灰（只影响面板观感，运行期仍由 run 内的活动闸把关）
   available: () => (gameData.cq26IsOpen() ? true : { ok: false, reason: 'CQ26 印石活动未开启' }),
-  // 三动作均不派兵、不占行军名额，战斗态无需下线
+  // 两动作均不派兵、不占行军名额，战斗态无需下线
   offInCombat: false,
   defaults: buildDefaults(),
   fields: buildFields(),
   // v1：secretItems 从 itemlist 映射（{[idStr]:{on}}）改为 picklist 有序数组；旧映射收集 on!==0 的键转正整数。
-  version: 1,
+  // v2：2104/2105 奖励宝箱腿迁入 cq26WlChest（同一份 315 实体与日额度），删遗留 chest 键。
+  version: 2,
   migrate: function (cfg, from) {
     var out = Object.assign({}, cfg);
+    if (from < 2) delete out.chest;
     if (from < 1) {
       var raw = out.secretItems;
       if (Array.isArray(raw)) {

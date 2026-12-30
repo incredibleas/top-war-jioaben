@@ -197,7 +197,7 @@ export const MENU = [
       { id: 'cq26Mammoth', kind: 'feature', label: '猛犸突袭', showFields: true },
       { id: 'cq26WlBeast', kind: 'feature', label: '冰原巨熊', showFields: true },
       { id: 'cq26ArkEnergy', kind: 'feature', label: '保卫能量', showFields: true },
-      // 巨兽盛宴：三腿开关 + 物品白名单 + 多行状态行属独立参数，group 子项不渲染详细参数（panel.js renderGroupCard），故平级卡片
+      // 巨兽盛宴：两腿开关 + 物品白名单 + 多行状态行属独立参数，group 子项不渲染详细参数（panel.js renderGroupCard），故平级卡片
       { id: 'cq26Feast', kind: 'feature', label: '巨兽盛宴', showFields: true },
     ],
   },

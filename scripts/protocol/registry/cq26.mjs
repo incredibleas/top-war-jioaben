@@ -25,23 +25,9 @@ export default [
     fields: 'req {x,y}（315 specIndex=0 宝箱）→ resp 看 header.s',
     usages: [
       {
-        name: 'CMD_GET_CHEST',
-        feat: 'feast',
-        file: 'feats/cq26/feast/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 2105,
-    dir: 'C2S',
-    note: 'BWL 已开宝箱表（req {} → posList，只读每日一发）',
-    src: '',
-    fields: 'req {} → resp {posList[]} 已开宝箱表（只读每日一发）',
-    usages: [
-      {
-        name: 'CMD_OPENED_LIST',
-        feat: 'feast',
-        file: 'feats/cq26/feast/constants.js',
+        name: 'CMD_BWL_GET_CHEST',
+        feat: 'wl-chest',
+        file: 'feats/cq26/wl-chest/constants.js',
       },
     ],
   },
@@ -640,11 +626,6 @@ export default [
     src: '',
     fields: 'push {remainChestNum,…}（BWL/NWL 共享额度唯一权威）',
     usages: [
-      {
-        name: 'PUSH_WL_INFO',
-        feat: 'feast',
-        file: 'feats/cq26/feast/constants.js',
-      },
       {
         name: 'PUSH_WL_INFO',
         feat: 'wl-beast',
