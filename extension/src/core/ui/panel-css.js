@@ -257,7 +257,7 @@ export const PANEL_CSS = `
       font:inherit;font-size:var(--pc-fs);padding:8px 5px;border-radius:8px;cursor:pointer;
       white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .15s,color .15s;}
     .pc-tab.active .pc-ticon{opacity:1;}
-    .pc-tlabel{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;}
+    .pc-tlabel{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:600;}
     .pc-ticon{display:inline-flex;flex:0 0 auto;width:15px;height:15px;opacity:.85;}
     .pc-ticon svg{width:100%;height:100%;}
     .pc-tcount{flex:0 0 auto;font-size:var(--pc-fs-s3);opacity:.55;font-variant-numeric:tabular-nums;}
@@ -473,7 +473,7 @@ export const PANEL_CSS = `
     /* 行=内容不是控件：无描边底色块，行名不截断可换行 */
     .pc-dlist-row{display:flex;align-items:center;gap:6px;min-height:24px;padding:4px 6px;border-radius:6px;
       background:rgba(var(--pc-w),.075);color:var(--pc-fg);overflow-wrap:anywhere;}
-    .pc-dlist-row .pc-dlname{flex:1 1 auto;min-width:0;}
+    .pc-dlist-row .pc-dlname{flex:1 1 auto;min-width:0;font-weight:600;}
     /* 删除钮=同族描边图标（feather 垃圾桶，2026-12-30 批次6 替换 ×）：20px 钮位，::before 外扩到 24px 命中（WCAG 2.5.8），hover 转 danger */
     .pc-dlist-x{appearance:none;-webkit-appearance:none;position:relative;flex:0 0 auto;width:20px;height:20px;padding:0;
       display:inline-flex;align-items:center;justify-content:center;
@@ -497,7 +497,7 @@ export const PANEL_CSS = `
     .pc-dlist-item{appearance:none;-webkit-appearance:none;display:flex;align-items:center;gap:6px;width:100%;min-height:28px;padding:4px 8px;
       border:none;border-radius:6px;cursor:pointer;text-align:left;background:rgba(var(--pc-w),.06);color:var(--pc-fg);font:inherit;overflow-wrap:anywhere;}
     @media (hover:hover){.pc-dlist-item:not(.pc-dlist-on):hover{background:rgba(var(--pc-w),.12);}}
-    .pc-dlist-item .pc-dlinm{flex:1 1 auto;min-width:0;}
+    .pc-dlist-item .pc-dlinm{flex:1 1 auto;min-width:0;font-weight:600;}
     .pc-dlist-item .pc-dliok{flex:0 0 auto;color:var(--pc-green-fg);font-size:var(--pc-fs-s2);}
     .pc-dlist-item.pc-dlist-on{opacity:.45;cursor:default;}
     .pc-dlist-more{appearance:none;-webkit-appearance:none;width:100%;padding:7px;border:none;border-top:1px dashed rgba(var(--pc-w),.14);
@@ -631,9 +631,10 @@ export const PANEL_CSS = `
     .pc-ichkpush{margin-left:auto;}
     .pc-ichk2{flex:0 0 auto;width:14px;height:14px;margin:0;cursor:pointer;accent-color:#4aa3ff;}
     .pc-ichklbl2{margin-left:14px;}
-    .pc-iname{flex:0 0 66px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--pc-fs-s1);color:var(--pc-fg);}
-    /* fd.nameGrow：名称列改弹性填充（长物品名不截断，同行数字/勾选仍右对齐成列）；类写在 .pc-iname 之后靠源码顺序决胜特异度 */
-    .pc-iname.pc-namegrow{flex:1 1 auto;min-width:0;}
+    .pc-iname{flex:0 0 66px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--pc-fs-s1);color:var(--pc-fg);font-weight:600;}
+    /* fd.nameGrow：名称列改弹性填充（长物品名不截断，同行数字/勾选仍右对齐成列）；类写在 .pc-iname 之后靠源码顺序决胜特异度。
+       批次C：600 字重下长名变宽，nameGrow 档换行不截断（行高自然撑开），与 dynlist「行名不截断可换行」同口径 */
+    .pc-iname.pc-namegrow{flex:1 1 auto;min-width:0;white-space:normal;line-height:1.25;}
     /* 数量输入列：按视口比例定宽 clamp(48~56px)，border-box 让宽度即为实际占位（原 content-box 64px 实际占 74px）。
        一行固定开销（手柄12+名称66+两枚渠道勾选38×2+间距14+↑↓44+gap）已锁死 ~232px，360 视口行宽仅 286px，
        原 74px 把行尾 ↑↓ 挤出 26px（溢出被 .pc-sec 裁掉）；48px 容得下 3 字占位「无上限」（内容 38px）+ 四位数字。 */

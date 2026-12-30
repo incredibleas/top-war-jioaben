@@ -13,7 +13,7 @@
 5. **标签 320 单行**：字段标签在 320 视口必须单行；过长改短标签、限定语义移 hint，不允许折行或截断。
 6. **计数按「值」呈现**：清单计数（如「已添加 1」）用值色 + `tabular-nums`，不混入 muted 说明文字。
 7. **浅色主题说明文字**：hint/note 用 `--pc-muted-2` 实色（≥4.5:1），小标题保题色、计数保值色。
-8. **标签加粗分层**：字段行标签一律 600 字重（`.pc-rlab`、checkbox 的 `.pc-fname`、ctrlrow 的 `.pc-triolab`、弹层表单 `.pc-dlflab`），与容器档 `.pc-rngtitle` 同级；说明（hint/note）保持 400 + muted，「选项名 vs 描述」必须一眼可分（2026-12-30 用户确认，密室抢购「待开市轮询(秒)」实证普遍缺失）。
+8. **标签加粗分层**：字段行标签一律 600 字重（`.pc-rlab`、checkbox 的 `.pc-fname`、ctrlrow 的 `.pc-triolab`、弹层表单 `.pc-dlflab`），与容器档 `.pc-rngtitle` 同级；**选项名同样 600**——菜单 tab `.pc-tlabel`、dynlist 行名 `.pc-dlname`/`.pc-dlinm`、itemlist 物品名 `.pc-iname`（2026-12-30 批次C）；`fd.nameGrow` 的长物品名换行不截断（600 变宽后不挤成省略号）。说明（hint/note）保持 400 + muted，「选项名 vs 描述」必须一眼可分（2026-12-30 用户确认，密室抢购「待开市轮询(秒)」实证普遍缺失）。
 9. **行内紧凑、块间留白**：同一卡内的相邻行间距统一 4px（组卡勾选行 `.pc-cell`、字段行 `.pc-row`、带说明行包装 `.pc-cbhint/.pc-hintwrap`，2026-12-30 用户确认压缩，「基础设置」15 行实证过疏）；卡片/语义块之间的留白不随行动压缩。
 
 ## 2. 动态添加列表组件（dynlist）标准
