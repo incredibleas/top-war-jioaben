@@ -1740,7 +1740,11 @@ reactor.register({
       section: '拦截判定',
       secCollapsible: true,
       secCollapsed: true,
-      label: '只打能赢（战力+克制判定）',
+      secSummary: function (c) {
+        return c && c.threat === false ? '关' : '开';
+      },
+      label: '只打能赢',
+      hint: '开=每轮先探我方满编战力，按「我克/同军种/被克」三档战力比上限筛车，判不赢的不拦',
     },
     {
       key: 'ratioCounter',
