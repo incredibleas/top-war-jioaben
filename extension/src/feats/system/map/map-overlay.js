@@ -330,6 +330,12 @@ const CSS = `
     font:13px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;
     box-shadow:0 10px 36px rgba(0,0,0,.55);z-index:2147483640;}
   .pcg-win[hidden]{display:none;}
+  /* 触控档去掉毛玻璃（同面板纪律）：窗口与地图控件背后都是逐帧重绘的画布，模糊每帧重算、只在合成器扣 GPU；
+     底色同步提到近实色。地图是最需要手感的一块，别把帧预算花在模糊上。 */
+  @media (pointer:coarse),(max-width:560px){
+    .pcg-win{background:rgba(18,22,30,.97);backdrop-filter:none;-webkit-backdrop-filter:none;}
+    .pcg-win .pcg-mapctl,.pcg-win .pcg-mapstart,.pcg-win .pcg-mapchip{backdrop-filter:none;-webkit-backdrop-filter:none;}
+  }
   .pcg-head{flex:0 0 auto;padding:6px 8px 4px;}
   .pcg-titlebar{display:flex;align-items:center;cursor:move;user-select:none;touch-action:none;}
   .pcg-grip{opacity:.5;font-size:12px;letter-spacing:2px;margin-right:6px;}

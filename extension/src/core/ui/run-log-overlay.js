@@ -39,6 +39,11 @@ const CSS = `
     font:13px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;
     box-shadow:0 10px 36px rgba(0,0,0,.55);z-index:2147483640;}
   .pcl-win.pcl-moving{backdrop-filter:none;-webkit-backdrop-filter:none;}
+  /* 触控档去掉毛玻璃（同面板纪律）：浮层背后是逐帧重绘的游戏画布，模糊每帧重算、只在合成器扣 GPU；
+     底色同步提到近实色，避免 .92 直接透出亮色游戏文字。拖动/缩放态本来就临时关模糊，一并归到这条。 */
+  @media (pointer:coarse),(max-width:560px){
+    .pcl-win,.pcl-win.pcl-moving{background:rgba(18,22,30,.97);backdrop-filter:none;-webkit-backdrop-filter:none;}
+  }
   .pcl-win[hidden]{display:none;}
   .pcl-head{flex:0 0 auto;border-bottom:1px solid rgba(255,255,255,.1);padding:6px 8px 6px;}
   .pcl-titlebar{display:flex;align-items:center;cursor:move;user-select:none;touch-action:none;gap:6px;}

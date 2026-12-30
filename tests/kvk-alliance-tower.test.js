@@ -2217,7 +2217,7 @@ test('descriptor：3 行只读状态 + 双模式设置字段/顺序/默认值与
     byKey.team.options,
     Array.from({ length: 8 }, (_, i) => ({ value: i + 1, label: '战斗' + (i + 1) })),
   );
-  assert.equal(byKey.team.chips, true);
+  assert.equal(byKey.team.chips, undefined);
   assert.equal(byKey.team.gridMin, undefined);
   assert.equal(byKey.team.nowrap, undefined);
   assert.equal(byKey.team.showIf({ mode: 'preset' }), true);

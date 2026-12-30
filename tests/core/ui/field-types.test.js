@@ -1243,8 +1243,13 @@ test('multiopts chips 渲染：4 列按钮块 + 隐藏 checkbox 包裹文字 + �
     /<label class="pc-mopt pc-moptchip pc-moptdis"><input type="checkbox" class="pc-moptchk" value="2" disabled><span class="pc-moptlbl">战斗2<\/span><\/label>/,
   );
   assert.doesNotMatch(html, /grid-template-columns/);
+  // 胶囊为默认形态：不声明 chips 也走按钮块；显式 chips:false 才退回勾选栅格
   assert.match(
     multioptsType.render([1], { key: 'ores', options: MO_OPTS }, {}),
+    /class="pc-moptgrid pc-moptgridchips"/,
+  );
+  assert.match(
+    multioptsType.render([1], { key: 'ores', options: MO_OPTS, chips: false }, {}),
     /<label class="pc-mopt">/,
   );
 });
@@ -2280,8 +2285,8 @@ test('dynlist 组合档装配：fd.all 不补尾（清单=已添加）、弹层�
 });
 
 test('dynlist mount scroll 捕获：弹层内部滚动不收浮层，面板滚动照收（一滚即关回归）', () => {
-  const listeners = [];
   let hides = 0;
+  const listeners = [];
   const root = {
     classList: { remove() {} },
     querySelector: (sel) =>
@@ -2311,6 +2316,161 @@ test('dynlist mount scroll 捕获：弹层内部滚动不收浮层，面板滚�
   assert.equal(hides, 0, '弹层内 .pc-dlist-bd 滚动不得收起浮层');
   scroll.fn({ target: { closest: () => null } });
   assert.equal(hides, 1, '面板自身滚动照旧收起（浮层跟丢锚点）');
+});
+
+test('dynlist mount 开层宽限：刚打开浮层带来的滚动不收（Android「一打开就消失」回归）', () => {
+  let hides = 0;
+  const listeners = [];
+  const root = {
+    classList: { remove() {} },
+    querySelector: (sel) =>
+      sel === '.pc-dlist-pop'
+        ? {
+            hidePopover() {
+              hides++;
+            },
+          }
+        : null,
+  };
+  const panel = {
+    classList: { add() {} },
+    addEventListener: (on, fn, opts) => listeners.push({ on, fn, opts }),
+    querySelectorAll: (sel) => (sel.includes('.pc-dlist.pc-open') ? [root] : []),
+  };
+  const origCreate = globalThis.document.createElement;
+  globalThis.document.createElement = () => ({ showPopover() {}, hidePopover() {} });
+  try {
+    dynlistType.mount(panel, { debug() {} });
+  } finally {
+    globalThis.document.createElement = origCreate;
+  }
+  const before = listeners.find((l) => l.on === 'beforetoggle');
+  const scroll = listeners.find((l) => l.on === 'scroll');
+  before.fn({
+    newState: 'open',
+    target: { matches: (s) => s === '.pc-dlist-pop', closest: () => null },
+  });
+  scroll.fn({ target: { closest: () => null } });
+  assert.equal(hides, 0, '开层宽限期内面板滚动不得收起浮层');
+  const now = Date.now;
+  Date.now = () => now() + 1000;
+  try {
+    scroll.fn({ target: { closest: () => null } });
+  } finally {
+    Date.now = now;
+  }
+  assert.equal(hides, 1, '宽限期过后照旧按滚动收起');
+});
+
+test('dynlist 降级档点外收起：行尾 ✎ 是开层触发器，不得被同一次点击判成点外（Android「编辑点了没反应」回归）', () => {
+  let removes = 0;
+  const listeners = [];
+  const add = { setAttribute() {} };
+  const root = {
+    classList: {
+      add() {},
+      remove() {
+        removes++;
+      },
+    },
+    querySelector: (sel) =>
+      sel === '.pc-dlist-pop' ? { hidePopover() {} } : sel === '.pc-dlist-add' ? add : null,
+  };
+  const panel = {
+    classList: { add() {} },
+    addEventListener: (on, fn, opts) => listeners.push({ on, fn, opts }),
+    querySelectorAll: (sel) => (sel.includes('.pc-dlist.pc-open') ? [root] : []),
+  };
+  const origCreate = globalThis.document.createElement;
+  globalThis.document.createElement = () => ({});
+  try {
+    dynlistType.mount(panel, { debug() {} });
+  } finally {
+    globalThis.document.createElement = origCreate;
+  }
+  const click = listeners.find((l) => l.on === 'click');
+  assert.ok(click && !click.opts, '降级档必须挂面板级点外收起');
+  click.fn({ target: { closest: (sel) => (sel === '.pc-dlact' ? {} : null) } });
+  assert.equal(removes, 0, '点 ✎ 开层后不得被面板级点外收起当场关掉');
+  click.fn({ target: { closest: () => null } });
+  assert.equal(removes, 1, '点空白处照旧收起');
+});
+
+test('dynlist 复杂档 chips 联动：就地改状态位，不整块重绘表单主体（Android 卡顿/丢点击回归）', () => {
+  reactor.register({
+    id: 'ft-dlinplace',
+    label: '就地同步',
+    storageKey: 'pocketcc.ft-dlinplace.config',
+    defaults: { rules: [] },
+    toModuleCfg: (cfg) => cfg,
+    fields: [
+      {
+        key: 'rules',
+        type: 'dynlist',
+        label: '规则',
+        form: [
+          {
+            key: 'kind',
+            label: '种类',
+            kind: 'chips',
+            options: [
+              { value: 1, label: '钢' },
+              { value: 2, label: '铜' },
+            ],
+          },
+        ],
+        newRule: () => ({ kind: 1 }),
+        summary: (r) => ({ name: '规则' + r.kind }),
+      },
+    ],
+  });
+  configs['ft-dlinplace'] = { rules: [] };
+  const mkBtn = (fv) => ({
+    dataset: { fv },
+    textContent: '',
+    disabled: false,
+    classList: {
+      on: null,
+      toggle(_n, v) {
+        this.on = v;
+      },
+    },
+    setAttribute() {},
+    removeAttribute() {},
+  });
+  const b1 = mkBtn('1');
+  const b2 = mkBtn('2');
+  let rebuilds = 0;
+  const bd = {
+    get innerHTML() {
+      return this._h || '';
+    },
+    set innerHTML(v) {
+      rebuilds++;
+      this._h = v;
+    },
+    querySelector: () => null,
+    querySelectorAll: (sel) => (String(sel).indexOf('pc-dlchip') >= 0 ? [b1, b2] : []),
+  };
+  const box = {
+    dataset: { id: 'ft-dlinplace', fkey: 'rules' },
+    innerHTML: '',
+    classList: { add() {}, remove() {}, toggle() {} },
+    addEventListener() {},
+    querySelector: (sel) => (sel === '.pc-dlist-bd' ? bd : null),
+    querySelectorAll: () => [],
+    closest: () => null,
+  };
+  dynlistType.sync(box, { commit() {}, log: { debug() {} } });
+  const before = rebuilds;
+  const chipEl = {
+    closest: (sel) =>
+      sel === '.pc-dlchip' ? { disabled: false, dataset: { fk: 'kind', fv: '2' } } : null,
+  };
+  box.__pcDlistOps(chipEl);
+  assert.equal(rebuilds, before, '点胶囊不得重刷表单主体 innerHTML');
+  assert.equal(b2.classList.on, true, '选中态就地落到目标胶囊');
+  assert.equal(b1.classList.on, false, '单选档其余胶囊就地取消');
 });
 
 test('dynlist 复杂档走 module：摘要行「名 …… 值 ✎ 🗑」+ 表单弹层（chips/下拉/添加态底栏，无删除钮）', () => {

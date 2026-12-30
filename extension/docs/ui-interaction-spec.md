@@ -15,6 +15,7 @@
 7. **浅色主题说明文字**：hint/note 用 `--pc-muted-2` 实色（≥4.5:1），小标题保题色、计数保值色。
 8. **标签加粗分层**：字段行标签一律 600 字重（`.pc-rlab`、checkbox 的 `.pc-fname`、ctrlrow 的 `.pc-triolab`、弹层表单 `.pc-dlflab`），与容器档 `.pc-rngtitle` 同级；**选项名同样 600**——菜单 tab `.pc-tlabel`、dynlist 行名 `.pc-dlname`/`.pc-dlinm`、itemlist 物品名 `.pc-iname`（2026-12-30 批次C）；`fd.nameGrow` 的长物品名换行不截断（600 变宽后不挤成省略号）。说明（hint/note）保持 400 + muted，「选项名 vs 描述」必须一眼可分（2026-12-30 用户确认，密室抢购「待开市轮询(秒)」实证普遍缺失）。
 9. **行内紧凑、块间留白**：同一卡内的相邻行间距统一 4px（组卡勾选行 `.pc-cell`、字段行 `.pc-row`、带说明行包装 `.pc-cbhint/.pc-hintwrap`，2026-12-30 用户确认压缩，「基础设置」15 行实证过疏）；卡片/语义块之间的留白不随行动压缩。
+10. **多选开关组默认胶囊**：`type:'multiopts'` 的平铺选项一律渲染为胶囊（隐藏原生 checkbox、选中蓝底 + ✓，`fd.chips:false` 才退回勾选栅格；矩阵档 `.pc-mmtx` 保持原生勾选）；列宽 `auto-fit + 72px` 自适应，320 走 3 列、360/420 走 4 列，胶囊名禁折字；「全选/清空」与计数留在标题行（2026-12-30 用户确认统一）。
 
 ## 2. 动态添加列表组件（dynlist）标准
 
@@ -47,6 +48,12 @@
   替换早期 `›`/`×` 字符（2026-12-30 批次6 用户确认：`›` 无「编辑」心智、`×` 与编辑挨太近易误触）；
   两图标各 20px 钮位（命中 ≥24px）、视觉间距 10px；**✎ 为原生 button 且是唯一编辑入口**（2026-12-30 批次B 收窄：
   整行点击/行 tabindex/Enter 键闸退役，防「想选字却进编辑」误触；键盘 Tab 直达 ✎）；
+  **触控档（`pointer:coarse` / ≤560px）放大热区到 27×36**（2026-12-31 批次E/F，Android 反馈「✎ 点不到」）：
+  钮位/图标视觉不变、两者仍按行 gap 保持 6px 间距；`::before` 竖向按 `--pc-ctl-fs` 外扩（手指最容易点空的是高度），
+  横向只朝「远离对方」的一侧多扩 4px（✎ 往左、🗑 往右）——两键中线只差 26px，两侧都外扩 8px 会重叠 10px，
+  删除键把编辑的点击抢走（误删比点不到更糟）；中线因此恒留 **2px 死区**，与 PC 的 24px/2px 同档；
+  行高同步抬到 36px（热区不外溢抢邻行）。
+  `.pc-sec-body` 会把 `--pc-ctl-fs` 压到 s1 档，故触控档先把它抬回 `max(16px, --pc-fs)` 再派生（禁止写死 px）；
   修改走「点 ✎ →改值→保存」，**不允许**做成"只能删除重加"。
 - 行名不截断（可换行）；徽标（如「技」）用 accent 描边小胶囊。
 
@@ -65,6 +72,17 @@
     （缺省视为勾选，兼容存量行）；`fd.max` 达上限置灰「＋ 添加」并计数显 N/M。UID 清单经 `fd.uidItem:'好友'` 预设单点声明
     （core/ui 内展开 `uidFormFields` 三件套，check 档随 `rowCheck` 派生；玩法不得 import core/ui，arch 闸 ui-only-boot-and-self）。
   - **互斥项置灰**：跨行互斥的取值（如下田预设）在弹层内直接灰显占用项（title 说明），不等用户翻下拉。
+  - **联动就地同步、不重刷表单主体**（2026-12-31 批次E，Android「选的时候很卡 / 点了没反应」）：点胶囊/改下拉/勾选只
+    `syncFormBody` 就地改选中态/置灰态/勾选值（候选取值集合变了才换该组 `innerHTML`）；原实现每次 `bd.innerHTML`
+    全量重建，会把手指标下的按钮节点换掉（pointercancel 吞掉连点）、打断 IME/焦点，叠加面板 `backdrop-filter`
+    的整块重排即肉眼卡顿。**禁止回退成整块重绘**。
+  - **老 Chrome 降级档（无 Popover API）**（2026-12-31 批次E，Android WebView 110 实证）：弹层走流内展开。
+  面板级「点外收起」必须放行行尾 ✎——它和「＋ 添加」同为开层触发器，同一次点击先经容器委托开层、
+  再被点外规则判成关闭，表现就是「编辑点了没反应」；流内弹层随内容一起滚、锚点不丢，故该档**不挂**「滚动即收起」，
+  开层时 `scrollIntoView({block:'nearest'})` 把表单带进可视区（已可见则不动，不把刚点的那行顶出屏）。
+- **收起不是取消**（同批次）：打开态聚焦一律 `preventScroll`（焦点落进顶层 fixed 浮层会带出宿主面板滚动，被「面板滚动即收起」
+    规则当场判死）；开层后 450ms 内忽略面板滚动（开合瞬间 UA 布局稳定自带滚动）。浮层被动收起（点穿缺角/误滚）**不丢草稿**——
+    重开同一目标（同一行，行未变）续用内存草稿；只有「取消 / × / 保存 / 删除」才清草稿。
   - **编辑态底栏**：左「删除」（danger 描边，`margin-right:auto` 推开），右「取消 / 保存」；浅色主题 danger 用实色 #c23b3b。
   - feat 通过 `form:[fieldDesc…]` 声明，字段描述符复用现有类型渲染。
 
@@ -84,6 +102,14 @@
 - **浅色主题覆盖纪律**：面板通用 `button` 规则会盖掉自研控件底色，选中态胶囊/主按钮/danger 必须在
   `[data-theme="light"]` 下显式重声明（实证：chips 选中在白底面板被刷成浅灰）。
 - 320/360：行、弹层、按钮均通栏自适应；弹层内列表限高滚动（`overscroll-behavior:contain`）。
+- **触控档背板去毛玻璃**（2026-12-31 批次F，Android WebView 110 实证）：`backdrop-filter` 的开销全在合成器
+  （面板背后是逐帧重绘的游戏 WebGL 画面，每帧都要重算整块模糊；主线程 rAF 看不出来，中低端机 GPU 直接掉帧发热）。
+  触控档（`pointer:coarse` / ≤560px）置 `backdrop-filter:none` 并把 `--pc-bg` 提到近实色
+  （深色/浅色均 `.985`）——去掉模糊后 `.86` 会让亮色游戏画面清晰透字，实底换磨砂、面板仍自成一块；
+  桌面端保持 `blur(12px)` + `.86`（静止画面，模糊成本可忽略）。同档 `-webkit-tap-highlight-color:transparent`
+  关掉安卓默认灰闪，反馈交给控件自身选中态。同纪律适用于浮层窗口——运行日志 `.pcl-win`、聊天 `.pcw-win`、
+  全局地图 `.pcg-win`（含地图控件 `.pcg-mapctl/.pcg-mapstart/.pcg-mapchip` 的 6px 模糊）、跳转 `.pcj-win`
+  各自 shadow root 内的窗口规则同档去模糊并提到 `.97` 实底。
 
 ### 2.5 数据兼容纪律（迁移红线，2026-12-29 用户确认）
 
@@ -102,3 +128,17 @@
 | `minerules`                                | 带值添加       | dynlist 复杂模式（单行摘要 + chips 弹层）                                                    | 已迁移（2026-12-30 批次3，mine-cave 唯一用户；minerules 类型暂保留待退役定夺）                                              |
 | `farmrules`                                | 多维带值       | dynlist 复杂模式（两行式摘要 + chips 弹层）                                                  | 已迁移（2026-12-30 批次4，auto-farm 唯一用户；farmrules 类型暂保留待退役定夺）                                              |
 | `uidlist`                                  | 手输 UID 清单  | dynlist 复杂模式（`fd.uidItem` 预设，kind:'uid' 弹层 + rowCheck，行对象仍 `{uid,name,on?}`） | 已迁移（2026-12-30 批次6，五处：playerLike/imperial-decree/beast-breed/cs-hunt/secret-realm；uidlist 类型暂保留待退役定夺） |
+
+## 3. 内核兼容下限（Chromium 88）
+
+面板同时跑在桌面 Chromium 与安卓 WebView（`mobile/` 壳）里，同一个 bundle 不能假设内核是最新的。
+实测下限由语法决定：`#private` 字段要 84、`:is()/:where()` 与 `aspect-ratio` 要 88；低于下限不是「样式差一点」，
+而是**整包 SyntaxError 不执行**——玩家侧表现就是「图标/按钮点不动、点哪都没反应」（荣耀畅玩 40 plus 这一档反馈的形态）。
+因此：
+
+1. `esbuild.config.mjs` 的 `target` 钉在 `chrome88`（不是 110）：把比 88 新的语法在构建期降级掉，产物只多几十字节。
+2. 触控/响应式分支里凡是 88+ 才有的声明都要留降级路径：`dvh` 前先写一条 `vh`（视口单位会整条失效），
+   `aspect-ratio` 容器用 `@supports not (aspect-ratio:1)` 走 padding 撑高（子元素全绝对定位时 padding 盒即定位盒）。
+3. 运行时看得见：启动时 CORE 日志播一行 `kernel <宿主> · Chromium <n> · is/has/dvh/flexgap/popover`，
+   低于 88 追加一条 warn；安卓壳另在 logcat（`PccPerf`）记 `webview:<包名>@<版本> · chromium:<大版本>` 并按版本提示一次更新。
+4. 排障顺序：先看这两行内核版本，再怀疑业务逻辑——内核过旧时所有点击都会失联，且**不会**有 JS 报错出现在面板上。

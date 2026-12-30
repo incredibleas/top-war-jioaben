@@ -213,7 +213,8 @@ function bodyHTML(cfg) {
     ? '<div class="pc-rnghint">游戏地图贴图未就绪：先用坐标网格占位，稍后自动补上。</div>'
     : '';
   return (
-    `<div class="kvk-mapwrap" style="aspect-ratio:${wp[0]} / ${wp[1]};max-width:${maxW}px">` +
+    // aspect-ratio 要 Chromium 88+；低版本内核由 CSS 的 @supports 兜底用 padding 撑高（见 panel-css .kvk-mapwrap）
+    `<div class="kvk-mapwrap" style="--kvk-pad:${((wp[1] / wp[0]) * 100).toFixed(3)}%;aspect-ratio:${wp[0]} / ${wp[1]};max-width:${maxW}px">` +
     mapImgHTML(form) +
     dotsHTML(arks, cov, world) +
     selfHTML(me, world) +

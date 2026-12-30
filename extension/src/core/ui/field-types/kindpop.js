@@ -104,5 +104,7 @@ export function mountKindPopover(panel, log) {
       }
     });
   }
-  panel.addEventListener('scroll', hideKindPops, { capture: true, passive: true });
+  // 降级档浮层是流内展开、跟内容一起滚，锚点不丢——不挂滚动收起，否则老 Chrome 滚一下就没了（同 dynlist）
+  if (kindPopSupported)
+    panel.addEventListener('scroll', hideKindPops, { capture: true, passive: true });
 }

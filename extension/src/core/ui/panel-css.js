@@ -506,7 +506,12 @@ export const PANEL_CSS = `
     .pc-dlist-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;font-weight:600;color:var(--pc-title);
       border-bottom:1px solid rgba(var(--pc-w),.10);}
     .pc-dlist-hd .pc-dlist-px{appearance:none;-webkit-appearance:none;border:none;background:none;color:var(--pc-muted);font-size:var(--pc-fs-l1);line-height:1;cursor:pointer;padding:0;}
-    .pc-dlist-bd{max-height:240px;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:4px;padding:6px;}
+    /* 弹层滚动区跟随面板细滚动条规范（原生粗滚动条遮候选行，2026-12-30 用户反馈） */
+    .pc-dlist-bd{max-height:240px;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:4px;padding:6px;
+      scrollbar-width:thin;scrollbar-color:rgba(var(--pc-w),.18) transparent;}
+    .pc-dlist-bd::-webkit-scrollbar{width:6px;}
+    .pc-dlist-bd::-webkit-scrollbar-track{background:transparent;}
+    .pc-dlist-bd::-webkit-scrollbar-thumb{background:rgba(var(--pc-w),.18);border-radius:3px;}
     /* 候选条目=无框底色行（连加，弹层不关）；已添加项置灰带 ✓ 且不可点 */
     .pc-dlist-item{appearance:none;-webkit-appearance:none;display:flex;align-items:center;gap:6px;width:100%;min-height:28px;padding:4px 8px;
       border:none;border-radius:6px;cursor:pointer;text-align:left;background:rgba(var(--pc-w),.06);color:var(--pc-fg);font:inherit;overflow-wrap:anywhere;}
@@ -1021,11 +1026,13 @@ export const PANEL_CSS = `
     .pc-mopt span,.pc-mopt{white-space:normal;overflow-wrap:anywhere;}
     /* 短标签字段（fd.nowrap）：禁止折字，列宽不够时由 grid track 的 min-content 撑开列而不是把两字拆两行 */
     .pc-mopt.pc-moptnw{white-space:nowrap;overflow-wrap:normal;}
-    /* 胶囊按钮样式（fd.chips）：固定 4 列等宽圆角按钮块，隐藏原生 checkbox（仍可键盘聚焦），选中蓝底 + ✓ */
-    .pc-moptgrid.pc-moptgridchips{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;}
+    /* 胶囊按钮默认档（multiopts 平铺选项统一形态）：固定 4 列等宽圆角按钮块，隐藏原生 checkbox（仍可键盘聚焦），选中蓝底 + ✓。
+       fd.chips:false 退回勾选栅格；矩阵档（.pc-mmtx）不走这里 */
+    .pc-moptgrid.pc-moptgridchips{grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:6px;}
     .pc-mopt.pc-moptchip{display:block;position:relative;padding:0;line-height:1.25;}
     .pc-moptchip input[type=checkbox]{position:absolute;width:1px;height:1px;margin:0;opacity:0;pointer-events:none;}
-    .pc-moptlbl{display:flex;align-items:center;justify-content:center;gap:3px;width:100%;box-sizing:border-box;
+    /* 胶囊名一律不折字（选择器带 .pc-mopt 才压得过上面的通用 nowrap 放宽规则） */
+    .pc-mopt .pc-moptlbl{display:flex;align-items:center;justify-content:center;gap:3px;width:100%;box-sizing:border-box;
       min-height:30px;padding:4px 6px;border-radius:8px;border:1px solid rgba(var(--pc-w),.14);
       background:rgba(var(--pc-w),.045);color:var(--pc-soft);font-size:var(--pc-fs-s1);
       white-space:nowrap;overflow-wrap:normal;user-select:none;cursor:inherit;
@@ -1313,6 +1320,9 @@ export const PANEL_CSS = `
         repeating-linear-gradient(to right,rgba(120,170,255,.13) 0 1px,transparent 1px 25%),
         repeating-linear-gradient(to bottom,rgba(120,170,255,.13) 0 1px,transparent 1px 25%),
         #0b121c;}
+    /* aspect-ratio 要 Chromium 88+：老内核上属性被整条丢弃、容器会塌成 0 高，
+       用 padding 撑高兜底（子元素全是绝对定位，padding 盒即定位盒，不影响点位投影） */
+    @supports not (aspect-ratio:1){.kvk-mapwrap{height:0;padding-bottom:var(--kvk-pad,56.25%);}}
     /* 底图 = 运行期取到的游戏 HUD 小地图贴图：满铺拉伸到 worldPx 比例（与点位投影同源），
        未取到时 img 无 src 不占位，露出上面的坐标网格兜底 */
     .kvk-mapbg{position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:fill;
@@ -1615,15 +1625,41 @@ export const PANEL_CSS = `
     /* 横屏矮视口：给内容让出高度，pane 限高同步收紧 */
     @media (orientation:landscape) and (max-height:480px){
       .pc-titlebar{padding-top:6px;padding-bottom:6px;}
-      .pc-panel .pc-pane{max-height:50dvh;}
+      .pc-panel .pc-pane{max-height:50vh;max-height:50dvh;}
     }
     /* 触控/窄屏交互增强（不改变字号，字号统一走 --pc-fs 刻度）：放大命中区、恢复触控手感 */
     @media (pointer:coarse),(max-width:560px){
       .pc-panel button,.pc-panel input,.pc-panel select,.pc-panel textarea,.pc-panel label{touch-action:manipulation;}
+      /* 触控设备去掉背板毛玻璃：面板背后是逐帧重绘的游戏 WebGL 画面，backdrop-filter 每帧都要重算整块模糊，
+         这笔开销只在合成器（主线程 rAF 看不出来），中低端机的 GPU 直接体现在掉帧与发热。去掉模糊后
+         .86 的底色没有模糊兜底，亮色游戏画面会清晰透进面板（实证：至尊月卡促销图隔着面板一眼可读），
+         故触控档把背板提到 .985——用「实底」换掉「磨砂」，仍是独立的一块面板。桌面端继续保留毛玻璃。 */
+      .pc-panel{--pc-bg:rgba(18,22,30,.985);backdrop-filter:none;-webkit-backdrop-filter:none;}
+      .pc-panel[data-theme="light"]{--pc-bg:rgba(246,248,252,.985);}
+      /* 安卓 WebView 默认给可点元素刷一层灰色高亮，自绘控件点一下闪一片灰、像没点中；换成自己的状态反馈 */
+      .pc-panel{-webkit-tap-highlight-color:transparent;}
       /* 主操作与窗格/页签类按钮加大到便于触控的尺寸；标题栏 24px 按钮保持紧凑但已有独立热区 */
       .pc-panel .pc-btn,.pc-panel .pc-dadd,.pc-panel .pc-daddgroup,
       .pc-panel .pc-dchip,.pc-panel .pc-dbtn,.pc-panel .pc-dback,
       .pc-panel .pc-sch-mode,.pc-panel .pc-sch-add,.pc-panel .pc-lvacts button{min-height:44px;}
+      /* 动态列表行尾 ✎/🗑（2026-12-31 批次F）：视觉仍 20px 钮位 + 14px 图标、两者 6px 间距（PC 同款）。
+         触控档放大热区到 27×36：竖向按 --pc-ctl-fs 外扩（行内最容易点空的是高度），横向只朝「远离对方」
+         的一侧多扩 4px（✎ 往左、🗑 往右）——两键中线只差 26px，若两侧都外扩 8px 会重叠 10px，删除键
+         把编辑的点击抢走，误删比点不到更糟。中线因此恒留 2px 死区，与 PC 的 24px/2px 同档。
+         行高抬到热区高度，热区不外溢抢相邻行；.pc-sec-body 把 --pc-ctl-fs 压到 s1 档（≈12px），
+         触控档先把它抬回 16px 基准再派生（禁止写死 px）。 */
+      .pc-panel .pc-dlist-row,
+      .pc-panel .pc-dlact,.pc-panel .pc-dlist-x,.pc-panel .pc-dlist-px,
+      .pc-panel .pc-dlchip,.pc-panel .pc-dlfoot button{--pc-ctl-fs:max(16px,var(--pc-fs));}
+      .pc-panel .pc-dlist-row{box-sizing:border-box;min-height:calc(var(--pc-ctl-fs) * 2.25);}
+      /* inset 顺序 top right bottom left：右键的「远离侧」是右、左键的「远离侧」是左，别写反。 */
+      .pc-panel .pc-dlact::before{inset:calc(var(--pc-ctl-fs) * -0.5) -2px calc(var(--pc-ctl-fs) * -0.5) -6px;}
+      .pc-panel .pc-dlist-x::before{inset:calc(var(--pc-ctl-fs) * -0.5) -6px calc(var(--pc-ctl-fs) * -0.5) -2px;}
+      /* 表单弹层里的胶囊/底栏钮/弹层关闭 ✕ 同样是拇指目标 */
+      .pc-panel .pc-dlchip{min-height:calc(var(--pc-ctl-fs) * 2);padding:0 12px;}
+      .pc-panel .pc-dlfoot button{min-height:calc(var(--pc-ctl-fs) * 2.25);}
+      .pc-panel .pc-dlist-hd .pc-dlist-px{position:relative;}
+      .pc-panel .pc-dlist-hd .pc-dlist-px::before{content:'';position:absolute;inset:calc(var(--pc-ctl-fs) * -0.55);}
     }
     /* ── 运行日志一级类别 / 聊天窗口 / 全局地图（菜单改版）外部宿主与卡片样式 ── */
     /* 宿主能力态（桌面/Android vs iOS 仅查看） */
