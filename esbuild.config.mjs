@@ -121,7 +121,9 @@ if (ossBase) {
 const common = {
   bundle: true,
   format: 'iife',
-  target: ['chrome110'],
+  // 内核下限 Chromium 88（安卓 WebView 实际下限，见 core/host.js MIN_CHROMIUM_MAJOR）；
+  // 钉在 88 是为了把「比 88 更新」的语法在构建期就降级掉，别让老内核直接 SyntaxError 整包不执行。
+  target: ['chrome88'],
   sourcemap: !release,
   minify: release,
   legalComments: release ? 'none' : 'eof',

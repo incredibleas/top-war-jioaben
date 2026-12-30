@@ -145,7 +145,7 @@ await esbuild.build({
   outdir: outDir,
   bundle: true,
   format: 'iife',
-  target: ['chrome110'],
+  target: ['chrome88'],
   sourcemap: false,
   minify: false,
   legalComments: 'eof',

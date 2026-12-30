@@ -6,6 +6,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
@@ -38,6 +39,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.WindowCompat
+import org.json.JSONObject
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewCompat
@@ -73,6 +75,17 @@ class MainActivity : Activity() {
 
     /** 老 WebView 不支持 document_start API 时的退化脚本，改在 onPageStarted 注入。 */
     private val documentStartFallback = mutableListOf<String>()
+
+    /**
+     * WebView 远程调试开关：debug 构建恒开；dev 通道（内测/自装调试包）也开，便于
+     * `adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>` 后用 CDP 在真机取证。
+     * snapshot/release 通道只在 debug 构建里开，避免正式包暴露调试端口。
+     */
+    private val webDebugEnabled: Boolean by lazy {
+        BuildConfig.DEBUG || runCatching {
+            JSONObject(readAsset("pcc/build-info.json")).optString("channel") == "dev"
+        }.getOrDefault(false)
+    }
 
     /** 复用预热实例后待清的历史：游戏页首次提交时清掉预热空页，防返回键回退到 file://。 */
     private var warmHistoryPending = false
@@ -214,7 +227,7 @@ class MainActivity : Activity() {
             allowFileAccess = false
             allowContentAccess = false
         }
-        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        WebView.setWebContentsDebuggingEnabled(webDebugEnabled)
         wv.webViewClient = createWebViewClient()
         // 挂机场景：渲染进程保持「重要」优先级，降低后台被 LMK 回收的概率（恢复一次要整页重载）；
         // waivedWhenNotVisible=false 表示不可见时也不降级——后台仍需 anti-throttle 喂帧。
@@ -224,14 +237,35 @@ class MainActivity : Activity() {
         injectAtDocumentStart(wv, antiThrottleText)
         injectAtDocumentStart(wv, bridgeText)
         injectAtDocumentStart(wv, mobileUiText)
-        WebViewCompat.getCurrentWebViewPackage(this)?.let {
-            PccPerf.mark("webview:${it.packageName}@${it.versionName}")
-        }
+        WebViewCompat.getCurrentWebViewPackage(this)?.let(::announceWebViewKernel)
         PccPerf.mark("webview:created")
         wv.loadUrl(GAME_URL)
         // 历史里还挂着预热空页：等游戏页真正提交后再清（由 onPageFinished 消费）
         warmHistoryPending = warmView != null
         PccPerf.mark("load:start")
+    }
+
+    /**
+     * 内核版本播报：安卓 WebView 的版本号首位就是 Chromium 大版本。
+     * 低于 [MIN_CHROMIUM_MAJOR] 时同一个远程体里的 `#private` 字段会直接 SyntaxError（整包不执行，
+     * 玩家看到的是「按钮点不动/闪退」而不是报错），所以先落一行 logcat 现场，再提示一次更新。
+     * 提示按 WebView 版本去重：升到新版本（仍低于下限）才会再弹一次。
+     * @param pkg 当前 WebView 实现包（系统 WebView / Chrome / 厂商自带内核）
+     */
+    private fun announceWebViewKernel(pkg: PackageInfo) {
+        val ver = pkg.versionName ?: "0"
+        val major = ver.substringBefore('.').toIntOrNull() ?: 0
+        PccPerf.mark("webview:${pkg.packageName}@$ver · chromium:$major")
+        if (major <= 0 || major >= MIN_CHROMIUM_MAJOR) return
+        val sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val key = "wv_outdated_$ver"
+        if (sp.getBoolean(key, false)) return
+        sp.edit().putBoolean(key, true).apply()
+        Toast.makeText(
+            this,
+            getString(R.string.wv_outdated, major, MIN_CHROMIUM_MAJOR),
+            Toast.LENGTH_LONG,
+        ).show()
     }
 
     /** @return 当前 WebView 的客户端；拆成方法便于渲染进程重建时复用同一套错误/跳转策略 */
@@ -1035,6 +1069,9 @@ class MainActivity : Activity() {
         /** 壳级偏好（电池优化引导标记等），与游戏/扩展的 localStorage 无关 */
         private const val PREFS_NAME = "pcc-shell"
         private const val KEY_BATTERY_OPT_ASKED = "battery_opt_asked"
+
+        /** 远程体要求的内核下限（Chromium 大版本）：低于该版本 #private/:is() 整段失效，见 announceWebViewKernel */
+        private const val MIN_CHROMIUM_MAJOR = 88
 
         /** 一格滚轮（轴值 ±1）换算的 wheel delta 像素 */
         private const val WHEEL_STEP_PX = 100f

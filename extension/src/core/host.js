@@ -73,6 +73,48 @@ export function dashcamAvailable(nav, mm, kind) {
 }
 
 /**
+ * CSS 能力判定包装：宿主/测试环境没有 CSS.supports 或查询语法过新时一律算「不支持」。
+ * @param {string} cond CSS.supports 的条件串（如 'height:1dvh'、'selector(:has(a))'）
+ * @returns {boolean}
+ */
+function cssSupports(cond) {
+  try {
+    return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && !!CSS.supports(cond);
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 内核能力下限：低于此版本 JS 私有字段（#x）直接 SyntaxError，整包不执行，表现为「按钮点不动」 */
+export const MIN_CHROMIUM_MAJOR = 88;
+
+/**
+ * 内核能力探针：同一个 bundle 要跑在 Chromium 88+ 的各种 WebView 上，
+ * 低版本不是「慢」而是整段语法失效（#private 84+、:is() 88+、dvh 108+），
+ * 出问题时必须能一眼读出内核版本与缺哪个能力，别靠猜。
+ * 版本取 UA 里的 Chrome/ 或 Chromium/：安卓 WebView、Chrome、Edge、Kiwi 都带这一段；取不到记 0。
+ * @param {{userAgent?:string}|null} [nav]
+ * @returns {{major:number,popover:boolean,is:boolean,has:boolean,dvh:boolean,flexGap:boolean,belowFloor:boolean}}
+ */
+export function webviewKernel(nav) {
+  const n = nav !== undefined ? nav : typeof navigator !== 'undefined' ? navigator : null;
+  const ua = n ? String(n.userAgent || '') : '';
+  const m = /(?:Chrome|Chromium)\/(\d+)/.exec(ua);
+  const major = m ? Number(m[1]) : 0;
+  return {
+    major,
+    popover:
+      typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function',
+    is: cssSupports('selector(:is(a))'),
+    has: cssSupports('selector(:has(a))'),
+    dvh: cssSupports('height:1dvh'),
+    // 弹性盒子 gap 无独立探测语法，按内核版本判定（Chromium 84 起支持）
+    flexGap: major >= 84,
+    belowFloor: major > 0 && major < MIN_CHROMIUM_MAJOR,
+  };
+}
+
+/**
  * 行为日志浮窗（卡头「唤出」/ Ctrl+L）是否可用：
  * 行为日志独立于系统日志（dashcam）配置与本机 sink 能力，所有宿主恒可用。
  * 保留该函数供调用方表达语义；参数仅为兼容旧调用签名。
