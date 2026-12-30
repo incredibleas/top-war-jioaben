@@ -52,6 +52,9 @@ export const PANEL_CSS = `
       .pc-chev{transition:transform .15s;}
       .pc-fsecchev{transition:transform .15s;}
       .pc-frkcaret{transition:transform .12s;}
+      .pc-dslot{transition:transform .12s ease;}
+      .pc-fqchev{transition:transform .15s;}
+      .pc-panel .pc-msel-caret{transition:transform .15s;}
     }
     /* 触屏/窄屏：光晕收成贴边软光。190% 的光晕再乘呼吸 1.3~1.38 倍，峰值直径近图标本体的 2.6 倍，
        盖住游戏 HUD、观感像图标被放大；只收光晕几何与亮度。
@@ -195,6 +198,9 @@ export const PANEL_CSS = `
       color:var(--pc-ctl-placeholder);opacity:1;
     }
     .pc-panel :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]),textarea):focus-visible::placeholder{color:transparent;}
+    /* 触屏宿主（Android/iOS Orion）：iOS Safari 对 <16px 输入聚焦会整页缩放，粗指针档统一抬到 16px；
+       控件高度由 --pc-ctl-fs 派生自动放大，桌面（hover+fine）不受影响（批次D-4） */
+    @media (hover:none) and (pointer:coarse){.pc-panel{--pc-ctl-fs:16px;}}
     .pc-panel select{cursor:pointer;}
     /* 数字输入统一隐藏原生微调箭头：窄列控件会被箭头吃掉近半宽度，键盘 ↑↓ 仍按 step 调整 */
     .pc-panel input[type="number"]{appearance:textfield;-moz-appearance:textfield;}
@@ -239,7 +245,15 @@ export const PANEL_CSS = `
       --pc-warn-fg:#9a3c14;
       --pc-gold:#9a6b00;
       --pc-green-fg:#11663a;
+      /* 焦点环 token 深色档是浅蓝系，白面板上 <3:1——浅色重声明为 accent 蓝实色族（批次D-5，WCAG 1.4.11） */
+      --pc-ctl-border-focus:rgba(26,111,208,.9);
+      --pc-ctl-ring-focus:rgba(26,111,208,.35);
+      --pc-ctl-bg-focus:rgba(26,111,208,.08);
     }
+    /* 浅色主题修正（批次D-5）：错误气泡固定深底+主题红字 ≈2.9:1 → 走弹层底 token；破坏钮按 §2.4 实色红底白字 */
+    .pc-panel[data-theme="light"] .pc-dhkerr{background:var(--pc-surf-pop);border-color:rgba(var(--pc-w),.35);}
+    .pc-panel[data-theme="light"] .pc-btn-danger{border-color:#c23b3b;background:#c23b3b;color:#fff;}
+    @media (hover:hover){.pc-panel[data-theme="light"] .pc-btn-danger:hover{background:#a11f1f;}}
     /* 浅色主题说明文字对比度修正（WCAG 1.4.3）：muted@.62/.9 在浅纸面上实测仅 2.4~4.0:1（10~11px 小字需 4.5:1），
        统一提为 muted-2 实色（浅面板+折叠体底叠加后实测 ≈5.5:1）；小标题保持题色、清单计数保持值色不受影响 */
     .pc-panel[data-theme="light"] .pc-rnghint,
@@ -260,7 +274,7 @@ export const PANEL_CSS = `
     .pc-tlabel{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:600;}
     .pc-ticon{display:inline-flex;flex:0 0 auto;width:15px;height:15px;opacity:.85;}
     .pc-ticon svg{width:100%;height:100%;}
-    .pc-tcount{flex:0 0 auto;font-size:var(--pc-fs-s3);opacity:.55;font-variant-numeric:tabular-nums;}
+    .pc-tcount{flex:0 0 auto;font-size:var(--pc-fs-s3);opacity:.65;font-variant-numeric:tabular-nums;}
     .pc-tab.active .pc-tcount{opacity:.85;}
     @media (hover:hover){.pc-tab:hover{background:rgba(var(--pc-w),.08);}}
     .pc-tab.active{background:rgba(70,140,255,.24);color:var(--pc-active-fg);font-weight:600;}
@@ -283,7 +297,7 @@ export const PANEL_CSS = `
     .pc-sec-body > .pc-row.pc-todayrow > span:first-child{flex:0 0 auto;}
     .pc-sec-body > .pc-row.pc-todayrow .pc-fval:not(.pc-ftri){max-width:calc(100% - 40px);}
     /* 组卡片头启用计数（on/total）：位于标题与复选框之间，随 refreshTreeCounts 同步 */
-    .pc-gcount{flex:0 0 auto;font-size:var(--pc-fs-s3);opacity:.55;font-variant-numeric:tabular-nums;white-space:nowrap;}
+    .pc-gcount{flex:0 0 auto;font-size:var(--pc-fs-s3);opacity:.65;font-variant-numeric:tabular-nums;white-space:nowrap;}
     /* 固定滚动条槽宽度 + 细滚动条：避免内容超高时滚动条出现/消失导致面板横向跳动 */
     .pc-pane::-webkit-scrollbar{width:8px;}
     .pc-pane::-webkit-scrollbar-track{background:transparent;}
@@ -343,9 +357,9 @@ export const PANEL_CSS = `
       width:48px;height:24px;padding:0;border:1px solid rgba(94,179,232,.45);
       border-radius:6px;background:rgba(94,179,232,.16);color:var(--pc-blue-soft);font:inherit;
       font-size:var(--pc-fs-s2);line-height:1;cursor:pointer;white-space:nowrap;}
-    .pc-sec-open:not(:disabled):hover{background:rgba(94,179,232,.30);color:var(--pc-active-fg);}
+    @media (hover:hover){.pc-sec-open:not(:disabled):hover{background:rgba(94,179,232,.30);color:var(--pc-active-fg);}}
     .pc-sec-open:not(:disabled):active{transform:scale(.96);}
-    .pc-sec-open:disabled{opacity:.42;cursor:not-allowed;border-color:rgba(var(--pc-w),.16);
+    .pc-sec-open:disabled{opacity:.65;cursor:not-allowed;border-color:rgba(var(--pc-w),.16);
       background:rgba(var(--pc-w),.06);color:var(--pc-muted);}
     .pc-sec-key{flex:0 0 48px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;
       width:48px;padding:1px 0;border:1px solid rgba(var(--pc-w),.16);border-radius:4px;
@@ -499,7 +513,7 @@ export const PANEL_CSS = `
     @media (hover:hover){.pc-dlist-item:not(.pc-dlist-on):hover{background:rgba(var(--pc-w),.12);}}
     .pc-dlist-item .pc-dlinm{flex:1 1 auto;min-width:0;font-weight:600;}
     .pc-dlist-item .pc-dliok{flex:0 0 auto;color:var(--pc-green-fg);font-size:var(--pc-fs-s2);}
-    .pc-dlist-item.pc-dlist-on{opacity:.45;cursor:default;}
+    .pc-dlist-item.pc-dlist-on{opacity:.65;cursor:default;}
     .pc-dlist-more{appearance:none;-webkit-appearance:none;width:100%;padding:7px;border:none;border-top:1px dashed rgba(var(--pc-w),.14);
       background:transparent;color:var(--pc-value);font:inherit;cursor:pointer;text-align:center;}
     /* sortable 档（fd.sortable，规范 §2.3）：行不可增删（全量补尾，承已退役 sortlist 语义），行首 ≡ 柄；
@@ -507,7 +521,7 @@ export const PANEL_CSS = `
     .pc-dlist-grip{flex:0 0 auto;width:24px;text-align:center;opacity:.7;font-size:var(--pc-fs-l1);line-height:1;cursor:grab;
       touch-action:none;-webkit-user-select:none;user-select:none;}
     .pc-dlist-ck{flex:0 0 auto;width:15px;height:15px;margin:0;cursor:pointer;accent-color:#4aa3ff;}
-    .pc-dlist-row.pc-dlist-off .pc-dlname{opacity:.42;}
+    .pc-dlist-row.pc-dlist-off .pc-dlname{opacity:.65;}
     .pc-dlist-srow:focus-visible{outline:2px solid var(--pc-value);outline-offset:-1px;}
     .pc-dlist-row.pc-sdragging{opacity:.35;}
     .pc-dlist-box.pc-sgrabbing,.pc-dlist-box.pc-sgrabbing .pc-dlist-grip{cursor:grabbing;}
@@ -516,8 +530,9 @@ export const PANEL_CSS = `
        值段右对齐等宽数字；弹层底栏编辑态「删除（danger 描边推左）｜取消｜保存」、添加态「取消｜＋添加」。 */
     /* 两行式（§2.1 第三档）才允许换行铺开；单行档禁折，值位超长走 ellipsis+title（完整值见编辑弹层） */
     .pc-dlist-row.pc-dl-sum2{flex-wrap:wrap;}
-    /* 单行档：名称（预设名，短）不折不让位，压缩全部由值位 ellipsis 承担，保证「一队一行」 */
-    .pc-dlist-row.pc-dl-sum:not(.pc-dl-sum2) .pc-dlname{flex:0 0 auto;white-space:nowrap;}
+    /* 单行档：名称不折不让位（压缩优先由值位 ellipsis 承担）；名超长（如 UID 反查昵称）时名称自身退让 ellipsis+title 兜底，
+       保证行尾 ✎/🗑 永不被推出裁切区（批次D-3，28 字昵称 320 实证钮被裁没） */
+    .pc-dlist-row.pc-dl-sum:not(.pc-dl-sum2) .pc-dlname{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
     .pc-dlval{flex:0 1 auto;min-width:0;margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--pc-value);font-variant-numeric:tabular-nums;font-size:var(--pc-fs-s2);text-align:right;}
     /* 编辑入口=✎ 原生按钮（批次B 收窄：唯一入口，整行点击/行焦点环退役），钮位/命中与删除钮同款（14px 图标 + 20px 钮位，::before 补到 24px），视觉间距 10px（行 gap 6 + 4）防误触 */
     .pc-dlact{appearance:none;-webkit-appearance:none;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;position:relative;width:20px;height:20px;padding:0;border:0;background:transparent;cursor:pointer;color:var(--pc-muted);font:inherit;}
@@ -597,7 +612,8 @@ export const PANEL_CSS = `
     .pc-sgvec{display:block;width:100%;height:18px;filter:drop-shadow(0 0 2.5px rgba(127,196,255,.38));}
     .pc-sgvec path{fill:currentColor;}
     .pc-sgcell{display:flex;align-items:center;justify-content:center;height:var(--pc-sg-cell);border-radius:7px;
-      border:1px dashed rgba(var(--pc-w),.22);font-weight:700;font-size:var(--pc-fs-l1);color:var(--pc-fg);}
+      border:1px dashed rgba(var(--pc-w),.22);font-weight:700;font-size:var(--pc-fs-l1);color:var(--pc-fg);
+      appearance:none;-webkit-appearance:none;margin:0;padding:0;background:transparent;font-family:inherit;}
     .pc-sggrid .pc-sgcell{border-color:rgba(232,197,106,.45);}
     .pc-sgcell.pc-sgon{border-style:solid;border-color:#e8c56a;background:rgba(232,197,106,.16);cursor:grab;touch-action:none;}
     .pc-sgcell.pc-sgpon{border-style:solid;border-color:rgba(var(--pc-w),.45);background:rgba(var(--pc-w),.06);cursor:grab;touch-action:none;}
@@ -605,6 +621,10 @@ export const PANEL_CSS = `
     .pc-sgcell.pc-sgdrag{opacity:.35;}
     .pc-sgcell.pc-sghover{border-color:var(--pc-blue);background:rgba(94,179,232,.28);}
     .pc-sgpoolgrid.pc-sghover{outline:1px dashed var(--pc-blue);outline-offset:2px;}
+    /* 点选落位态（批次D-2）：armed 源强高亮，合法目标淡蓝描边提示可落位；focus 环同面板 button 惯例 */
+    .pc-sgcell.pc-sgarm{border-color:var(--pc-blue);background:rgba(94,179,232,.34);box-shadow:0 0 0 2px rgba(94,179,232,.45);}
+    .pc-sgcell.pc-sgtgt{border-color:rgba(94,179,232,.6);border-style:solid;}
+    .pc-sgcell:focus-visible{outline:2px solid var(--pc-value);outline-offset:1px;}
     /* 物品清单字段（type:'itemlist'，秘境拾取）：行不可增删，每行 [拖拽 序号] 名称 [数字(0=占位显示上限/无上限)] [拾] [店]。
        容器不单独限高/滚动（整块随面板 .pc-pane 统一滞动），避免清单内嵌滞动条。 */
     .pc-ilist{display:flex;flex-direction:column;gap:4px;width:100%;margin:2px 0 6px;}
@@ -620,8 +640,8 @@ export const PANEL_CSS = `
     .pc-irow.pc-sdragging{opacity:.35;}
     .pc-irows.pc-sgrabbing,.pc-irows.pc-sgrabbing .pc-shandle{cursor:grabbing;}
     .pc-irank{flex:0 0 auto;width:18px;text-align:right;opacity:.6;font-variant-numeric:tabular-nums;}
-    .pc-irow.pc-irowoff .pc-irank{opacity:.3;}
-    .pc-irow.pc-irowoff{opacity:.5;}
+    .pc-irow.pc-irowoff .pc-irank{opacity:.65;}
+    .pc-irow.pc-irowoff{opacity:.65;}
     .pc-ichk{flex:0 0 auto;width:14px;height:14px;margin:0;cursor:pointer;accent-color:#4aa3ff;}
     /* 渠道勾选标签（[拾取]/[商店]）：勾选框+文字紧排，亮色文字避免整行发灰；置灰渠道（disabled）单独降透明+禁选光标 */
     .pc-ichklbl{flex:0 0 auto;display:inline-flex;align-items:center;gap:2px;cursor:pointer;color:var(--pc-fg);font-size:var(--pc-fs-s1);}
@@ -665,7 +685,7 @@ export const PANEL_CSS = `
     .pc-dslots .pc-irows{gap:3px;}
     .pc-drows{display:flex;flex-direction:column;gap:3px;width:100%;}
     /* 顺序预览环：横向一排（= 大地图坞槽顺序），超宽时自身横向滚动而不换行 */
-    .pc-dpreview{display:flex;align-items:flex-start;gap:6px;width:100%;overflow-x:auto;padding:2px 0 4px;}
+    .pc-dpreview{display:flex;align-items:flex-start;gap:6px;width:100%;overflow-x:auto;overscroll-behavior-x:contain;padding:2px 0 4px;}
     .pc-dpv{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:1px;padding:0;border:none;
       background:transparent;cursor:pointer;color:var(--pc-title);font:inherit;}
     @media (hover:hover){.pc-dpv:hover .pc-dring{filter:brightness(1.18);}}
@@ -703,11 +723,11 @@ export const PANEL_CSS = `
       border:1px solid rgba(28,13,0,.92);
       box-shadow:inset 0 1px 1px rgba(var(--pc-w),.55),inset 0 -1px 2px rgba(120,45,0,.35),
         0 1px 3px rgba(0,0,0,.65),0 0 0 1px rgba(255,180,60,.28);}
-    .pc-dring > .pc-dpnum{width:11px;height:11px;font-size:7px;}
-    .pc-dmini > .pc-dpnum{width:12px;height:12px;font-size:8px;}
-    .pc-dpicon > .pc-dpnum{width:10px;height:10px;font-size:6px;}
+    .pc-dring > .pc-dpnum{width:11px;height:11px;font-size:var(--pc-fs-s5);}
+    .pc-dmini > .pc-dpnum{width:12px;height:12px;font-size:var(--pc-fs-s5);}
+    .pc-dpicon > .pc-dpnum{width:10px;height:10px;font-size:var(--pc-fs-s5);}
     .pc-dring > .pc-dpnum.long,.pc-dmini > .pc-dpnum.long,.pc-dpicon > .pc-dpnum.long{
-      width:auto;padding:0 2px;border-radius:999px;font-size:6px;}
+      width:auto;padding:0 2px;border-radius:999px;font-size:var(--pc-fs-s5);}
     .pc-dnohero > .pc-dthumb{align-items:flex-start;padding-top:2px;}
     /* 圆形上下文内缩，与大世界 HUD 口径对齐（HUD：图/进度环直径 ≈ 63%，暗底留边 ≈ 19%）：
        坞槽进度环/详情小环 66%，选择器圆标 80%；立绘比例各异，满铺会顶到圆环被裁 */
@@ -778,7 +798,7 @@ export const PANEL_CSS = `
     .pc-dgrid{display:flex;flex-wrap:wrap;align-items:flex-start;--dslot:clamp(36px,10vw,44px);gap:14px 8px;padding:18px 0 4px;}
     .pc-dslotwrap{position:relative;flex:0 0 auto;width:var(--dslot);height:var(--dslot);}
     .pc-dslot{display:block;width:100%;height:100%;padding:0;border:0;border-radius:50%;background:none;cursor:grab;
-      touch-action:none;-webkit-tap-highlight-color:transparent;transition:transform .12s ease;}
+      touch-action:none;-webkit-tap-highlight-color:transparent;}
     .pc-dslot:active{cursor:grabbing;}
     .pc-dslot:focus-visible{outline:none;}
     .pc-dslot:focus-visible .pc-dring{outline:2px solid var(--pc-value);outline-offset:3px;}
@@ -792,7 +812,8 @@ export const PANEL_CSS = `
     .pc-dnum{position:absolute;left:-3px;bottom:-5px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;
       border:1px solid #33506a;background:#0a1219;color:#cfe0ef;font-size:var(--pc-fs-s4);font-style:normal;
       line-height:14px;text-align:center;pointer-events:none;box-sizing:border-box;}
-    .pc-dx{position:absolute;right:-10px;top:-10px;display:grid;place-items:center;width:30px;height:30px;
+    /* 命中区收 24px 且外凸 ≤8px：相邻槽 gap 8px 下互不重叠（WCAG 2.5.8），视觉钮 .pc-dxdot 20px 不变 */
+    .pc-dx{position:absolute;right:-8px;top:-8px;display:grid;place-items:center;width:24px;height:24px;
       padding:0;border:0;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent;}
     .pc-dxdot{display:grid;place-items:center;flex:none;box-sizing:border-box;width:20px;height:20px;min-width:20px;max-width:20px;
       min-height:20px;max-height:20px;aspect-ratio:1;border:1px solid #6b3036;border-radius:50%;
@@ -961,6 +982,8 @@ export const PANEL_CSS = `
     .pc-rngtitle{font-size:var(--pc-fs-s1);opacity:.9;font-weight:600;}
     /* 中文小字下限 11px：再小就没有 hinting，在深色底上会发灰发虚；弱化靠颜色而不是缩字号 */
     .pc-rnghint{font-size:var(--pc-fs-s2);opacity:.62;line-height:1.5;}
+    /* 读屏专用播报区（srAnnounce 惰性挂在 .pc-panel 尾）：视觉隐藏但保留在无障碍树 */
+    .pc-sr-live{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
     .pc-rngrow{display:flex;align-items:center;gap:4px;}
     /* 列宽用 flex 均分而非固定 px：卡片内容区只有两百多 px，固定宽会把行撑到面板外 */
     .pc-rngrow input[type=number]{--pc-ctl-px:4px;flex:1 1 0;width:auto;text-align:right;}
@@ -1145,7 +1168,7 @@ export const PANEL_CSS = `
     .pc-fqhead{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;
       font-size:var(--pc-fs-s1);color:var(--pc-soft);padding:2px 0;}
     @media (hover:hover){.pc-fqhead:hover{color:var(--pc-title);}}
-    .pc-fqchev{font-size:var(--pc-fs-s4);opacity:.6;transition:transform .15s;}
+    .pc-fqchev{font-size:var(--pc-fs-s4);opacity:.6;}
     .pc-fqhead.open .pc-fqchev{transform:rotate(90deg);}
     .pc-fqheadtxt{font-weight:600;}
     .pc-fqsub{font-size:var(--pc-fs-s3);color:var(--pc-muted);font-weight:400;}
@@ -1683,7 +1706,7 @@ export const PANEL_CSS = `
     .pc-panel .pc-msel-btn{width:100%;display:flex;align-items:center;gap:4px;cursor:pointer;text-align:left;
       appearance:none;-webkit-appearance:none;}
     .pc-panel .pc-msel-sum{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-    .pc-panel .pc-msel-caret{flex:0 0 auto;font-size:var(--pc-fs-s3);opacity:.7;transition:transform .15s;}
+    .pc-panel .pc-msel-caret{flex:0 0 auto;font-size:var(--pc-fs-s3);opacity:.7;}
     .pc-panel .pc-msel[data-open="1"] .pc-msel-caret{transform:rotate(180deg);}
     .pc-panel .pc-msel-panel{margin-top:4px;padding:5px 7px;border:1px solid rgba(var(--pc-w),.22);border-radius:7px;
       background:var(--pc-surf-sel);display:flex;flex-direction:column;gap:3px;box-shadow:0 4px 12px rgba(0,0,0,.28);}
