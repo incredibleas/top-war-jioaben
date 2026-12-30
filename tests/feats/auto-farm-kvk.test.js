@@ -189,6 +189,17 @@ test('autoFarm KVK 静态链路：1463 只读前置、1029 补状态、共享在
   assert.ok(src.includes("marchClaimedByOther(mid, 'autoFarm')"));
   assert.ok(src.includes('homeAliveFn'));
   assert.ok(src.includes("releaseOwner('autoFarm')"));
+  // 批次②口径更正（20261230）：机械/悬赏子引擎只随总开关存活（homeAliveFn 仅留遗迹线）；
+  // 时段闸 KVK 同样生效；recallAllFarms 用 kvkGather 归属闸豁免中立区队；换图边沿踢活两个子引擎周期。
+  assert.match(src, /mechBuild\.install\(\{[\s\S]*?alive: aliveFn,/);
+  assert.match(src, /bountyFarm\.install\(\{[\s\S]*?alive: aliveFn,/);
+  const winFn = src.match(/function windowActive\(\)[\s\S]*?\n}/);
+  assert.ok(winFn, 'windowActive 在场');
+  assert.ok(!winFn[0].includes('onKvkMap'), '时段闸不再被 KVK 图短路');
+  assert.ok(src.includes("neutralClaims.ownerOfMarch(m.marchId) === 'kvkGather'"));
+  assert.ok(src.includes("neutralClaims.ownerOfPoint(m.x, m.y) === 'kvkGather'"));
+  assert.ok(src.includes("mechBuild.kick('map-edge')"));
+  assert.ok(src.includes("bountyFarm.kick('map-edge')"));
   const normalSrc = fs.readFileSync(
     new URL('../../extension/src/feats/player/auto-farm/normal-scan.js', import.meta.url),
     'utf8',

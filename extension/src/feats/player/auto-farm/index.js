@@ -236,6 +236,12 @@ var offGatherEdge = null;
  *   （真机：100 点池每拍只验 2 个、田只活 4h，永远验不完；8 行要换遗迹田得等满 8 个 10 分钟）。
  */
 var reEvalPending = false;
+/**
+ * @type {boolean|null} 上一拍的地图档（onKvkMap），null=首轮未跑。翻转即踢 mechBuild/bountyFarm：
+ * 两者周期可能睡到塔到期/时段起点，而 1031 分服、切图本区不留塔田——换图不能等自然到点，
+ * 要立刻重拉账本（「查无此塔→摘账」自愈）并按新图口径选地。轮询判图与本 feat 现有风格一致，不新增订阅。
+ */
+var lastOnKvkMap = null;
 
 /** @returns {boolean} 功能是否仍在运行 */
 function aliveFn() {
@@ -490,9 +496,8 @@ function normalizeTimeRanges(raw) {
   return out;
 }
 
-/** @returns {boolean} 时段闸是否生效（KVK 图上不生效：避免时段外去撤中立区队伍；切回本服图即时恢复） */
+/** @returns {boolean} 时段闸是否生效（KVK 图同样生效，口径同本服，20261230 更正；中立区采集队由 recallAllFarms 归属闸保护，时段外也不撤） */
 function windowActive() {
-  if (onKvkMap()) return false;
   return !!(MCFG.timeWindowEnabled && MCFG.timeRanges && MCFG.timeRanges.length);
 }
 
@@ -1050,6 +1055,9 @@ async function recallAllFarms(marches, allow) {
     var kind = inferKind(mt, m.x, m.y, m);
     if (keep.indexOf(kind) >= 0) continue; // 豁免种类（必含遗迹）：时段外照常维持
     if (bountyFarm.owns(m.marchId)) continue; // 悬赏行军由 bounty-farm 自己按时段撤，避免双重 904 与日志误导
+    // 中立区采集队（kvkGather 认领）永不撤：mt=KIND_FARM 的在途里混着它的队，时段 KVK 生效后这里兜底
+    if (neutralClaims.ownerOfMarch(m.marchId) === 'kvkGather') continue;
+    if (neutralClaims.ownerOfPoint(m.x, m.y) === 'kvkGather') continue;
     if (!aliveFn()) return n;
     n++;
     var rr = await march.recall(m.marchId);
@@ -1701,6 +1709,15 @@ function earliestDwellReady(rows, allow, now) {
 async function cyclePass() {
   nextDwellReadyAt = 0; // 先清预告，下面的提前 return 分支不得留下上拍旧值
   reEvalPending = false; // 同上：抢田重评需求每拍重算，不拿上拍的旧候选结论驱动本轮排程
+  var onKvk = onKvkMap();
+  if (onKvk !== lastOnKvkMap) {
+    var prevMap = lastOnKvkMap;
+    lastOnKvkMap = onKvk;
+    if (prevMap !== null) {
+      mechBuild.kick('map-edge');
+      bountyFarm.kick('map-edge');
+    }
+  }
   var allow = globalAllowedKinds();
   outsideRemaining = 0;
   // KVK 老服资源搜索受 1029 最低等级约束：先补齐只读状态，再做 906（未加载会 fail-closed 到无候选）
@@ -1882,7 +1899,7 @@ function install(ctx) {
   // 机械田建造子引擎：共用 autoFarm 的 net/alive，并把「下田时段」闸以回调形式注入（时段外/停用一律 1032 取消在建）
   mechBuild.install({
     net: ctx.net,
-    alive: homeAliveFn,
+    alive: aliveFn, // KVK 图同样有建塔玩法（20261230 更正）：只随总开关存活，换图由账本「1031 查无此塔→摘账」自愈
     signal: function () {
       return ctxRef && ctxRef.signal;
     },
@@ -1897,7 +1914,7 @@ function install(ctx) {
   // 悬赏下田子引擎：共用 autoFarm 的 net/alive，并复用同一个「下田时段」闸（停用/时段外自动撤回自有行军）
   bountyFarm.install({
     net: ctx.net,
-    alive: homeAliveFn,
+    alive: aliveFn, // KVK 图同样有悬赏采集（20261230 更正）：选地复用 normal.pick，派前连通闸在批次③接入
     signal: function () {
       return ctxRef && ctxRef.signal;
     },
