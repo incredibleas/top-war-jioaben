@@ -3,15 +3,23 @@
  *
  * 玩法：冰原各分区房间里散落「遗失之箱」（世界地图实体 pointType 315）。玩家侧的入口是世界地图左缘的
  * 宝箱 icon（`CQ26WLWorldUIRewardIcon`）：亮 = 有可开的箱。点 icon → 镜头跳到某颗箱 → 点地块开面板 →
- * 「领取」发一条 **不占行军名额**的 2118，奖励直接进背包（`resp.rewardResult.items`），同时服务器派一条
- * marchType 328 的**表演行军**（宝箱→城，约 10 分钟；实测不挡连开：真人 11 秒内连开 5 箱）。
- * 本 feat 与玩家看到的 icon 严格同源：有可开点就发一条 2118，**不动镜头、不派兵、不扫全图**。
+ * 「领取」发一条**不占行军名额**的开箱请求（`specIndex>0` 发 2118、`===0` 发 2104），奖励直接进背包
+ * （`resp.rewardResult.items`），同时服务器派一条 marchType 328 的**表演行军**（宝箱→城，约 10 分钟；
+ * 实测不挡连开：真人 11 秒内连开 5 箱）。
+ * 本 feat 与玩家看到的 icon 严格同源：有可开点就发一条开箱请求，**不动镜头、不派兵、不扫全图**。
  *
  * 协议清单（报文实证：印石-我的日常趟实录（2118×5 连开、
  *   同秒 22072 `remainChestNum 4→3→2→1→0`）与另一趟未定稿会话实录
  *   （`2120{9}` 与 315 地块 `specIndex=11` 同房间冲突的样本））：
- *   2118 SERIES_FROST_NWL_GET_CHEST  req `{wastelandIndex, x, y}`
+ *   2118 SERIES_FROST_NWL_GET_CHEST  req `{wastelandIndex, x, y}`（`specIndex>0` 线）
  *                                    resp `{rewardResult:{resource(全 0), items:[{itemId,itemCount}]}}`
+ *   2104 SERIES_FROST_BWL_GET_CHEST  req `{x, y}`（`specIndex===0` 线，无 wastelandIndex）
+ *                                    resp `{rewardResult:{resource(全 0), items:[…]}}` 同形
+ *                                    （实录 dashcam-rec-20261231T001442 与 dashcam-rec-20261231T050402
+ *                                     各 5 颗连开，req 键集恒为 `x|y`）
+ *   分线判据只有一处：315 地块 `m.specIndex`。源码 `CQ26WLWorldRewardBoxPop.onClickGetReward`
+ *   逐字 `0!==p ? 2118{wastelandIndex:p} : 2104{x,y}`，且两条分支共用同一个弹窗标题/图标 —— 玩家侧
+ *   认知里就是同一种「遗失之箱」，故两条协议都归本 feat。
  *   22077 push NWL_WASTELAND_CHEST_POS_PUSH `{pos:[{x,y,k}]}` 未开箱**全量**快照，
  *       本人开过的点从下一份快照里消失（实录两份快照之间正好少了刚开那颗）；全库出现的 `k` 只有
  *       14001012 / 14002112 / 14002212 三个房间号
@@ -19,7 +27,7 @@
  *   22071 push NWL_LIST_PUSH                16 分区状态（`wastelandList[].{wastelandIndex,status,wastelandType}`）
  *   901 GET_WORLD_INFO / 10018 PUSH_TILEINFO 的 `pointType===315` 地块：
  *       `m.{specIndex, leftTimes, expireTime, initSid, uidList, itemId, playerInfo}`
- *   2119 NWL_OPENED_CHEST_LIST（已开列表）、2104/2105 BWL_*（巨兽盛宴线箱子）：**登记不接线**（见文末「刻意不做」）
+ *   2119 NWL_OPENED_CHEST_LIST / 2105 BWL_OPENED_CHEST_LIST（已开列表）：**登记不接线**（见文末「刻意不做」）
  *
  * 分区号只认地块 —— 对设计稿 §3.2「用 2120 建 k→idx 映射表」的实证修订（三条互相独立的反证）：
  *   ① 未定稿会话趟实录：`2120{wastelandIndex:9}` 的应答锚点 `k=14002112`，而**同一房间**里 315 宝箱地块的
@@ -45,11 +53,12 @@
  *   → 3 额度闸 cq26WlInfo() 三态（null=本拍不动作，0=睡到日界线）→ 4 数据源闸（22077 快照 ∪ push 回落副本）
  *   → 5 时刻闸（serverTime 不可得则过期闸无从求值，本拍跳过）→ 6 日界滚清 → 7 逐点闸（pickChests：
  *      乐观已开 → 冷却/当日拉黑 → 地块 leftTimes/expire/initSid/specIndex）→ 8 sendGuarded 在途串行闸
- *      （等价游戏侧 `checkRequestIdNoRes(2118)`）。
+ *      （等价游戏侧 `checkRequestIdNoRes(2118/2104)`）。
  *
  * 刻意不做：
- *   · BWL 巨兽盛宴线的箱子（`specIndex===0` 在游戏里分叉到 2104，属另一条活动线，本 feat 只跳过并当日拉黑）；
- *   · 2119 已开列表（22077 天然排除已开点，乐观集足以盖住「已发成功、快照还没回」那一窗）；
+ *   · 2119 / 2105 已开列表（22077 天然排除已开点，乐观集足以盖住「已发成功、快照还没回」那一窗）；
+ *     曾由「巨兽盛宴」feat 按 specIndex=0 分支单独负责 2104 + 每日一发 2105，2026-12 合并归本 feat：
+ *     同一份 315 实体、同一份 `remainChestNum` 日额度，拆两个所有者只会得到两个 5/5 与最后一格的互相抢；
  *   · 主动扫图 / 逐分区 2120 / 移动镜头（成本与打扰都不必要，见上文修订）；
  *   · 额度本地记账（权威只有 22072；乐观减 1 只用于**收紧**自己的出网节奏，且只覆盖「应答已到、额度推送还没来」那一小窗）。
  *     实录报文序 `2118 req → 22072(remain−1) → 22077 → 2118 resp`：额度推送**先于应答**，
@@ -66,6 +75,7 @@ import { CODE_NOT_SENT, rejectText, todayStr } from '../../../core/util.js';
 
 import {
   CMD_GET_CHEST,
+  CMD_BWL_GET_CHEST,
   CMD_WORLD_INFO,
   PUSH_CHEST_POS,
   PUSH_WL_INFO,
@@ -279,7 +289,7 @@ export function ingestChestTiles(list, into, nowMs) {
       x: x,
       y: y,
       k: Number(p.k) || 0,
-      // 缺失与 0 不是一回事：0 = 巨兽盛宴线的箱子（游戏分叉到 2104），缺失 = 这行不可用 ⇒ 都当「定不出号」
+      // 缺失与 0 不是一回事：0 = 盛宴线箱子（发 2104），缺失 = 这行不可用 ⇒ 都当「定不出号」不能混
       specIndex: m.specIndex == null ? -1 : Number(m.specIndex) || 0,
       leftTimes: Number(m.leftTimes) || 0,
       expireTime: Number(m.expireTime) || 0,
@@ -457,8 +467,7 @@ export function pickChests(rows, g) {
  */
 export function chestBlockReason(t, nowSec, originSid) {
   if (!t) return 'no-tile';
-  // 0 = 巨兽盛宴（BWL）线的箱子，游戏分叉到 2104；-1 = 本行 m.specIndex 缺失（形态漂移，不敢猜号）
-  if (t.specIndex === 0) return 'bwl-line';
+  // specIndex 是唯一分线号：0=盛宴线（2104）、>0=NWL 分区（2118，值即 wastelandIndex）；-1=本行缺失（形态漂移，不敢猜线）
   if (t.specIndex < 0) return 'no-specindex';
   if (t.leftTimes <= 0) return 'used-up';
   if (nowSec > 0 && t.expireTime > 0 && t.expireTime <= nowSec) return 'expired';
@@ -708,7 +717,21 @@ async function probeChestTile(c) {
 }
 
 /**
- * 发一条 2118 并结算（每拍只调一次，串行）。
+ * 纯函数：地块分线号 → 开箱请求（号 + 载荷）。源码 `CQ26WLWorldRewardBoxPop.onClickGetReward` 逐字：
+ *   `0!==p ? 2118{wastelandIndex:p,x,y} : 2104{x,y}` —— 盛宴线**没有** `wastelandIndex` 键。
+ * @param {number} idx 地块 `specIndex`（-1 已被地块闸挡下，这里只认 0 与正数）
+ * @param {number} x
+ * @param {number} y
+ * @returns {{cmd:number, body:object, bwl:boolean}} bwl=true 即盛宴线（日志口径）
+ */
+export function claimRequest(idx, x, y) {
+  if (idx > 0) return { cmd: CMD_GET_CHEST, body: { wastelandIndex: idx, x: x, y: y }, bwl: false };
+  return { cmd: CMD_BWL_GET_CHEST, body: { x: x, y: y }, bwl: true };
+}
+
+/**
+ * 发一条开箱请求并结算（每拍只调一次，串行）：`specIndex>0` 发 2118，`===0` 发 2104。
+ * 两条协议只在载荷与号上不同，闸门/记账/日志完全共用 —— 分线判据与游戏 `onClickGetReward` 同源。
  * @param {object} c 候选（ready 项）
  * @param {number} remain 本轮出网前的乐观剩余额度（只进日志，出网前不再自查）
  * @param {number} snapAtSend 出网时读到的权威 `remainChestNum`（结算时用它判断额度推送是否已抢跑）
@@ -717,24 +740,23 @@ async function probeChestTile(c) {
 async function claimChest(c, remain, snapAtSend) {
   var t0 = Date.now();
   var sendErr = '';
-  var ret = await net.sendGuarded(
-    CMD_GET_CHEST,
-    { wastelandIndex: c.idx, x: c.x, y: c.y },
-    {
-      protocol: 'sendPBV2',
-      onError: function (err) {
-        sendErr = (err && err.message) || String(err);
-      },
+  var req = claimRequest(c.idx, c.x, c.y);
+  var cmd = req.cmd;
+  var ret = await net.sendGuarded(cmd, req.body, {
+    protocol: 'sendPBV2',
+    onError: function (err) {
+      sendErr = (err && err.message) || String(err);
     },
-  );
+  });
   // 停用期间的应答不记账（快照已随 pause 丢弃，resume 后重读）
   if (!aliveFn()) {
-    log.debug('2118 ack after pause, drop bookkeeping. chest=%s', c.key);
+    log.debug('%d ack after pause, drop bookkeeping. chest=%s', cmd, c.key);
     return;
   }
   if (ret && ret.code === CODE_NOT_SENT) {
     log.warn(
-      '2118 not sent%s. chest=%s idx=%d',
+      '%d not sent%s. chest=%s idx=%d',
+      cmd,
       sendErr ? ' (threw: ' + sendErr + ')' : ' (in-flight gate or timeout)',
       c.key,
       c.idx,
@@ -742,22 +764,24 @@ async function claimChest(c, remain, snapAtSend) {
     return;
   }
   if (!ret || !ret.ok) {
-    noteReject(c, ret);
+    noteReject(cmd, c, ret);
     return;
   }
-  settleClaim(c, ret, remain, Date.now() - t0, snapAtSend);
+  settleClaim(cmd, req.bwl, c, ret, remain, Date.now() - t0, snapAtSend);
 }
 
 /**
  * 成功结算：乐观去重 + 乐观扣额 + 面板记账。
  * 权威仍以 22077（该点从快照消失）与 22072（`remainChestNum` 递减）为准；乐观两份账都只是盖住「应答已到、推送未回」那一窗。
+ * @param {number} cmd 实际发出的协议号（2118/2104，日志用）
+ * @param {boolean} bwl 是否盛宴线（`specIndex===0`，决定日志口径）
  * @param {object} c 候选
  * @param {object} ret Ret{ok,code,data}
  * @param {number} remain 出网前乐观剩余额度（日志用）
  * @param {number} costMs 往返耗时
  * @param {number} snapAtSend 出网时读到的权威 `remainChestNum`
  */
-function settleClaim(c, ret, remain, costMs, snapAtSend) {
+function settleClaim(cmd, bwl, c, ret, remain, costMs, snapAtSend) {
   opened.add(c.key);
   // 报文实证：`2118 req → 22072(remain−1) → 22077 → 2118 resp` —— 额度推送**先于应答**到达。
   //   旧写法在这里无条件 localSpent++，等于把服务器已经扣掉的那格再扣一遍 ⇒ 乐观值常挂 1，
@@ -778,8 +802,9 @@ function settleClaim(c, ret, remain, costMs, snapAtSend) {
     })
     .join(', ');
   log.info(
-    'chest opened idx=%d (%d,%d) k=%d quota=%d→%d left=%d cost=%dms → %s',
-    c.idx,
+    'chest opened cmd=%d line=%s (%d,%d) k=%d quota=%d→%d left=%d cost=%dms → %s',
+    cmd,
+    bwl ? 'bwl' : 'nwl',
     c.x,
     c.y,
     c.k,
@@ -794,14 +819,16 @@ function settleClaim(c, ret, remain, costMs, snapAtSend) {
 /**
  * 业务拒绝：属可预期闸门类（额度/时序竞争/目标被抢），info 级不升 warn；
  * 单次留冷却自愈，连续 MAX_REJECT 次当日拉黑该点（防逐拍重发刷屏）。
+ * @param {number} cmd 协议号（2118/2104）
  * @param {object} c 候选
  * @param {object} ret Ret{code,data}
  */
-function noteReject(c, ret) {
+function noteReject(cmd, c, ret) {
   var n = (rejectCount[c.key] = (rejectCount[c.key] || 0) + 1);
   coolUntil[c.key] = Date.now() + REJECT_COOL_MS;
   log.info(
-    '2118 rejected. chest=%s idx=%d code=%s reason=%s streak=%d%s',
+    '%d rejected. chest=%s idx=%d code=%s reason=%s streak=%d%s',
+    cmd,
     c.key,
     c.idx,
     ret ? ret.code : 'unknown',

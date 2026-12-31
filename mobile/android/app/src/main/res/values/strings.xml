@@ -11,4 +11,5 @@
     <string name="shortcut_export_dashcam_long">把 dashcam 录制与日志打包导出</string>
     <string name="shortcut_check_update_short">检查更新</string>
     <string name="shortcut_check_update_long">从发布通道检查并安装 APK 更新</string>
+    <string name="wv_outdated">系统 WebView 内核过旧（Chromium %1$d，需 %2$d 及以上）：请到应用商店更新「Android System WebView」或 Chrome，否则面板按钮会失灵。</string>
 </resources>

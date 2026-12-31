@@ -5,8 +5,10 @@
  */
 
 // ── 常量 ──────────────────────────────────────────────────────────────
-/** SERIES_FROST_NWL_GET_CHEST：唯一出网的写动作，载荷 `{wastelandIndex, x, y}`（实录逐键） */
+/** SERIES_FROST_NWL_GET_CHEST：NWL 线（315 地块 `specIndex>0`）开箱，载荷 `{wastelandIndex, x, y}`（实录逐键） */
 export const CMD_GET_CHEST = 2118;
+/** SERIES_FROST_BWL_GET_CHEST：盛宴线（315 地块 `specIndex===0`）开箱，载荷 `{x, y}`（源码同分支，无 wastelandIndex） */
+export const CMD_BWL_GET_CHEST = 2104;
 /** 901 GET_WORLD_INFO：唯一能拿到 315 地块 `m.specIndex/leftTimes` 的通道（经 core/map.js fetchWindow） */
 export const CMD_WORLD_INFO = 901;
 /** push 22077：未开箱全量快照（开过的点从下一份消失） */

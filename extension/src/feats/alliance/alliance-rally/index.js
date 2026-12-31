@@ -292,6 +292,12 @@ function parseKvkSlots(text) {
 var catalogCache = null;
 
 /**
+ * @type {string} 最近一次真正构建目录时用的形态签名（本服 'h' / KVK 'k|形态|赛季|130137'）。
+ *   catalogSig() 只让缓存失效、不会自己重建面板，行集换图靠本值比对后播报 rebuild（订阅见 catalog() 之后）。
+ */
+var catalogSigBuilt = 'h';
+
+/**
  * @type {string} 本轮表反查回落的原因（'ok'=反查成功）；只进日志，供「为什么面板只有种子行」可诊断。
  */
 var tableFallbackReason = 'never built';
@@ -721,8 +727,29 @@ function catalog() {
       g[i].label = usable ? lb + '·' + hs[i] + '小时' : lb + '#' + g[i].itemId;
   });
   catalogCache = { rows: rows, at: now, fellBack: fellBack, sig: sig, pengPengOpen: ppOpen };
+  catalogSigBuilt = sig;
   return catalogCache;
 }
+
+/**
+ * 地图轴翻转（KVK 图 ↔ 本服图）后重发行集：切图时 catalogSig() 当场变、缓存下一拍自然失效，
+ *   但面板 HTML 只在 mountUI 建一次，收不到 rebuild 就一直是另一张图的怪种（实证：从 KVK 图回本服，
+ *   面板仍列惧星/黑暗猎卫而战锤不在，得刷新页面才回正）。
+ * 挂模块级而非 run 里：面板行集与 feat 启停无关（停用状态下也该显示当前图的目标）。
+ * 只在签名真变时播报，赛季期/阶段抖动（同图的 kind 翻转）不会刷屏重建。
+ */
+bus.on(EVT.WORLD_CHANGE, function () {
+  var sig;
+  try {
+    sig = catalogSig();
+  } catch (e) {
+    return; // 判据异常不猜图，保持现状
+  }
+  if (sig === catalogSigBuilt) return;
+  catalogCache = null;
+  catalogSigBuilt = sig; // 先记账：面板收起时 rebuild 转入 pendingRebuild，不该因重复事件反复排队
+  bus.emit(EVT.UI_REFRESH, { rebuild: 'allianceRally' });
+});
 
 /**
  * 按 itemId 查目录行（未登记回 null）。走 catalogRows()（而非裸 catalog()）：推送处理路径上目录读取意外抛错

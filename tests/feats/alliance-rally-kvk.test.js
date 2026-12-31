@@ -60,3 +60,14 @@ test('catalogSig 把地图归属与 KVK 形态/赛季/130137 一起进缓存键'
   assert.match(cat, /catalogCache\.sig === sig/);
   assert.match(cat, /sig: sig/);
 });
+
+test('切图后广播 rebuild：签名变了才重建行集（否则面板停在另一张图的怪种）', () => {
+  const body = slice('bus.on(EVT.WORLD_CHANGE', 'function rowOfItem(');
+  assert.match(body, /sig = catalogSig\(\)/);
+  assert.match(body, /if \(sig === catalogSigBuilt\) return;/);
+  assert.match(body, /catalogCache = null;/);
+  assert.match(body, /bus\.emit\(EVT\.UI_REFRESH, \{ rebuild: 'allianceRally' \}\)/);
+  // 构建目录时就记账，判据两侧才会同源
+  const cat = slice('function catalog()', 'function learnTarget(');
+  assert.match(cat, /catalogSigBuilt = sig;/);
+});

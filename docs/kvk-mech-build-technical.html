@@ -1,0 +1,1364 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KVK 地图机械塔自动建造 · 技术方案</title>
+<style>
+  :root {
+    --bg: #f6f5f2;
+    --surface: #ffffff;
+    --surface-2: #f0efeb;
+    --fg: #1d1c1a;
+    --muted: #6b6862;
+    --border: #d9d6cf;
+    --border-strong: #b8b4ab;
+    --accent: #2f6b4f;
+    --accent-soft: #e3efe8;
+    --warn: #a5531f;
+    --warn-soft: #f7e9dd;
+    --series-1: #2f6b4f;
+    --series-2: #b4553c;
+    --series-3: #3d6b93;
+    --series-4: #8a8578;
+    --series-5: #a8791f;
+    --series-6: #7a5aa0;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    --serif: "Songti SC", "Noto Serif CJK SC", SimSun, Georgia, serif;
+    --sans: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17181a;
+      --surface: #1f2124;
+      --surface-2: #26282c;
+      --fg: #ecebe7;
+      --muted: #9c9a94;
+      --border: #35383d;
+      --border-strong: #4a4e55;
+      --accent: #6fbe94;
+      --accent-soft: #1e2f27;
+      --warn: #e0a06a;
+      --warn-soft: #33251b;
+      --series-1: #6fbe94;
+      --series-2: #e08a72;
+      --series-3: #7aa8d0;
+      --series-4: #a19c8f;
+      --series-5: #d9b061;
+      --series-6: #b295d3;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { max-width: 1080px; margin: 0 auto; padding: 48px 28px 96px; }
+  header.top { border-bottom: 1px solid var(--border); padding-bottom: 24px; margin-bottom: 36px; }
+  .kicker { color: var(--muted); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; }
+  h1 { font-family: var(--serif); font-size: 34px; line-height: 1.3; font-weight: 500; margin: 10px 0 8px; }
+  .lede { color: var(--muted); font-size: 15px; max-width: 62ch; margin: 0; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px 24px; margin-top: 18px; font-size: 12px; color: var(--muted); }
+  .meta b { font-weight: 500; color: var(--fg); }
+  h2 {
+    font-family: var(--serif); font-size: 23px; font-weight: 500; line-height: 1.4;
+    margin: 56px 0 4px; padding-top: 20px; border-top: 1px solid var(--border);
+  }
+  h2 .num { color: var(--muted); font-family: var(--mono); font-size: 14px; margin-right: 10px; vertical-align: 2px; }
+  h3 { font-size: 16px; font-weight: 500; margin: 30px 0 6px; }
+  p { margin: 8px 0; max-width: 74ch; }
+  ul, ol { margin: 8px 0; padding-left: 22px; max-width: 74ch; }
+  li { margin: 4px 0; }
+  code { font-family: var(--mono); font-size: .88em; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+  a { color: var(--accent); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 18px 0 6px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .card .k { font-size: 12px; color: var(--muted); }
+  .card .v { font-family: var(--mono); font-size: 20px; margin-top: 4px; letter-spacing: -.01em; }
+  .card .d { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .callout {
+    border-left: 3px solid var(--accent); background: var(--accent-soft);
+    border-radius: 0 10px 10px 0; padding: 12px 16px; margin: 18px 0; font-size: 14px;
+  }
+  .callout.warn { border-left-color: var(--warn); background: var(--warn-soft); }
+  .callout p:first-child { margin-top: 0; } .callout p:last-child { margin-bottom: 0; }
+  .callout .tag { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); display: block; margin-bottom: 2px; }
+  table { width: 100%; border-collapse: collapse; margin: 14px 0 6px; font-size: 13.5px; }
+  caption { caption-side: top; text-align: left; color: var(--muted); font-size: 12px; padding-bottom: 6px; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  th { font-weight: 500; color: var(--muted); font-size: 12px; letter-spacing: .02em; background: var(--surface-2); }
+  tbody tr:hover { background: var(--surface); }
+  td.mono, .mono { font-family: var(--mono); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .tag-d { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border-strong); color: var(--muted); white-space: nowrap; }
+  .tag-d.fact { border-color: var(--accent); color: var(--accent); }
+  .tag-d.choice { border-color: var(--series-3); color: var(--series-3); }
+  figure { margin: 22px 0; }
+  figure svg { display: block; width: 100%; height: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  figcaption { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  pre {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.65;
+    margin: 14px 0;
+  }
+  pre b { color: var(--accent); font-weight: 500; }
+  pre i { color: var(--muted); font-style: normal; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .sw { width: 10px; height: 10px; border-radius: 999px; display: inline-block; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+  .tw { overflow-x: auto; }
+  .tw > table { min-width: 480px; }
+  .footnote { color: var(--muted); font-size: 12px; }
+  .toc { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 22px; margin: 26px 0 8px; }
+  .toc ol { columns: 2; column-gap: 40px; margin: 6px 0 0; padding-left: 0; font-size: 13.5px; list-style: none; counter-reset: toc -1; }
+  .toc li { break-inside: avoid; counter-increment: toc; padding-left: 30px; position: relative; }
+  .toc li::before {
+    content: counter(toc, decimal-leading-zero);
+    position: absolute; left: 0; color: var(--muted); font-family: var(--mono); font-size: 12px;
+  }
+  .toc a { color: var(--fg); text-decoration: none; }
+  .toc a:hover { color: var(--accent); }
+  @media (max-width: 620px) {
+    .page { padding: 32px 16px 72px; }
+    h1 { font-size: 26px; }
+    .toc ol { columns: 1; }
+    table { font-size: 12.5px; }
+    th, td { padding: 7px 6px; }
+    .tw { margin-inline: -16px; padding-inline: 16px; }
+    .tw > table { min-width: 440px; }
+  }
+  @media print {
+    body { background: #fff; color: #000; font-size: 11pt; }
+    .page { max-width: none; padding: 0; }
+    h2 { break-after: avoid; page-break-after: avoid; }
+    figure, table, pre, .card, .callout, .toc { break-inside: avoid; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+<header class="top">
+  <div class="kicker">技术方案 · Game Client Automation</div>
+  <h1>KVK 地图「机械塔自动建造」</h1>
+  <p class="lede">在 KVK 地图上为每个资源家族恒定维持一座机械塔：只用本盟领地内扫描、不抢跑补建、写请求前必有权威读。本文只描述协议事实与算法，不绑定任何具体客户端架构。</p>
+  <div class="meta">
+    <span><b>版本</b> v1.0</span>
+    <span><b>日期</b> 2026-12-31</span>
+    <span><b>适用范围</b> 浏览器扩展 / 桌面常驻进程 / 移动端插件 / 抓包中继</span>
+    <span><b>依据</b> 实机抓包逐条实证 + 离线单测</span>
+  </div>
+</header>
+
+<nav class="toc">
+  <strong>目录</strong>
+  <ol>
+    <li><a href="#s0">摘要与关键结论</a></li>
+    <li><a href="#s1">问题定义</a></li>
+    <li><a href="#s2">游戏侧硬约束</a></li>
+    <li><a href="#s3">编号口径：三套轴</a></li>
+    <li><a href="#s4">总体架构</a></li>
+    <li><a href="#s5">KVK 选地主链</a></li>
+    <li><a href="#s6">建造状态机</a></li>
+    <li><a href="#s7">调度与限流</a></li>
+    <li><a href="#s8">异常与自愈矩阵</a></li>
+    <li><a href="#s9">协议速查</a></li>
+    <li><a href="#s10">移植到异构架构</a></li>
+    <li><a href="#s11">参数起点</a></li>
+    <li><a href="#s12">验收清单</a></li>
+    <li><a href="#s13">术语表</a></li>
+  </ol>
+</nav>
+
+<h2 id="s0"><span class="num">00</span>摘要与关键结论</h2>
+<p>机械塔是<strong>低频、昂贵、强约束</strong>的写操作：一个资源家族全服只允许一座，建错位置被直接拒绝，抢跑也会被拒绝。因此方案的重心不在"多快建"，
+而在<strong>把"在 KVK 全图找一个合法落点"从 O(地图面积) 压到 O(所需点数)</strong>，并把每一次写请求包在"权威读 → 判定 → 写 → 对账"的闭环里。</p>
+
+<div class="cards">
+  <div class="card">
+    <div class="k">扫描复杂度</div>
+    <div class="v">O(所需点数)</div>
+    <div class="d">每族攒够 2 个候选即停扫</div>
+  </div>
+  <div class="card">
+    <div class="k">在飞建造上限</div>
+    <div class="v">1 条</div>
+    <div class="d">全局串行，只占 1 个行军队列</div>
+  </div>
+  <div class="card">
+    <div class="k">单拍写请求</div>
+    <div class="v">≤ 1 发</div>
+    <div class="d">建塔；另 ≤1 发校准读</div>
+  </div>
+  <div class="card">
+    <div class="k">家族覆盖判定</div>
+    <div class="v">塔实例存在</div>
+    <div class="d">不看剩余寿命，绝不提前补建</div>
+  </div>
+</div>
+
+<div class="callout">
+  <span class="tag">核心句</span>
+  <p>把"找一个能建的地方"拆成三个互相解耦的问题：<strong>地权在谁手里</strong>（领地游标缓存）、<strong>看哪里</strong>（最少窗口覆盖几何）、
+  <strong>这一格能不能建</strong>（服务端返回的点位谓词）。三者各自可测、可失效、可自愈。</p>
+</div>
+
+<h2 id="s1"><span class="num">01</span>问题定义</h2>
+<p>玩家具备"机械大师"职业时，可以在<strong>无主资源田</strong>上建造机械塔。塔建成后供<strong>全联盟成员采集</strong>，保留数小时后到期或被毁；
+届时需要在同一资源家族上补建一座。</p>
+<p>自动化目标可形式化为一条不变量：</p>
+<pre>对每个已勾选的资源家族 f：
+    count(塔 ∈ 权威塔表, 家族 = f, 状态 ∈ {在建, 已建成}) == 1</pre>
+<p>围绕这条不变量，系统必须同时满足四个次级要求：</p>
+<ul>
+  <li><strong>合法性</strong>：落点必须在<strong>本盟领地内</strong>、无主、无个人归属、点位类型是资源田。</li>
+  <li><strong>不抢跑</strong>：旧塔未消失前不得派第二单（服务端硬拒）。</li>
+  <li><strong>可恢复</strong>：进程重启、换图、换盟、断线后，不重复派单、也不长期不敢派单。</li>
+  <li><strong>低打扰</strong>：不发废包、不产生游戏内 toast、不毁掉盟友正在采集的田。</li>
+</ul>
+
+<h2 id="s2"><span class="num">02</span>游戏侧硬约束</h2>
+<p>下列条目全部来自实机抓包逐条核对，不是推断。它们直接决定方案形状，改动其中任何一条都会让方案失效。</p>
+
+<div class="tw"><table>
+  <caption>表 1 · 约束与设计后果</caption>
+  <thead>
+    <tr><th style="width:4%">#</th><th style="width:26%">约束</th><th style="width:26%">观测形态 / 证据</th><th>设计后果</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td class="mono">1</td>
+      <td>KVK 图上塔<strong>只能建在本盟领地内</strong></td>
+      <td>手动点中立区田 → 建塔请求被拒，拒因语言键 <code>kvk_info_053</code>（"只能在联盟领地范围内操作"）</td>
+      <td>通用的"全图随机搜点"在 KVK 上不可用；必须先拿到本盟领地范围，再在其内部扫描</td>
+    </tr>
+    <tr>
+      <td class="mono">2</td>
+      <td><strong>一个家族只能存在一座塔</strong></td>
+      <td>旧塔剩余寿命 &lt; 600s 时抢跑 → 被拒 <code>build_122094</code>（"该建筑只能建造1个"）</td>
+      <td>禁止提前补建；补建唤醒必须排在真实到期时刻之后，并用权威表确认旧塔已消失</td>
+    </tr>
+    <tr>
+      <td class="mono">3</td>
+      <td><strong>建塔资格由职业 Buff 决定</strong></td>
+      <td>建塔面板读 <code>Buff.getBuffDataById(resBuffId).Value</code> 直接作为可建 bid；无值则不可建</td>
+      <td>读不到职业数值就整轮不派单（fail-closed）；不做经验等级兜底</td>
+    </tr>
+    <tr>
+      <td class="mono">4</td>
+      <td>视口接口<strong>有分层</strong>，田点只在低层返回</td>
+      <td>v0 覆盖 60×40、v1 覆盖 120×80、v2 覆盖 240×160；<strong>只有 v0/v1 返回资源田点</strong>（v1 每窗约 208 个），请求里的 width/height 不改变实际覆盖面</td>
+      <td>扫描固定用 v1，并按略收缩的格网（110×70）铺，保证格间不重叠不漏</td>
+    </tr>
+    <tr>
+      <td class="mono">5</td>
+      <td>视口请求坐标是<strong>窗口中心</strong></td>
+      <td>应答 bbox 中心相对请求坐标偏移 ≈ 0</td>
+      <td>角点锚定的格网必须换算成中心再发，否则整片覆盖平移、最近的有效田落在窗外</td>
+    </tr>
+    <tr>
+      <td class="mono">6</td>
+      <td>领地接口是<strong>游标增量</strong>，同一块会同时出现在增/删两个数组</td>
+      <td>一条增量应答里 del 与 add 出现相同 sid：del = 替换前旧多边形，add = 替换后新多边形</td>
+      <td>合并次序必须 <strong>全量 → 删除 → 新增</strong>；先加后删会把新多边形删掉，本盟领地为空</td>
+    </tr>
+    <tr>
+      <td class="mono">7</td>
+      <td>领地接口的<strong>服务器号参数必须为正</strong></td>
+      <td>世界数据未就绪时本地读到 −1，发出去被判参数错误（<code>world_130512</code>），客户端弹 toast</td>
+      <td>参数非法直接不发，等世界数据就绪后短间隔重试</td>
+    </tr>
+    <tr>
+      <td class="mono">8</td>
+      <td>领地变化推送<strong>视口相关、不完整</strong></td>
+      <td>只携带当前屏幕附近的方块</td>
+      <td>推送只能当"脏标记"提前唤醒；真相永远靠游标接口拉取</td>
+    </tr>
+    <tr>
+      <td class="mono">9</td>
+      <td>存在独立的<strong>连通性只读判定</strong></td>
+      <td>对目标坐标请求判定，应答字段 <code>s != 0</code> 即不可达</td>
+      <td>写请求前先判连通；不通则短期拉黑该点换下一个，不"猜着发"</td>
+    </tr>
+    <tr>
+      <td class="mono">10</td>
+      <td>塔状态有<strong>独立推送</strong>，且与单兵入塔同拍</td>
+      <td>派单即推"在建 (st=2)"；到达入塔同拍推"建成 (st=3)"，同时驻军数 0→1</td>
+      <td>状态跃迁可完全由推送驱动，轮询只做漏推兜底</td>
+    </tr>
+  </tbody>
+</table></div>
+
+<h2 id="s3"><span class="num">03</span>编号口径：三套轴必须一次定死</h2>
+<p>同一个"资源家族"在协议与配置里至少有三套编码，且金/油/粮三族在两套轴上<strong>完全错位</strong>。这是最容易埋雷的地方：历史事故是"面板选粮食、实际派兵去采了石油田"。</p>
+
+<div class="tw"><table>
+  <caption>表 2 · 家族四元组（面板码 / 塔 bid / 田组 / 职业 buff）</caption>
+  <thead>
+    <tr><th>业务家族</th><th>塔 bid 前缀 = ⌊bid/1000⌋</th><th>家图田组 = ⌊itemId/100⌋</th><th>职业 buff id</th><th>示例 bid</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>金矿</td><td class="mono">51</td><td class="mono">1（itemId 106）</td><td class="mono">1101001</td><td class="mono">51006</td></tr>
+    <tr><td>粮食</td><td class="mono">53</td><td class="mono">7（itemId 706）</td><td class="mono">1101003</td><td class="mono">53006</td></tr>
+    <tr><td>石油</td><td class="mono">52</td><td class="mono">5（itemId 506）</td><td class="mono">1101002</td><td class="mono">52006</td></tr>
+    <tr><td>雷神</td><td class="mono">71</td><td class="mono">16（itemId 1603）</td><td class="mono">1101072</td><td class="mono">71001</td></tr>
+  </tbody>
+</table></div>
+
+<p>注意两件事：</p>
+<ul>
+  <li><strong>bid = 前缀 × 1000 + 等级</strong>，所以从 bid 反推家族只看千位以上；等级在千位以内。</li>
+  <li>配置表里还有第四套 <code>resource_type</code>（1 金 / 5 油 / 7 粮 / 20 雷神），与田组码<strong>恰好是同一个数字但语义不同</strong>，不要混用：田组 5 是石油，resource_type 5 也是石油，但田组 1 是金、resource_type 1 也是金——它们同号靠的是巧合，不是规则。</li>
+</ul>
+
+<div class="callout warn">
+  <span class="tag">KVK 特有的陷阱</span>
+  <p>KVK 的资源行 id 段为 <code>12xx / 13xx</code>，<code>⌊itemId/100⌋</code> 得到的组码<strong>不再对应家族</strong>。
+  在 KVK 图里判断"这个田属于哪个家族"，必须查配置表，用该行的 <code>resource_type</code> 反查；不能沿用家图的组码约定。</p>
+</div>
+
+<p>工程建议：把这张四元组表做成<strong>唯一的静态映射 + 两个方向的换算函数</strong>，任何模块都不允许就地猜测编码。
+所有换算函数都应是纯函数、可离线单测、无副作用。</p>
+
+<h2 id="s4"><span class="num">04</span>总体架构</h2>
+<p>系统由三块组成，与语言和运行形态无关。任何架构都能映射到这三个角色。</p>
+
+<figure>
+  <svg viewBox="0 0 960 380" role="img" aria-label="三层架构：真相层、调度器、服务器，以及持久化账本之间的数据流">
+    <defs>
+      <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="var(--border-strong)"></path>
+      </marker>
+      <marker id="ah2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="var(--series-2)"></path>
+      </marker>
+    </defs>
+
+    <g font-family="var(--sans)" font-size="12">
+      <!-- 真相层 -->
+      <rect x="24" y="48" width="280" height="176" rx="10" fill="none" stroke="var(--border)" />
+      <text x="40" y="74" font-size="13" fill="var(--fg)">真相层（只读事实）</text>
+      <rect x="40" y="88" width="248" height="52" rx="8" fill="var(--surface-2)" stroke="var(--border-subtle)" />
+      <text x="54" y="110" fill="var(--fg)">权威塔表</text>
+      <text x="54" y="128" fill="var(--muted)" font-size="11">全量拉取 + 推送合并</text>
+      <rect x="40" y="150" width="248" height="58" rx="8" fill="var(--surface-2)" stroke="var(--border-subtle)" />
+      <text x="54" y="172" fill="var(--fg)">本盟领地多边形</text>
+      <text x="54" y="190" fill="var(--muted)" font-size="11">游标增量 · 按 sid 整组替换</text>
+
+      <!-- 调度器 -->
+      <rect x="360" y="48" width="300" height="176" rx="10" fill="none" stroke="var(--border)" />
+      <text x="376" y="74" font-size="13" fill="var(--fg)">建造调度器（单线程状态机）</text>
+      <text x="376" y="100" fill="var(--muted)" font-size="12">① 对账账本 / 撤回已建成</text>
+      <text x="376" y="126" fill="var(--muted)" font-size="12">② 铺窗选地 → 候选池</text>
+      <text x="376" y="152" fill="var(--muted)" font-size="12">③ 族覆盖判定 → 派建</text>
+      <text x="376" y="178" fill="var(--muted)" font-size="12">④ 计算下次唤醒时刻</text>
+      <text x="376" y="206" fill="var(--muted)" font-size="11">同一时刻最多 1 条建造在飞</text>
+
+      <!-- 服务器 -->
+      <rect x="716" y="48" width="220" height="176" rx="10" fill="none" stroke="var(--border)" />
+      <text x="732" y="74" font-size="13" fill="var(--fg)">服务器</text>
+      <text x="732" y="100" fill="var(--muted)" font-size="11">1031 塔表 · 1034 塔详情</text>
+      <text x="732" y="120" fill="var(--muted)" font-size="11">1033 建塔 · 1032 销毁</text>
+      <text x="732" y="140" fill="var(--muted)" font-size="11">904 撤回 · 1463 连通判</text>
+      <text x="732" y="166" fill="var(--muted)" font-size="11">1083 领地 · 901 视口</text>
+      <text x="732" y="196" fill="var(--muted)" font-size="11">推送：塔 / 领地 / 联盟记录</text>
+
+      <!-- 账本 -->
+      <rect x="360" y="268" width="300" height="72" rx="10" fill="none" stroke="var(--border)" />
+      <text x="376" y="292" font-size="13" fill="var(--fg)">持久化账本</text>
+      <text x="376" y="312" fill="var(--muted)" font-size="11">家族 → 在飞建造（marchId / 落点 / 认领的塔 id）</text>
+      <text x="376" y="328" fill="var(--muted)" font-size="11">跨进程重启恢复 · 与 UID 隔离</text>
+
+      <!-- 箭头 -->
+      <path d="M716 66 L716 22 L164 22 L164 46" fill="none" stroke="var(--border-strong)" stroke-width="1.4" marker-end="url(#ah)" />
+      <text x="440" y="16" fill="var(--muted)" font-size="11" text-anchor="middle">权威读（全量 / 游标增量）· 推送</text>
+
+      <path d="M660 128 L712 128" fill="none" stroke="var(--series-2)" stroke-width="1.6" marker-end="url(#ah2)" />
+      <text x="686" y="120" fill="var(--muted)" font-size="10" text-anchor="middle">写请求</text>
+
+      <path d="M304 136 L356 136" fill="none" stroke="var(--border-strong)" stroke-width="1.4" marker-end="url(#ah)" />
+      <text x="330" y="128" fill="var(--muted)" font-size="10" text-anchor="middle">事实</text>
+
+      <path d="M304 190 L356 190" fill="none" stroke="var(--border-strong)" stroke-width="1.4" marker-end="url(#ah)" />
+      <text x="330" y="206" fill="var(--muted)" font-size="10" text-anchor="middle">领地</text>
+
+      <path d="M510 224 L510 266" fill="none" stroke="var(--border-strong)" stroke-width="1.4" marker-end="url(#ah)" />
+      <path d="M486 266 L486 224" fill="none" stroke="var(--border-strong)" stroke-width="1.4" marker-end="url(#ah)" />
+      <text x="498" y="248" fill="var(--muted)" font-size="10" text-anchor="end">读写账本</text>
+    </g>
+  </svg>
+  <figcaption>图 1 · 三个角色：真相层只存事实不做决策；调度器是唯一决策点；账本让"在飞建造"跨重启存活。</figcaption>
+</figure>
+
+<h3>为什么把三块拆开</h3>
+<ul>
+  <li><strong>可测</strong>：库覆盖判定、谓词过滤、窗口几何都是纯函数，可完全离线单测，不需要连游戏。</li>
+  <li><strong>可失效</strong>：领地缓存坏了只影响"看哪里"，不影响"塔是否还在"；反向也成立。</li>
+  <li><strong>可替换</strong>：换一个运行形态（例如从浏览器搬进常驻进程），只需替换传输层与持久化层，算法不动。</li>
+</ul>
+
+<h2 id="s5"><span class="num">05</span>KVK 选地主链</h2>
+<p>选地接口按地图形态分岔：<strong>非 KVK 地图</strong>用"按（田组, 等级）向服务端要一个点、逐级降级重试"；<strong>KVK 地图</strong>走下面这条链。
+两条链共享同一个落点谓词，区别只在"候选从哪来"。</p>
+
+<figure>
+  <svg viewBox="0 0 720 430" role="img" aria-label="盟领地图示意：电站菱形、六边形编号的扫描窗、按可建性着色的资源田">
+    <g fill="var(--series-1)" fill-opacity="0.10" stroke="var(--series-1)" stroke-opacity="0.5">
+      <polygon points="240,134 350,210 240,286 130,210" />
+      <polygon points="360,134 470,210 360,286 250,210" />
+      <polygon points="480,134 590,210 480,286 370,210" />
+      <polygon points="300,234 410,310 300,386 190,310" />
+      <polygon points="420,234 530,310 420,386 310,310" />
+      <polygon points="180,234 290,310 180,386 70,310" />
+      <polygon points="300,34 410,110 300,186 190,110" />
+      <polygon points="420,34 530,110 420,186 310,110" />
+    </g>
+
+    <g class="win" fill="none" stroke="var(--border-strong)" stroke-dasharray="5 4">
+      <rect x="0" y="110" width="220" height="140" />
+      <rect x="440" y="110" width="220" height="140" />
+      <rect x="0" y="250" width="220" height="140" />
+      <rect x="220" y="250" width="220" height="140" />
+      <rect x="440" y="250" width="220" height="140" />
+    </g>
+    <rect x="220" y="110" width="220" height="140" fill="var(--series-1)" fill-opacity="0.08" stroke="var(--series-1)" stroke-width="1.6" />
+    <rect x="210" y="100" width="240" height="160" fill="none" stroke="var(--series-3)" stroke-dasharray="7 5" stroke-width="1.3" />
+
+    <g font-family="var(--sans)" font-size="12" text-anchor="middle">
+      <circle cx="20" cy="130" r="10" fill="var(--surface)" stroke="var(--border-strong)" />
+      <text x="20" y="134" fill="var(--muted)">3</text>
+      <circle cx="240" cy="130" r="10" fill="var(--series-1)" fill-opacity="0.9" />
+      <text x="240" y="134" fill="#fff" font-size="12">1</text>
+      <circle cx="460" cy="130" r="10" fill="var(--surface)" stroke="var(--border-strong)" />
+      <text x="460" y="134" fill="var(--muted)">4</text>
+      <circle cx="20" cy="270" r="10" fill="var(--surface)" stroke="var(--border-strong)" />
+      <text x="20" y="274" fill="var(--muted)">6</text>
+      <circle cx="240" cy="270" r="10" fill="var(--surface)" stroke="var(--border-strong)" />
+      <text x="240" y="274" fill="var(--muted)">2</text>
+      <circle cx="460" cy="270" r="10" fill="var(--surface)" stroke="var(--border-strong)" />
+      <text x="460" y="274" fill="var(--muted)">5</text>
+    </g>
+
+    <g>
+      <circle cx="288" cy="190" r="5.5" fill="var(--series-1)" />
+      <circle cx="302" cy="168" r="5.5" fill="var(--series-1)" />
+      <circle cx="260" cy="214" r="5.5" fill="var(--series-1)" />
+      <circle cx="100" cy="170" r="5.5" fill="var(--series-4)" />
+      <circle cx="420" cy="150" r="5.5" fill="var(--series-2)" />
+      <circle cx="140" cy="270" r="5.5" fill="var(--series-6)" />
+      <rect x="354" y="204" width="12" height="12" fill="none" stroke="var(--series-5)" stroke-width="1.8" />
+    </g>
+
+    <circle cx="288" cy="234" r="6" fill="var(--fg)" />
+    <g font-family="var(--mono)" font-size="11" fill="var(--muted)">
+      <text x="270" y="240" text-anchor="end">主城 (694,482)</text>
+      <text x="280" y="172" text-anchor="end">田 (694,460)</text>
+      <text x="410" y="146" text-anchor="end">他盟田</text>
+      <text x="372" y="202">已有塔 pt=24</text>
+      <text x="88" y="166" text-anchor="end">中立田</text>
+      <text x="128" y="288" text-anchor="end">遗迹 pt=38</text>
+      <text x="342" y="178">窗中心</text>
+      <text x="360" y="414" text-anchor="middle" fill="var(--muted)">请求 110×70 · v1 实覆盖 120×80（虚线）· 约 208 田点</text>
+    </g>
+    <g stroke="var(--series-3)" stroke-width="1.2">
+      <line x1="326" y1="176" x2="334" y2="184" />
+      <line x1="334" y1="176" x2="326" y2="184" />
+    </g>
+  </svg>
+  <figcaption>图 2 · 本盟领地由电站菱形拼成；编号为扫描窗的派发顺序（到主城距离升序）。1 号窗正在被扫，它同时落在三块菱形上；× 为请求点，即窗中心 (715,455)。</figcaption>
+</figure>
+
+<div class="legend">
+  <span><i class="sw" style="background:var(--series-1)"></i>本盟领地内无主田（可建）</span>
+  <span><i class="sw" style="background:var(--series-2)"></i>他盟领地田（拒 kvk_info_053）</span>
+  <span><i class="sw" style="background:var(--series-4)"></i>中立区田（领地外）</span>
+  <span><i class="sw" style="background:var(--series-6)"></i>遗迹田 pt=38（排除）</span>
+  <span><i class="sw" style="background:var(--series-5)"></i>已有机械塔 pt=24</span>
+</div>
+
+<h3>5.1 领地是怎么来的</h3>
+<p>"拉领地"在实现里不是一次请求，而是一条只读数据链：<strong>游戏侧先产生领地 → 客户端按游标把本盟的多边形拉回来 → 解码 → 按对象合并 → 判定可用</strong>。任何一步漏掉过滤，后面就会在错的几何上选点，而且错得很安静（窗口照样铺、田点照样返回，只是地权不是本盟的）。</p>
+
+<p><strong>① 游戏侧：领地由电力站 / 联盟堡垒产生。</strong>联盟把一座电力站放到某格，该格周围一小块菱形成为本盟领地；放置时会推一条联盟聊天 <code>kvk_alliance_info_001</code>「××在坐标(x,y)放置了电力站，快来建造」。成员随后用 <code>902</code>（marchType = 40）入驻，站点有容量上限 <code>kvk_building.force_capacity</code>（查不到按 1200），站点列表读 <code>1453</code>，站态变化推 <code>13201</code>、联盟记录推 <code>10452</code>。<strong>一座站只覆盖一小块菱形，所以领地永远是若干多边形的并集，不是一整块</strong>——这正是后面要"逐菱形铺窗、跨菱形去重"的原因。建塔引擎在这一层只读不写：它没有任何放置或入驻的写路径，扩张由另一个模块负责。</p>
+
+<p><strong>② 请求：<code>1083</code> 只有两个键。</strong>请求体就是 <code>{time, k}</code>：<code>time = 1</code> 表示全量，否则填上次应答里的 <code>time</code> 当增量游标；<code>k</code> 是本图服号（<code>selfServerId</code>）。<code>k</code> 必须为正——世界数据未就绪时它返回 −1，此时本地直接不发包：发出去服务器判参数非法（<code>world_130512</code>），客户端还会每次弹一个 toast。</p>
+
+<p><strong>③ 应答：三个数组，按 aid 白名单过滤。</strong>应答给 <code>territory</code>（全量）、<code>addTerritory</code>（新增或替换）、<code>delTerritory</code>（删除），每条形如 <code>{aid, sid, points}</code>。<code>points</code> 是"多边形数组"：外层每个元素是一个环，环内是顶点串。<strong>只并 <code>aid === 本人 Aid</code> 的条目</strong>，其余直接丢——本图应答里并不只有本盟的条目。</p>
+
+<p><strong>④ 顶点解码：一个整数藏了三个量。</strong>顶点串 <code>l</code> 是定长整数编码，末两位是顶点角型（游戏侧画线用，解码丢弃），余下部分拆成坐标：</p>
+<pre>x = floor((l % 1000000) / 100) - 100
+y = floor(l / 1000000) - 100
+<i># l = 582079403 → x = 694, y = 482（本盟主城）</i></pre>
+<p>轴序以实测为准：源码里的变量名与真实轴是反的，照变量名取会把整块领地镜像到另一侧，现象是"点都在领地里却全被判为领地外"。</p>
+<p>环内顶点少于 3 个、或出现非正数顶点，整环丢弃（<code>points</code> 的环可能不足三个点，属于脏数据，不该让它把多边形撑坏）。</p>
+
+<p><strong>⑤ 合并：按 <code>(aid, sid)</code> 整组替换，不是逐点合并。</strong><code>sid</code> <strong>不是站号</strong>——同一份全量应答里 23 个盟只用到 8 个 <code>sid</code>（实测 serverId 30639 那一拍：23 条条目、23 个 aid、8 个 sid、44 个环、821 个顶点，最大的一环 64 个顶点），它是图/势力维度的编号。<strong>一个 <code>(aid, sid)</code> 才是本盟在该图的一整份领地</strong>：一个组里有 1～4 个环，环是许多菱形拼出来的外轮廓（不是一座站一个环）。合并粒度因此是"整组替换或整组删除"，改一个组就要重放它的全部环。而且要特别注意顺序：<strong>同一个 <code>(aid, sid)</code> 会同时出现在 <code>delTerritory</code> 与 <code>addTerritory</code> 里</strong>（del 是替换前的旧组、add 是替换后的新组），所以合并次序必须是 <strong>全量 → 删 → 加</strong>。先加后删会把刚换上的新组删掉，本盟多边形归零，整张地图上一个点都选不出来。</p>
+
+<p><strong>⑥ 可用性：有至少一个环才算能用。</strong><code>ownRings()</code> 返回所有 <code>sid</code> 组拍平后的环集合（每个环带逐边灰标记，见 ⑦）；为空就说明这份缓存不可用，本拍直接不派单（fail-closed），而不是"当作没有领地"去乱建。请求失败、被拒、在飞一律<strong>不清缓存</strong>，沿用上次可用的值，只把"可用性"按现值返回。</p>
+
+<p><strong>⑦ 灰边：失效电站的痕迹，藏在同一个整数的十位上。</strong>电站失效后游戏不删它的多边形，而是把它的边画成灰色（<code>#5e6266</code>），激活的边画成红色（<code>#ff6b6b</code>）。这个"灰不灰"就编码在顶点串的高位里，<strong>解码时不能丢</strong>。源码里两处互相印证：<code>findRealPos</code> 取 <code>p = Math.floor(n % 100 / 10)</code> 存进 <code>realColor</code>；<code>createOneRectObj</code> 逐顶点取 <code>p.realColor ? "#5e6266" : 联盟色</code>，并把这对端点记成一条边（<code>sp = p.pos</code>、<code>fp = 下一个点.pos</code>）。所以<strong>灰标记属于"本顶点 → 下一个顶点"这条边</strong>，不是属于顶点本身。</p>
+<pre>l = 563079311
+x    = floor((l % 1000000) / 100) - 100
+y    = floor(l / 1000000) - 100
+dir  = l % 10
+grey = floor((l % 100) / 10)
+<i># 例：693, 463, dir=1, grey=1（灰边）</i></pre>
+<p>灰边必须还原成<strong>区域</strong>才能用：连续的 k 条灰边覆盖 k+1 个顶点，用弦闭合就是一块灰区（一块菱形四边全灰，还原出来正好是原菱形）；只有 1 条灰边时仅剩 2 个点，退化成一条带宽度的线段。环形首尾相接的那一段不能拆成两段（先找一条<em>活边</em>再起扫，否则绕一圈会把同一段数两遍）。改一个组的环时灰区随之重算，之后每条候选点、每个窗口的判定都是纯几何查询，零请求。</p>
+<p>灰区在三处生效，对应三种不同的代价：<strong>① 入池前剔掉</strong>（灰区里的田不可能是合法落点，进池只会白占一个候选名额）；<strong>② 整窗灰占比过高的窗不扫</strong>（一个窗 901 只能捞回一堆注定被拒的田，而扫描预算按"每族够 2 个就停"来算，扫死窗等于把预算扔进失效电站——这是大面积失效时唯一还能把引擎拉回正轨的闸）；<strong>③ 053 命中的扫描桶退避</strong>。第 ③ 条是行为上最关键的修正：<strong>一次 <code>kvk_info_053</code> 只说明"这个点所在的那一小块"不对，不说明整份领地错了</strong>。把整池作废、窗队列清零，在"取到半路大面积失效"时会让每一拍都打回重扫第一个窗，池永远攒不满，实际表现就是"整天不建塔"。所以现在只熏黑它踩中的那个 110×70 桶（候选点连同该桶的窗一起摘掉，退避 10 分钟），整份领地照用；只有<strong>同一个桶 5 分钟内连撞 3 次</strong>才升级为"本地地权与服务器不一致"——此时强制走 1083 全量（游标增量可能一直回"没变化"，纠正不了地权）并重建窗队列。另外灰边占比越过 35% 会打一条告警：那是"电站大面积失效"的早期信号，此时能选的田可能已经不够所有家族分了。</p>
+
+<div class="tw"><table>
+  <caption>表 3 · 领地链每一步：拿什么、丢什么、判据是什么</caption>
+  <thead><tr><th>步骤</th><th>拿到 / 发出</th><th>丢弃条件</th><th>判据或证据</th></tr></thead>
+  <tbody>
+    <tr><td style="white-space:nowrap">① 产生</td><td>游戏侧：电站 / 堡垒放置 + 入驻</td><td>—</td><td>聊天模板 <code>kvk_alliance_info_001</code>；一座站 = 一小块菱形</td></tr>
+    <tr><td style="white-space:nowrap">② 发包</td><td><code>1083 {time, k}</code></td><td><code>k ≤ 0</code>、同号在途、发送异常 → 本拍不发</td><td>发了必 <code>world_130512</code> 并弹 toast</td></tr>
+    <tr><td style="white-space:nowrap">③ 解析</td><td><code>territory / addTerritory / delTerritory</code></td><td>非数组按空数组处理</td><td>请求仅两键，应答三数组</td></tr>
+    <tr><td style="white-space:nowrap">④ 筛盟</td><td>只留 <code>aid === 本人 Aid</code></td><td>他人联盟条目整条丢</td><td>应答含本图其他条目（一拍 23 盟）</td></tr>
+    <tr><td style="white-space:nowrap">⑤ 解码</td><td>顶点串 → <code>{x, y}</code> + 逐边灰标记</td><td><code>l ≤ 0</code> 的顶点；环内不足 3 点</td><td><code>l%10</code> 角型、<code>floor(l%100/10)</code> = realColor</td></tr>
+    <tr><td style="white-space:nowrap">⑤′ 灰区</td><td>连续灰边 → 灰区多边形 / 线段</td><td>单条灰边退化成带宽 2 格的线段</td><td>k 条灰边 = k+1 顶点；整环全灰 = 原多边形</td></tr>
+    <tr><td style="white-space:nowrap">⑥ 合并</td><td>按 <code>(aid, sid)</code> 整组替换</td><td><code>del</code> 命中的组整个移除</td><td><code>sid</code> 是图维度：23 盟 / 8 sid；且同组同时在增删</td></tr>
+    <tr><td style="white-space:nowrap">⑦ 可用</td><td><code>ownRings()</code> 非空</td><td>空集 → 本拍不派单</td><td>未入盟 / 未就绪 / 被拒 / 空集 一律不派；失败不清缓存，沿用上次值</td></tr>
+  </tbody>
+</table></div>
+
+<figure>
+  <svg viewBox="0 0 940 300" role="img" aria-label="灰边怎么变成灰区：环上逐边灰标记、连续灰边用弦闭合成灰区、单条灰边退化成带宽线段，右侧为三道拦在派单前的灰闸">
+    <defs>
+      <marker id="gA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="var(--muted)" />
+      </marker>
+    </defs>
+
+    <!-- 环：v0..v5，灰边 v1→v2→v3（k=2）与 v5→v0（k=1） -->
+    <polygon points="78,94 150,60 222,94 222,166 150,200 78,166" fill="var(--series-1)" fill-opacity="0.08" />
+    <polygon points="150,60 222,94 222,166" fill="#8a8f95" fill-opacity="0.26" />
+
+    <g stroke="var(--series-1)" stroke-width="1.8" fill="none">
+      <line x1="78" y1="94" x2="150" y2="60" />
+      <line x1="222" y1="166" x2="150" y2="200" />
+      <line x1="150" y1="200" x2="78" y2="166" />
+    </g>
+    <g stroke="#8a8f95" stroke-width="4" stroke-linecap="round" fill="none">
+      <line x1="150" y1="60" x2="222" y2="94" />
+      <line x1="222" y1="94" x2="222" y2="166" />
+    </g>
+    <line x1="78" y1="166" x2="78" y2="94" stroke="#8a8f95" stroke-width="5.5" stroke-linecap="round" opacity="0.8" />
+
+    <g fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.4">
+      <circle cx="78" cy="94" r="3.4" /><circle cx="150" cy="60" r="3.4" /><circle cx="222" cy="94" r="3.4" />
+      <circle cx="222" cy="166" r="3.4" /><circle cx="150" cy="200" r="3.4" /><circle cx="78" cy="166" r="3.4" />
+    </g>
+    <g font-family="var(--mono)" font-size="9.5" fill="var(--muted)">
+      <text x="64" y="88" text-anchor="end">v0</text><text x="150" y="50" text-anchor="middle">v1</text>
+      <text x="230" y="106">v2</text><text x="232" y="170">v3</text>
+      <text x="150" y="212" text-anchor="middle">v4</text><text x="64" y="170" text-anchor="end">v5</text>
+    </g>
+
+    <g stroke="var(--muted)" stroke-width="1.1" fill="none" marker-end="url(#gA)">
+      <line x1="230" y1="70" x2="192" y2="76" />
+      <line x1="244" y1="114" x2="214" y2="106" />
+      <line x1="70" y1="256" x2="77" y2="182" />
+    </g>
+    <g font-family="var(--sans)" font-size="10.5" fill="var(--fg)">
+      <text x="236" y="66">十位 = 1 → 这条边画灰</text>
+      <text x="248" y="118">k 条灰边 = k+1 个顶点</text>
+      <text x="16" y="266">k = 1：只剩 2 点 → 带宽 2 格的线段</text>
+    </g>
+    <g font-family="var(--sans)" font-size="9.5" fill="var(--muted)">
+      <text x="236" y="81">#5e6266 · 失效电站覆盖</text>
+      <text x="248" y="196">灰区里的田：服务端回 kvk_info_053</text>
+    </g>
+
+    <!-- 右：三道灰闸 -->
+    <g font-family="var(--sans)">
+      <text x="452" y="34" font-size="12" font-weight="500" fill="var(--fg)">三道灰闸：越靠前越省</text>
+    </g>
+    <g font-family="var(--sans)">
+      <rect x="448" y="46" width="476" height="56" rx="8" fill="var(--surface-2)" stroke="var(--border)" />
+      <text x="462" y="68" font-size="11.5" fill="var(--fg)">① 入池前剔灰点</text>
+      <text x="462" y="86" font-size="9.5" fill="var(--muted)">灰区里的田不进候选池——进池只会白占一个候选名额</text>
+
+      <rect x="448" y="110" width="476" height="56" rx="8" fill="var(--surface-2)" stroke="var(--border)" />
+      <text x="462" y="132" font-size="11.5" fill="var(--fg)">② 整窗灰占比 ≥ 90% → 不扫这个窗</text>
+      <text x="462" y="150" font-size="9.5" fill="var(--muted)">一个 901 只会换回一堆注定被拒的田；扫描预算按「每族够 2 个就停」算</text>
+
+      <rect x="448" y="174" width="476" height="56" rx="8" fill="var(--surface-2)" stroke="var(--border)" />
+      <text x="462" y="196" font-size="11.5" fill="var(--fg)">③ 053 只熏黑命中的那个 110×70 桶（退避 10min）</text>
+      <text x="462" y="214" font-size="9.5" fill="var(--muted)">同桶 5min 内连撞 3 次 → 判地权不一致，强制 1083 全量并重建窗队列</text>
+    </g>
+    <text x="452" y="252" font-family="var(--sans)" font-size="10.5" fill="var(--series-5)">灰边占比 ≥ 35% → 告警：电站大面积失效，可建田可能不够分</text>
+    <text x="452" y="270" font-family="var(--sans)" font-size="9.5" fill="var(--muted)">灰区每份领地只算一次（1083 落地时），之后是纯几何查询、零请求。</text>
+  </svg>
+  <figcaption>图 3 · 灰边怎么变成灰区：灰标记属于"顶点 → 下一顶点"这条边，连续 k 条灰边覆盖 k+1 个顶点，用弦闭合就是一块灰区（菱形四边全灰还原出原菱形）；单条灰边只剩 2 个点，退化成带宽线段。右图三道闸按代价从低到高排列——入池剔点最省，整窗不扫次之，053 桶退避是"已经付过一次代价"之后的止损。</figcaption>
+</figure>
+
+<figure>
+  <svg viewBox="0 0 900 320" role="img" aria-label="领地数据链：游戏侧产生、1083 按游标拉取、aid 过滤与顶点解码、按 sid 整组合并、得到本盟多边形并集">
+    <defs>
+      <marker id="pa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="var(--border-strong)" />
+      </marker>
+    </defs>
+
+    <g font-family="var(--sans)" font-size="12" fill="var(--fg)" text-anchor="middle">
+      <rect x="16" y="52" width="156" height="74" rx="9" fill="var(--surface-2)" stroke="var(--series-4)" stroke-dasharray="5 4" />
+      <text x="94" y="82">电站 / 堡垒</text><text x="94" y="100" font-size="10.5" fill="var(--muted)">放置 + 成员入驻</text>
+
+      <rect x="190" y="52" width="156" height="74" rx="9" fill="var(--surface-2)" stroke="var(--border-strong)" />
+      <text x="268" y="82" font-family="var(--mono)">1083</text><text x="268" y="100" font-family="var(--mono)" font-size="10.5" fill="var(--muted)">{time, k}</text>
+
+      <rect x="364" y="52" width="156" height="74" rx="9" fill="var(--surface-2)" stroke="var(--border-strong)" />
+      <text x="442" y="82">aid 过滤</text><text x="442" y="100" font-size="10.5" fill="var(--muted)">顶点解码</text>
+
+      <rect x="538" y="52" width="156" height="74" rx="9" fill="var(--surface-2)" stroke="var(--border-strong)" />
+      <text x="616" y="82">按 sid 合并</text><text x="616" y="100" font-size="10.5" fill="var(--muted)">全量 → 删 → 加</text>
+
+      <rect x="712" y="52" width="156" height="74" rx="9" fill="var(--accent-soft)" stroke="var(--accent)" />
+      <text x="790" y="82" font-family="var(--mono)">ownRings()</text><text x="790" y="100" font-size="10.5" fill="var(--muted)">多菱形并集</text>
+    </g>
+
+    <g stroke="var(--border-strong)" stroke-width="1.4" marker-end="url(#pa)">
+      <line x1="174" y1="89" x2="186" y2="89" /><line x1="348" y1="89" x2="360" y2="89" />
+      <line x1="522" y1="89" x2="534" y2="89" /><line x1="696" y1="89" x2="708" y2="89" />
+    </g>
+
+    <g font-family="var(--sans)" font-size="10" fill="var(--muted)" text-anchor="middle">
+      <text x="94" y="150">一座站 = 一小块菱形</text>
+      <text x="268" y="150">time=1 全量，否则游标</text>
+      <text x="268" y="166">k ≤ 0 不发包</text>
+      <text x="442" y="150">丢：他人 aid 条目</text>
+      <text x="442" y="166">丢：非法顶点、不足 3 点</text>
+      <text x="616" y="150">同 sid：del=旧组，add=新组</text>
+      <text x="616" y="166">顺序错 → 领地归零</text>
+      <text x="790" y="150">空集 → 本拍不派单</text>
+      <text x="790" y="166">非空 → 铺扫描窗</text>
+    </g>
+
+    <rect x="16" y="238" width="156" height="46" rx="9" fill="none" stroke="var(--series-3)" stroke-dasharray="5 4" />
+    <g font-family="var(--sans)" font-size="10.5" fill="var(--series-3)" text-anchor="middle">
+      <text x="94" y="258" font-family="var(--mono)">10020 / 13201</text>
+      <text x="94" y="274" font-size="10">只置脏，不读载荷</text>
+    </g>
+    <path d="M 173 261 H 181 V 112 H 189" fill="none" stroke="var(--series-3)" stroke-width="1.3" stroke-dasharray="4 4" marker-end="url(#pa)" />
+
+    <g font-family="var(--sans)" font-size="10.5" fill="var(--muted)">
+      <text x="196" y="262">推送到达 → 下一拍不等 5min 节流，直接按游标拉增量；</text>
+      <text x="196" y="280">载荷是视口相关的局部方块，永远不作为几何数据源。</text>
+      <text x="196" y="304">游标 = 上次应答的 time；领地有任何变化即作废扫描窗队列重铺。</text>
+    </g>
+  </svg>
+  <figcaption>图 4 · 领地数据链：游戏侧产生 → 1083 按游标拉取 → aid 白名单过滤 → 顶点串解码 → 按 sid 整组替换 → 得到本盟多边形并集。虚线箭头是推送唤醒（只置脏），不是数据通路。</figcaption>
+</figure>
+
+<p><strong>什么时候走全量，什么时候走增量。</strong>全量只在五种情况下发生：无缓存、换盟（<code>aid</code> 变了）、换图（<code>k</code> 变了）、全量缓存到 30 分钟 TTL、或显式强制。<strong>换盟与换图无视 TTL 直接全量</strong>——旧盟、旧图的多边形在新上下文里毫无意义，继续用会拿别人的地权去选点。其余一律带游标走增量，5 分钟节流一次；收到 <code>10020</code> 领地推送或被 <code>kvk_info_053</code> 拒绝时置脏，脏标记可以越过节流立即拉。</p>
+
+<p><strong>推送为什么不能当数据源。</strong><code>10020</code> 的载荷是"当前视口附近的局部方块"，既不带完整多边形，也不覆盖全图；<code>13201</code> / <code>10452</code> 同理只说明"某处变了"。所以推送只做一件事：<strong>把缓存标记为脏并唤醒下一拍</strong>，真相始终由 <code>1083</code> 的增量差集给出。反过来若用推送载荷去拼几何，会得到一个随视口漂移、缺口不断的领地，选点结果完全不可复现。</p>
+
+<p><strong>领地与基地的距离不在这条链上。</strong>获取环节没有任何距离过滤：只要多边形属于本盟，多近多远都进缓存。距离只在下一步（铺窗与取点）当排序键用——先扫离主城近的窗，每族凑够两个候选就停。这也是为什么"领地拉到很远的地方"不会让引擎报错，只会让行军更久、名额占用更久。</p>
+
+<h3>5.2 六步主链</h3>
+<ol>
+  <li><strong>拉领地（游标增量）</strong>：全量条件 = 强制 / 无缓存 / 换盟 / 换图 / 全量 TTL 到点；否则带上次游标拉增量。只保留 <code>aid == 本盟</code> 的条目，游标推进到应答的 <code>time</code>。</li>
+  <li><strong>多边形 → 扫描窗队列（纯几何、零请求）</strong>：逐块菱形交给"最少窗口覆盖"算法；跨菱形去重；按到主城距离升序；最后把角点锚定的窗换算成<strong>窗中心</strong>。</li>
+  <li><strong>逐窗扫描</strong>：每拍只发 1 个视口请求（v1）。未扫完则 15s 快醒继续轮转；队列扫空则 30min 后按新多边形重建。</li>
+  <li><strong>候选入池</strong>：应答点过"可建点谓词"后按家族入池；每族按"等级降序 → 到主城距离升序"排序，只留前 2 个。</li>
+  <li><strong>出池取点</strong>：逐个头表弹出，剔除过期（TTL 30min）/ 拉黑 / 在途登记；再做连通判定，不通则短黑该点（5min）继续下一个。</li>
+  <li><strong>派建</strong>：通过后发建塔请求，落账本、登记在途。</li>
+</ol>
+
+<div class="callout">
+  <span class="tag">关键不变量</span>
+  <p>候选池每族攒够 2 个就停止铺窗。因此<strong>扫描代价 = O(所需点数)</strong>，与领地有多大、铺了多少块菱形无关。
+  领地扩张不会让开销线性增长，这是整条链最重要的性质。</p>
+</div>
+
+<h3>5.3 可建点谓词</h3>
+<p>KVK 轴必须<strong>同时</strong>满足以下四条：</p>
+<ol>
+  <li>点位类型是资源田（<code>pointType = 4</code>）；</li>
+  <li>无主（<code>ownerId</code> 空或 <code>"0"</code>）；</li>
+  <li>无个人联盟归属（<code>aid</code> 空或 <code>"0"</code>）；</li>
+  <li><strong><code>allianceAreaOwner == 本盟 id</code></strong>（服务端地权判定的镜像，也是最关键的一条，且 <code>本盟 id ≤ 0</code> 时 fail-closed 全否）。</li>
+</ol>
+<p>家族匹配不走组码，而是查配置表：<code>family(itemId) == 目标家族</code>。遗迹田（点位类型不同）与他人的机械塔（专用点位类型）会被前两条与第四条天然排除。</p>
+
+<h3>5.4 伪代码</h3>
+<pre><b>function</b> pickPoint(family):
+    <b>if</b> not territoryUsable():            <i># 未入盟 / 服号未就绪 → fail-closed</i>
+        scheduleRetry(30s); <b>return</b> null
+    p = popFromPool(family)
+    <b>if</b> p: <b>return</b> p
+
+    <b>if</b> scanQueue == null:
+        <b>if</b> now - lastScanBuiltAt &lt; rescanDelay: <b>return</b> null
+        scanQueue = buildWindows(ownRings(), home)   <i># 纯几何，零请求</i>
+        lastScanBuiltAt = now
+    <b>if</b> scanQueue.exhausted: scanQueue = null; <b>return</b> null
+
+    w = scanQueue.next()                     <i># 每拍 1 个窗</i>
+    feedPool(fetchViewport(w.cx, w.cy, level=1), myAid, home)
+    <b>return</b> popFromPool(family)
+
+
+<b>function</b> popFromPool(family):
+    <b>while</b> pool[family] not empty:
+        c = pool[family].head()
+        <b>if</b> expired(c) or blacklisted(c) or claimedByOthers(c):
+            drop(c); <b>continue</b>
+        <b>if</b> not connected(c):            <i># 只读连通判定</i>
+            blacklist(c, 5min); drop(c); <b>continue</b>
+        <b>return</b> pool[family].pop()
+    <b>return</b> null
+
+
+<b>function</b> feedPool(points, myAid, home):
+    <b>for</b> p <b>in</b> points:
+        <b>if</b> not isBuildable(p, myAid): <b>continue</b>
+        fam = familyOf(p.itemId)          <i># 查表，不用组码</i>
+        <b>if</b> fam not in wanted or duplicate(p): <b>continue</b>
+        pool[fam].push({x, y, level, at: now})
+    <b>for</b> fam <b>in</b> pool:
+        sort(pool[fam], level <b>desc</b>, distToHome <b>asc</b>)
+        truncate(pool[fam], 2)</pre>
+
+<p class="footnote">注意排序发生在截断之前：一个窗口内候选常有几十个，按应答顺序先到先得会把更近或更高级的点丢掉。</p>
+
+<h3>5.5 怎么找"最近"的可建点</h3>
+<p>"最近"在这个方案里不是一次全局排序，而是<strong>三个不同对象各用一套键</strong>：先决定扫哪里、再决定谁进池、最后决定谁出兵。三者混为一谈，就会出现"明明旁边有田却跑去远处建"或"最近的点反复派单失败把名额卡死"。</p>
+
+<div class="tw"><table>
+  <caption>表 4 · 三层排序：对象、键、以及排错了会怎样</caption>
+  <thead><tr><th>层</th><th>排序对象</th><th>排序键</th><th>排错的后果</th></tr></thead>
+  <tbody>
+    <tr><td>① 扫描序</td><td>901 扫描窗</td><td>窗中心到主城的距离升序（并列按 y、再按 x）</td><td>只是扫得慢：远处的窗先扫，池里先塞进远点，名额被占</td></tr>
+    <tr><td>② 入池序</td><td>家族候选点</td><td><strong>等级降序 → 到主城距离升序</strong>；先排序再截断到 2</td><td>先到先得：更近更高的点排在数组后面，被水位闸直接丢掉</td></tr>
+    <tr><td>③ 出兵序</td><td>家族本身</td><td>轮转游标（与距离无关）：上一单的下一族起</td><td>单族反复失败会长期霸占唯一的建造名额，其他族整天 0 派单</td></tr>
+  </tbody>
+</table></div>
+
+<p>距离口径是<strong>点位坐标与主城坐标差的平方和</strong>（省一次开方，比较结果不变）。不用行军时长：行军沿直线、时长与距离单调，除非各地形速度不同，否则排序不需要再乘一个常量；而距离平方是唯一不依赖服务器返回的本地量，可以在入池那一刻就算出来。</p>
+
+<figure>
+  <svg viewBox="0 0 940 470" role="img" aria-label="游戏地图样式的选点示意：主城、领地菱形、按距离编号的扫描窗、距离环、四个候选田点及其出池结果，右侧为每族只留两个的候选池水位">
+    <defs>
+      <marker id="arw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="var(--accent)" />
+      </marker>
+    </defs>
+
+    <!-- 地图底板 -->
+    <rect x="8" y="8" width="552" height="454" rx="12" fill="var(--surface-2)" stroke="var(--border)" />
+    <ellipse cx="170" cy="110" rx="150" ry="86" fill="var(--series-4)" opacity="0.07" />
+    <ellipse cx="560" cy="380" rx="140" ry="80" fill="var(--series-4)" opacity="0.07" />
+    <g transform="translate(-20,-40) scale(1.1)">
+    <path d="M 60 12 C 130 130 40 250 150 350 C 220 412 300 430 340 452" fill="none" stroke="var(--series-3)" stroke-width="16" opacity="0.10" stroke-linecap="round" />
+
+    <!-- 距离环 -->
+    <g fill="none" stroke="var(--border-strong)" stroke-dasharray="3 5" opacity="0.75">
+      <circle cx="250" cy="250" r="70" /><circle cx="250" cy="250" r="130" /><circle cx="250" cy="250" r="195" />
+    </g>
+
+    <!-- 本盟领地：电站菱形 -->
+    <g fill="var(--series-1)" fill-opacity="0.10" stroke="var(--series-1)" stroke-opacity="0.5">
+      <polygon points="250,198 328,250 250,302 172,250" />
+      <polygon points="350,153 428,205 350,257 272,205" />
+      <polygon points="180,288 258,340 180,392 102,340" />
+      <polygon points="430,238 508,290 430,342 352,290" />
+    </g>
+
+    <!-- 扫描窗：编号 = 扫描顺序 -->
+    <g fill="none" stroke="var(--series-3)" stroke-dasharray="5 4" opacity="0.9">
+      <rect x="195" y="215" width="110" height="70" />
+      <rect x="195" y="285" width="110" height="70" />
+      <rect x="310" y="170" width="110" height="70" />
+      <rect x="395" y="260" width="110" height="70" />
+    </g>
+    <g font-family="var(--mono)" font-size="11" text-anchor="middle">
+      <circle cx="206" cy="226" r="9" fill="var(--series-3)" /><text x="206" y="230" fill="#fff">1</text>
+      <circle cx="206" cy="296" r="9" fill="var(--surface)" stroke="var(--series-3)" /><text x="206" y="300" fill="var(--series-3)">2</text>
+      <circle cx="321" cy="181" r="9" fill="var(--surface)" stroke="var(--series-3)" /><text x="321" y="185" fill="var(--series-3)">3</text>
+      <circle cx="406" cy="271" r="9" fill="var(--surface)" stroke="var(--series-3)" /><text x="406" y="275" fill="var(--series-3)">4</text>
+    </g>
+    <g font-family="var(--mono)" font-size="10" fill="var(--muted)" text-anchor="end">
+      <text x="108" y="112">195 格</text><text x="154" y="158">130 格</text><text x="196" y="200">70 格</text>
+    </g>
+
+    <!-- 已有机械塔（他族，占住名额） -->
+    <g stroke="var(--series-5)" stroke-width="1.6" fill="none">
+      <path d="M 383 300 h 14 v 9 h -14 z" /><path d="M 386 300 l 4 -7 l 4 7" /><circle cx="390" cy="313" r="3" />
+      <path d="M 163 320 h 14 v 9 h -14 z" /><path d="M 166 320 l 4 -7 l 4 7" /><circle cx="170" cy="333" r="3" />
+    </g>
+
+    <!-- 主城 -->
+    <g fill="var(--fg)">
+      <path d="M 241 258 v -13 h 5 v -4 h 5 v 4 h 5 v 4 h 4 v -4 h 5 v 13 z" />
+    </g>
+    <g font-family="var(--sans)" font-size="11" fill="var(--muted)"><text x="250" y="232" text-anchor="middle">主城</text></g>
+
+    <!-- 候选田：粮食族 -->
+    <g stroke-width="1">
+      <g transform="translate(215,265)">
+        <circle r="11" fill="var(--surface)" stroke="var(--series-2)" />
+        <g stroke="var(--series-2)" fill="none" stroke-linecap="round"><path d="M 0 5 v -9 M 0 0 l -4 -3 M 0 2 l 4 -3 M 0 -2 l -3 -3 M 0 0 l 3 -3" /></g>
+        <g stroke="var(--series-2)" stroke-width="2.4"><path d="M -6 -6 L 6 6 M 6 -6 L -6 6" /></g>
+      </g>
+      <g transform="translate(296,250)">
+        <circle r="11" fill="var(--surface)" stroke="var(--accent)" stroke-width="2" />
+        <g stroke="var(--accent)" fill="none" stroke-linecap="round"><path d="M 0 5 v -9 M 0 0 l -4 -3 M 0 2 l 4 -3 M 0 -2 l -3 -3 M 0 0 l 3 -3" /></g>
+        <circle cx="11" cy="-11" r="8" fill="var(--accent)" /><text x="11" y="-7.5" font-family="var(--mono)" font-size="10" fill="#fff" text-anchor="middle">1</text>
+      </g>
+      <g transform="translate(370,200)">
+        <circle r="11" fill="var(--surface)" stroke="var(--series-1)" />
+        <g stroke="var(--series-1)" fill="none" stroke-linecap="round"><path d="M 0 5 v -9 M 0 0 l -4 -3 M 0 2 l 4 -3 M 0 -2 l -3 -3 M 0 0 l 3 -3" /></g>
+        <circle cx="11" cy="-11" r="8" fill="var(--surface)" stroke="var(--series-1)" /><text x="11" y="-7.5" font-family="var(--mono)" font-size="10" fill="var(--series-1)" text-anchor="middle">2</text>
+      </g>
+      <g transform="translate(280,280)" opacity="0.55">
+        <circle r="11" fill="var(--surface)" stroke="var(--border-strong)" />
+        <g stroke="var(--border-strong)" fill="none" stroke-linecap="round"><path d="M 0 5 v -9 M 0 0 l -4 -3 M 0 2 l 4 -3 M 0 -2 l -3 -3 M 0 0 l 3 -3" /></g>
+      </g>
+    </g>
+
+    <!-- 派建路线 -->
+    <line x1="262" y1="250" x2="284" y2="250" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#arw)" />
+
+    </g>
+
+    <!-- 右：候选池水位 -->
+    <rect x="572" y="8" width="360" height="454" rx="12" fill="var(--surface)" stroke="var(--border-strong)" />
+    <g font-family="var(--sans)">
+      <text x="586" y="36" font-size="12.5" font-weight="500" fill="var(--fg)">候选池 · 粮食族</text>
+      <text x="586" y="54" font-size="10" fill="var(--muted)">每族只留 2 个 · 等级↓ 距离↑</text>
+    </g>
+    <g font-family="var(--mono)" font-size="11">
+      <rect x="580" y="72" width="344" height="32" rx="7" fill="var(--surface-2)" stroke="var(--border)" />
+      <text x="585" y="92" fill="var(--series-2)">✕ lv5 · 38 格</text>
+      <text x="916" y="92" text-anchor="end" fill="var(--series-2)">出池</text>
+
+      <rect x="580" y="110" width="344" height="32" rx="7" fill="var(--surface-2)" stroke="var(--accent)" />
+      <text x="585" y="130" fill="var(--fg)">1 lv5 · 46 格</text>
+      <text x="916" y="130" text-anchor="end" fill="var(--accent)">派出</text>
+
+      <rect x="580" y="148" width="344" height="32" rx="7" fill="var(--surface-2)" stroke="var(--border)" />
+      <text x="585" y="168" fill="var(--fg)">2 lv5 · 130 格</text>
+      <text x="916" y="168" text-anchor="end" fill="var(--series-1)">备位</text>
+
+      <text x="586" y="196" font-family="var(--sans)" font-size="10" fill="var(--muted)">水位线</text>
+      <line x1="580" y1="204" x2="924" y2="204" stroke="var(--border-strong)" stroke-dasharray="4 4" />
+
+      <g opacity="0.6">
+        <rect x="580" y="212" width="344" height="32" rx="7" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="585" y="232" fill="var(--muted)">lv4 · 42 格</text>
+        <text x="916" y="232" text-anchor="end" fill="var(--muted)">截断</text>
+      </g>
+    </g>
+    <g font-family="var(--sans)" font-size="10.5" fill="var(--muted)">
+      <text x="586" y="278">先排序再截断：一个窗里常有</text>
+      <text x="586" y="293">几十个候选，按应答顺序先</text>
+      <text x="586" y="308">到先得会把更近更高的点丢掉。</text>
+      <text x="586" y="334">池里取不到点才继续扫下一窗；</text>
+      <text x="586" y="349">队列扫空按 30min 慢速重铺。</text>
+    </g>
+    <g font-family="var(--mono)" font-size="10" fill="var(--muted)">
+      <text x="586" y="392">dist = dx² + dy²</text>
+      <text x="586" y="408">key  = (level ↓, dist ↑)</text>
+      <text x="586" y="424">tie  = x → y</text>
+    </g>
+  </svg>
+  <figcaption>图 5 · 粮食族的选点全过程：扫描窗按中心距离编号（1 最先扫）→ 窗内点位按"等级↓、距离↑"入池并截到 2 个 → 出池时逐个过连通闸，最近的那个（✕）判定 1463 不通被弹出，头表第二个（1 号）派出。灰化的 lv4 田比派出的那座更近，但等级低，先被水位截掉。</figcaption>
+</figure>
+
+<div class="legend">
+  <span><i class="sw" style="background:var(--series-1)"></i>本盟领地（电站菱形）</span>
+  <span><i class="sw" style="background:var(--series-3)"></i>扫描窗（编号 = 扫描顺序）</span>
+  <span><i class="sw" style="background:var(--accent)"></i>1 号：派建目标</span>
+  <span><i class="sw" style="background:var(--series-1)"></i>2 号：池内备位</span>
+  <span><i class="sw" style="background:var(--series-2)"></i>✕ 连通不过，出池 + 短黑 5min</span>
+  <span><i class="sw" style="background:var(--border-strong)"></i>lv4：等级低，被水位截断</span>
+  <span><i class="sw" style="background:var(--series-5)"></i>已有他族机械塔</span>
+</div>
+
+<h3 style="margin-top:26px">为什么等级排在距离前面</h3>
+<p>机械塔的产出按田的等级放大，一级差压过几十格路程带来的时间差；而距离差本身已经被"每族只留 2 个"稀释——池里的点本来就已经很近。若反过来先比距离，会出现"为了近 30 格用一座 lv3 田，而 lv5 田就在窗里没被取用"的次优解。想改这条口径，只需换 <code>kvkCmp</code> 的键，池水位与出池闸都不用动。</p>
+
+<h3>为什么"最近"只是"已扫描范围内的最优"</h3>
+<p>扫描在每族凑够 2 个候选后立即停止，领地再大也不会线性变慢；代价是候选池不一定含全图最近点。这个代价被扫描序抵消：窗按中心距离升序，前几个窗就覆盖了主城周边，所以池里那 2 个名额几乎总是最近的窗给出的。真正的偏差出现在<strong>细长领地</strong>——最近的点可能落在"窗中心较远、但形状贴着主城"的窗里，于是它晚一拍才被扫到。这只影响扫描先后，不影响池内排序：入池时会用点自身的坐标重算距离。</p>
+
+<pre><b>function</b> nearestFamilyPoint(family, home):
+  <i># ① 池内取点：head 顺序即 (等级↓, 距离↑)</i>
+  <b>while</b> pool[family] not empty:
+    c = head(pool[family])
+    <b>if</b> expired(c) or blacklisted(c) or claimedInFlight(c): pop; <b>continue</b>
+    <b>if</b> not connected(c): blacklist(c, 5min); pop; <b>continue</b>   <i># 图 5 的 ✕</i>
+    <b>return</b> c                                   <i># 第一个能过的 = "最近可建"</i>
+
+  <i># ② 池空才扫，一次一窗，近的窗先扫</i>
+  w = scanQueue.next()                           <i># 窗按中心到主城升序</i>
+  feed(pool, fetchWindow(w.center, level=1), home)  <i># 入池即重排并截到 2</i>
+  <b>return</b> headOrNull(pool[family])
+
+<b>function</b> feed(pool, points, home):
+  cand = [p <b>for</b> p <b>in</b> points <b>if</b> buildable(p) and familyOf(p) <b>in</b> wanted]
+  pool[f] = sort(pool[f] + cand, key=(level desc, distToHome asc))[:2]
+</pre>
+
+<p>距离并列时按 x、再按 y 定序，保证同样的输入永远得到同样的落点——单测与回放对拍需要这个确定性；否则窗口扫描顺序一变，断言就会随机失败。</p>
+
+<h3>5.6 最少窗口覆盖（几何）</h3>
+<p>目标：用最少的矩形窗完整覆盖多边形，且窗与窗之间不重叠、不漏。</p>
+<pre><b>function</b> buildWindows(poly, w=110, h=70):
+    bbox = boundingBox(poly)
+    best = null
+    <b>for</b> ix <b>in</b> 0..6, iy <b>in</b> 0..6:          <i># 6×6 种格网相位</i>
+        ox = w * ix / 6; oy = h * iy / 6
+        cells = []
+        <b>for</b> i <b>in</b> floor((b.x0-ox)/w) .. ceil((b.x1-ox)/w):
+          <b>for</b> j <b>in</b> floor((b.y0-oy)/h) .. ceil((b.y1-oy)/h):
+            <b>if</b> rectIntersectsPoly(x, y, w, h): cells.push({x, y})
+        <b>if</b> best == null or |cells| &lt; |best|: best = cells
+    <b>return</b> sortByDistanceToHome(best, center)   <i># 再换算成窗中心</i></pre>
+<p><strong>rectIntersectsPoly</strong> 必须包含三种命中：矩形中心在多边形内、多边形顶点落在矩形内、矩形边与多边形边相交。只判中心会漏掉细长的斜向领地。</p>
+<p>因为格网铺满整个平面，任一相位下所有窗的并集都覆盖整个区域，所以"取窗数最少"只影响开销、不影响正确性——这是 6×6 枚举成立的前提。</p>
+
+<h3>5.7 四个容易踩的坑</h3>
+<div class="tw"><table>
+  <thead><tr><th style="width:22%">坑</th><th>现象</th><th style="width:30%">修正</th></tr></thead>
+  <tbody>
+    <tr><td>截断先于排序</td><td>更近/更高级的田排在应答尾部，被水位闸直接丢掉</td><td>先排完整批再截断</td></tr>
+    <tr><td>角点当中心</td><td>整片覆盖平移，最近的有效田落在窗外，永远扫不到</td><td>格网锚角点，发请求前换算成中心</td></tr>
+    <tr><td>把几何当地权</td><td>边界压线的田心被几何筛掉，或多边形与实际领地漂移</td><td>几何只用来筛窗；地权以应答字段为准</td></tr>
+    <tr><td>增量先加后删</td><td>同一 sid 的新多边形被自己的删除操作抹掉，领地归零</td><td>合并次序：全量 → 删除 → 新增</td></tr>
+  </tbody>
+</table></div>
+
+<h3>5.8 为什么 KVK 不用"全图随机搜点"</h3>
+<p>家图的常规做法是：按（田组, 等级）请求服务端"返回一个点"，逐级降级重试。它在 KVK 上失效的原因是几何性的——合法落点只占全图极小比例，随机点大概率落在领地外；而且请求方<strong>无法指定"扫哪里"</strong>，只能被动接受服务端给的位置。</p>
+
+<div class="tw"><table>
+  <caption>表 5 · 两条选地链对比</caption>
+  <thead><tr><th style="width:16%">维度</th><th>家图：服务端单点搜索</th><th>KVK：领地铺窗 + 候选池</th></tr></thead>
+  <tbody>
+    <tr><td>候选来源</td><td>服务端按（组, 等级）返回 1 个点</td><td>自己按领地铺窗，视口应答返回一批点</td></tr>
+    <tr><td>可控性</td><td>无法控制区域</td><td>完全可控（只扫领地内）</td></tr>
+    <tr><td>KVK 成功率</td><td>极低：随机点常在领地外</td><td>高：窗限制在合法地权内部</td></tr>
+    <tr><td>成本</td><td>1 发/等级，最多 5 发</td><td>1 发/窗，按需 ≤ 所需点数</td></tr>
+    <tr><td>失效方式</td><td>某等级无点 → 降级</td><td>领地变化 → 作废窗队列重铺</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="s6"><span class="num">06</span>建造状态机</h2>
+<p>一次建造涉及两条独立的状态轴：<strong>行军状态</strong>（部队走到哪）与<strong>塔状态</strong>（建筑建成没）。两者由不同字段承载、由不同推送驱动，不能混为一谈。</p>
+
+<figure>
+  <svg viewBox="0 0 900 250" role="img" aria-label="建造时序：塔状态与行军状态两条泳道，派单、到达建成、撤回、到家四个节点">
+    <g font-family="var(--sans)" font-size="12">
+      <text x="16" y="78" fill="var(--muted)">塔状态</text>
+      <text x="16" y="148" fill="var(--muted)">行军状态</text>
+
+      <rect x="150" y="58" width="230" height="28" rx="6" fill="var(--series-5)" />
+      <text x="265" y="77" text-anchor="middle" fill="var(--bg)">在建 st=2</text>
+
+      <rect x="380" y="58" width="470" height="28" rx="6" fill="var(--series-1)" />
+      <text x="615" y="77" text-anchor="middle" fill="var(--bg)">已建成 st=3（驻军 0→1，同拍推送）</text>
+
+      <rect x="150" y="128" width="230" height="28" rx="6" fill="var(--series-3)" fill-opacity="0.85" />
+      <text x="265" y="147" text-anchor="middle" fill="var(--bg)">state 1 在途</text>
+
+      <rect x="380" y="128" width="220" height="28" rx="6" fill="var(--series-3)" fill-opacity="0.6" />
+      <text x="490" y="147" text-anchor="middle" fill="var(--bg)">11 开工 → 5 采集</text>
+
+      <rect x="600" y="128" width="180" height="28" rx="6" fill="var(--series-3)" fill-opacity="0.35" />
+      <text x="690" y="147" text-anchor="middle" fill="var(--fg)">3 返程</text>
+
+      <rect x="780" y="128" width="70" height="28" rx="6" fill="none" stroke="var(--border-strong)" stroke-dasharray="4 3" />
+      <text x="815" y="147" text-anchor="middle" fill="var(--muted)" font-size="11">4 到家</text>
+
+      <line x1="150" y1="205" x2="860" y2="205" stroke="var(--border-strong)" />
+      <g stroke="var(--border-strong)" stroke-dasharray="3 4">
+        <line x1="180" y1="86" x2="180" y2="205" />
+        <line x1="380" y1="86" x2="380" y2="205" />
+        <line x1="600" y1="86" x2="600" y2="205" />
+        <line x1="780" y1="86" x2="780" y2="205" />
+      </g>
+      <g fill="var(--muted)" font-size="11" text-anchor="middle">
+        <text x="180" y="225">0s · 建塔请求</text>
+        <text x="380" y="225">≈21s · 到达</text>
+        <text x="600" y="225">撤回归还队列</text>
+        <text x="800" y="225">到家</text>
+      </g>
+      <text x="280" y="196" fill="var(--muted)" font-size="11" text-anchor="middle">单兵行军 21s</text>
+    </g>
+  </svg>
+  <figcaption>图 6 · 建成与单兵入塔同拍：塔状态跃迁由推送即时给出，因此"建成立即撤回"可以做到零轮询。</figcaption>
+</figure>
+
+<h3>6.1 四条必须明确的语义</h3>
+<ol>
+  <li><strong>建成立即撤回是固定行为，不是可选项。</strong>它只为把行军队列腾出来，塔本身不依赖这支部队存活——撤回后塔留在原地，盟友照常采集（实测驻军数可达数百）。</li>
+  <li><strong>撤回被拒必须按原因分流。</strong>若拒因为"行军不存在"（<code>code=3</code> + <code>world_130517</code>），说明部队已到家或被系统遣返，撤回目的已天然达成 → <strong>终结并摘账，绝不重试</strong>。其余原因才保留账本做指数退避。</li>
+  <li><strong>取消在建要先有权威读。</strong>功能关闭或不在允许时段时，只对"在建 (st=2)"发销毁请求；<strong>"已建成 (st=3)" 必须跳过</strong>，否则会毁掉盟友正在采的田；权威表里查不到该塔，就只摘本地账本、绝不发销毁。</li>
+  <li><strong>摘账有三条路。</strong>撤回成功 / 塔 id 迟迟未被认领（15min）/ <strong>派了单却没长出塔</strong>（到达后留 2min 宽限，再用一份晚于到达时刻的权威表确认该点仍无塔）。第三条是为了不让失败单长期占用唯一的串行名额。</li>
+</ol>
+
+<div class="callout warn">
+  <span class="tag">僵尸条目</span>
+  <p>如果对"已不存在的目标"持续退避重试，账本条目会永远清不掉；而串行建造只认"账本非空"，于是<strong>后续所有家族都会被无限期推迟</strong>。
+  实测过一次：两条僵尸条目把后面两个家族整整拖了 15 分钟不建。所以"目标不存在"必须判终结，这是硬要求，不是优化。</p>
+</div>
+
+<h3>6.2 账本字段</h3>
+<div class="tw"><table>
+  <thead><tr><th style="width:20%">字段</th><th>含义</th><th style="width:34%">用途</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">family</td><td>资源家族</td><td>串行去重、覆盖判定的键</td></tr>
+    <tr><td class="mono">marchId</td><td>建塔行军的 id（字符串）</td><td>撤回寻址；判"行军不存在"</td></tr>
+    <tr><td class="mono">bid</td><td>塔 buildId</td><td>与推送/权威表的塔对象对齐</td></tr>
+    <tr><td class="mono">towerId</td><td>塔实例 id（认领后回填）</td><td>销毁在建；认领超时判定</td></tr>
+    <tr><td class="mono">x / y</td><td>落点</td><td>按坐标认领塔、判"该点没长出塔"</td></tr>
+    <tr><td class="mono">dispatchedAt</td><td>派单墙钟</td><td>会话级冷却、诊断</td></tr>
+    <tr><td class="mono">arrive</td><td>应答里的到达时刻</td><td>到达宽限的起点</td></tr>
+  </tbody>
+</table></div>
+<p class="footnote">账本必须按账号隔离并落盘：它决定进程重启后"敢不敢派单"。没有账本，重启后会重复派单或长期不敢派单。</p>
+
+<h2 id="s7"><span class="num">07</span>调度与限流</h2>
+<p>建塔是低频玩法，服务器对"同一族重复建""旧塔未消失就建"极其敏感。调度的目标是：<strong>既不过度发包，也不在队列腾空后干等</strong>。</p>
+
+<div class="tw"><table>
+  <caption>表 6 · 调度规则</caption>
+  <thead><tr><th style="width:18%">维度</th><th style="width:34%">策略</th><th>理由</th></tr></thead>
+  <tbody>
+    <tr><td>并发</td><td>全局串行：同一时刻最多 1 条建造在飞</td><td>只占 1 个行军队列；天然规避"同族两单"竞态</td></tr>
+    <tr><td>共享名额</td><td>与其它采集自动化共用 1 个出征名额，建塔优先；双方"先置意图、再查对方"，对称互斥</td><td>双检对称即可无锁，避免两套引擎抢同一队列</td></tr>
+    <tr><td>轮转</td><td>上一单派给哪族，下一单从它的下一族开始找</td><td>防止某一族反复失败把其余家族饿死</td></tr>
+    <tr><td>单拍限额</td><td>≤1 发建塔、≤1 发非必要校准读</td><td>低频玩法不需要高频发包；校准读只在缺态时发</td></tr>
+    <tr><td>家族冷却</td><td>被拒后该族冷却 10min</td><td>把"这族暂时不行"与"这个点不行"分开</td></tr>
+    <tr><td>落点拉黑</td><td>同一坐标连续被拒 2 次才拉黑 30min</td><td>单次拒绝多为造价/上限等全局原因，不该归咎于点</td></tr>
+    <tr><td>退避</td><td>连续被拒 3 次后，睡眠时长翻倍（封顶）</td><td>服务器明显不想收时降频</td></tr>
+    <tr><td>唤醒合并</td><td>同类推送 30s 内只唤醒一次（脏标记不受影响）</td><td>联盟记录推送是高频流，按内容过滤后再唤醒</td></tr>
+  </tbody>
+</table></div>
+
+<h3>7.1 下次唤醒时间</h3>
+<pre>delay = idleTimeout                      <i># 无任何事务时的兜底，如 300s</i>
+<b>if</b> dispatched:        delay = min(delay, 10s)     <i># 刚派完，尽快复查</i>
+<b>if</b> recallPending:     delay = min(delay, recallDelay)
+<b>if</b> towerExpiring:    delay = min(delay, msUntilExpiry)
+<b>if</b> slotFreed:        delay = min(delay, 10s)     <i># 腾出名额但没排上下一单</i>
+<b>if</b> slotStarved:      delay = min(delay, 60s)     <i># 想派但队列满</i>
+<b>if</b> scanInProgress:   delay = min(delay, 15s)     <i># 铺窗还没扫完</i>
+<b>if</b> ledgerNotReady:   delay = min(delay, 30s)     <i># 盟 id/服号未就绪</i>
+<b>if</b> rejectStreak ≥ 3: delay = min(delay * 2, cap) <i># 连续被拒退避</i>
+sleep(clamp(delay, min, max))</pre>
+
+<h3>7.2 为什么是串行而不是并发</h3>
+<ul>
+  <li><strong>队列成本</strong>：一条建造行军就占一个行军队列，并发建塔会让采矿队列饿死。</li>
+  <li><strong>状态简单</strong>：串行下"在飞"只有一个，账本即状态机，几乎不可能写出竞态。</li>
+  <li><strong>失败隔离</strong>：一单失败只影响它自己，下一拍自然换族重试；不需要处理"多单同时失败"的组合爆炸。</li>
+  <li><strong>可接受的低速</strong>：一个家族建一座塔、塔存活数小时，四族全量也只需数分钟量级，串行完全够用。</li>
+</ul>
+
+<h3>7.3 派单前的本地闸</h3>
+<p>写请求发出去之前，先在本地做一次"游戏客户端自己也会做"的检查——这些检查不产生任何请求，纯读内存：</p>
+<ul>
+  <li>职业 Buff 可读（读到 bid 且前缀与家族一致）；</li>
+  <li>玩家等级 ≥ 配置门槛（该配置项为 0 视为不设闸）；</li>
+  <li>存在空闲行军队列；</li>
+  <li>该族当前没有在飞建造（串行）；</li>
+  <li>权威塔表已成功加载过至少一次（否则会把"有塔"误判成"无塔"而重复建）；</li>
+  <li>KVK 图上额外：落点连通判定通过。</li>
+</ul>
+<p>这套本地闸的价值是<strong>不制造无效写请求</strong>：每一次被服务端拒绝的写请求，玩家屏幕上都可能弹一次提示。</p>
+
+<h2 id="s8"><span class="num">08</span>异常与自愈矩阵</h2>
+<p>下表是运维视角的"看见什么 → 判断什么 → 做什么"。所有判据都取自应答字段或推送内容，不做模糊匹配。</p>
+
+<div class="tw"><table>
+  <caption>表 7 · 异常处理矩阵</caption>
+  <thead><tr><th style="width:26%">现象</th><th style="width:26%">判据</th><th>动作</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>建塔被拒：不在领地</td>
+      <td>拒因含 <code>kvk_info_053</code></td>
+      <td>清空候选池 + 置脏；下一拍立即拉领地增量并按新领地重铺窗队列</td>
+    </tr>
+    <tr>
+      <td>建塔被拒：只能建 1 个</td>
+      <td><code>build_122094</code></td>
+      <td>权威塔表陈旧 → 作废表 TTL 强制重拉；<strong>不拉黑落点</strong></td>
+    </tr>
+    <tr>
+      <td>撤回被拒：行军不存在</td>
+      <td><code>code=3</code> 且含 <code>march is null</code></td>
+      <td>终结摘账，永不重试</td>
+    </tr>
+    <tr>
+      <td>塔详情读被拒：参数错误</td>
+      <td><code>code=3</code> + 参数错误文案</td>
+      <td>该塔已在服务端消失：删本地塔条目 + 强制重拉权威表；不按固定节奏重打同一个死 id</td>
+    </tr>
+    <tr>
+      <td>到达后一直没有塔</td>
+      <td>到达 + 2min，且晚于到达时刻的权威表该点无塔</td>
+      <td>摘账，允许下一拍重派</td>
+    </tr>
+    <tr>
+      <td>换图 / 换盟</td>
+      <td>地图形态翻转、联盟 id 变化</td>
+      <td>塔表 TTL 置脏；领地缓存、窗队列、候选池整份作废</td>
+    </tr>
+    <tr>
+      <td>领地推送到达</td>
+      <td>任意领地变化推送</td>
+      <td>只置脏标记提前唤醒；真相走游标接口</td>
+    </tr>
+    <tr>
+      <td>联盟记录高频推送</td>
+      <td>内容里提到机械设施</td>
+      <td>按内容过滤后再唤醒（30s 合并），否则忽略</td>
+    </tr>
+    <tr>
+      <td>未入盟 / 服号未就绪</td>
+      <td>盟 id ≤ 0 或服务器号 ≤ 0</td>
+      <td>不发任何领地请求；30s 后复查，不要睡满兜底间隔</td>
+    </tr>
+    <tr>
+      <td>停用 / 时段外</td>
+      <td>开关关闭 或 不在允许时段</td>
+      <td>先拉权威表；仅对 st=2 发销毁；st=3 保留；查无此塔只摘账</td>
+    </tr>
+  </tbody>
+</table></div>
+
+<h2 id="s9"><span class="num">09</span>协议速查</h2>
+<p>下文用编号 + 语义描述，不绑定任何 SDK 形态。<code>→</code> 左边是请求体，右边是应答/推送体（仅列与算法相关的字段）。</p>
+
+<div class="tw"><table>
+  <caption>表 8 · 用到的协议角色</caption>
+  <thead><tr><th style="width:14%">编号</th><th style="width:26%">语义</th><th>在方案中的角色</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">1031</td><td>本人机械设施权威列表</td><td>覆盖判定、补建时机的唯一真相</td></tr>
+    <tr><td class="mono">1034</td><td>单塔详情</td><td>缺态时的定点校准（单拍最多 1 发）</td></tr>
+    <tr><td class="mono">1033</td><td>建塔行军</td><td>唯一派建写请求</td></tr>
+    <tr><td class="mono">1032</td><td>销毁塔</td><td>取消<strong>在建</strong>塔（按塔实例 id）</td></tr>
+    <tr><td class="mono">904</td><td>撤回行军</td><td>建成后腾队列；未成形时的退路</td></tr>
+    <tr><td class="mono">1083</td><td>联盟领地（游标）</td><td>KVK 选地的地权来源</td></tr>
+    <tr><td class="mono">901</td><td>地图视口</td><td>候选田点来源</td></tr>
+    <tr><td class="mono">1463</td><td>连通性判定</td><td>写前只读前置</td></tr>
+    <tr><td class="mono">10182</td><td>本人塔推送</td><td>st=2 / st=3 的即时来源</td></tr>
+    <tr><td class="mono">10020</td><td>领地变化推送</td><td>只作脏标记</td></tr>
+    <tr><td class="mono">10452</td><td>联盟记录增量</td><td>按内容过滤后作唤醒源</td></tr>
+  </tbody>
+</table></div>
+
+<h3>9.1 塔表与塔对象</h3>
+<pre>1031  { }  →  { list: [ {
+        id:      "&lt;塔实例 id，字符串&gt;",
+        bid:     53006,                 <i># 家族前缀×1000 + 等级</i>
+        st:      2 | 3,                  <i># 2 在建 / 3 建成（1=拆除中，不算覆盖）</i>
+        btime:   &lt;建成时刻，服务器秒&gt;,
+        ct:      &lt;创建时刻&gt;,
+        lrtime:  &lt;上次相关时刻&gt;,
+        pt:      { x, y },               <i># 落点（部分形态为 rpt）</i>
+        pid:     "&lt;所有者 UID 字符串&gt;"
+} ] }</pre>
+<p>要点：<code>st ∈ {2,3}</code> 才算"占住家族名额"；<code>btime</code> + 配置里的存活时长才能算到期；配置里的 <code>duration</code> 字段是<strong>耐久/血量，不是寿命</strong>，别拿错。</p>
+
+<h3>9.2 建塔</h3>
+<pre>1033 {
+    marchType:   25,                     <i># 建塔专用行军类型</i>
+    x, y,                                 <i># 落点</i>
+    armyList:    [ { armyId, … } ],       <i># 与 armyListNew 同引用，仅 1 支最低级兵</i>
+    armyListNew: [ … ],
+    heroList:    [],
+    trapList:    [],
+    buildId:     &lt;bid&gt;,
+    formation:   0, skinId: 0, formationV2: 0
+} → { marchInfo: {
+        state:            1,
+        marchId:          "&lt;字符串，注意 64 位整数不要用浮点转&gt;",
+        target:           { itemId: 706 },
+        marchArrive:      &lt;到达时刻&gt;,
+        gatherStartTime:  0                 <i># 实测恒 0，仅留档</i>
+} }</pre>
+<p>单兵编组不要硬编码部队 id：按"最低级可派遣的 1 支部队"从当前状态里取，与游戏内"快速派兵"同源。</p>
+
+<h3>9.3 校准 / 销毁 / 撤回</h3>
+<pre>1034 { id: "&lt;塔实例 id 字符串&gt;" } → { towerInfo: { …塔对象… } }
+
+1032 { id: "&lt;塔实例 id 字符串&gt;" }   <i># 只对 st=2 发</i>
+
+904  { marchId: "&lt;字符串&gt;" }       <i># 建成立即撤回</i></pre>
+
+<h3>9.4 领地（KVK 选地核心）</h3>
+<pre>1083 { time: &lt;上次游标，0 表示全量&gt;, k: &lt;服务器号，必须 &gt; 0&gt; }
+  →  {
+       time:            &lt;新游标&gt;,
+       territory:       [ 条目 ],      <i># 全量</i>
+       addTerritory:    [ 条目 ],      <i># 增量新增/替换</i>
+       delTerritory:    [ 条目 ]       <i># 增量删除</i>
+     }
+
+条目 = { aid: &lt;联盟 id&gt;, sid: &lt;领地块 id&gt;, points: [ [ "&lt;顶点串&gt;", … ] ] }</pre>
+<p>顶点串是 10 位整数编码，解码为地图坐标：</p>
+<pre>x = floor((l % 1_000_000) / 100) - 100
+y = floor( l / 1_000_000 )       - 100
+<i># 末两位 (l % 100) 是顶点角型，绘制用，解码时丢弃</i></pre>
+<p>一个 <code>sid</code> 通常就是一格电站覆盖的小块菱形。增量合并：同一 <code>sid</code> 会<strong>同时</strong>出现在 <code>del</code> 与 <code>add</code>，语义是"整组替换"，所以顺序必须是 全量 → 删 → 加。</p>
+
+<h3>9.5 视口</h3>
+<pre>901 {
+    x, y,               <i># 窗口中心</i>
+    k:         &lt;服务器号&gt;,
+    rid:       0,
+    width:     110, height: 70,        <i># 覆盖面实际由 viewLevel 决定</i>
+    marchInfo: false,
+    viewLevel: 1                       <i># v0/v1 才返回田点；v2/v3 为 0</i>
+} → {
+    pointList: [ {
+        x, y,
+        pointType: 4,                  <i># 4 资源田 / 24 他人机械塔 / 38 遗迹</i>
+        r: { itemId, ownerId, aid, allianceAreaOwner }
+    } ],
+    marchList: [ … ]
+}</pre>
+
+<h3>9.6 连通判定</h3>
+<pre>1463 { x, y } → { s: 0 }        <i># s != 0 视为不可达；只读，无副作用</i></pre>
+
+<h3>9.7 推送</h3>
+<pre>10182  塔对象（整份）             <i># 派建即 st=2；入塔同拍 st=3</i>
+10020  { t, infos:[ { owner, x, y, w, h, buildId } ] }   <i># 视口相关，仅作脏标记</i>
+10452  联盟记录数组               <i># 含科技/烟花/入盟等，需按内容过滤</i></pre>
+
+<h2 id="s10"><span class="num">10</span>移植到异构架构</h2>
+<p>如果目标客户端不在浏览器内（桌面常驻进程、移动端插件、抓包中继），有五处需要提前设计。</p>
+
+<h3>10.1 推送订阅</h3>
+<p>若不能复用游戏客户端进程内的推送通道，需要自己完成登录/订阅才能收到塔与领地推送。收不到推送也能跑，但要退化成纯轮询：塔表 TTL 缩短、领地轮询加密，代价明显更高，而且"建成即撤回"会从秒级退化到分钟级。</p>
+
+<h3>10.2 配置表来源</h3>
+<p>家族映射、塔存活时长、职业 buff id、玩家等级门槛都来自游戏配置表。要么解析客户端资源，要么按版本维护一份快照并做版本校验。<strong>不要把数字硬编码进代码</strong>——配置表一变，硬编码会静默给出错误结论（例如把"寿命"当成耐久，导致补建时机整个错位）。</p>
+
+<h3>10.3 持久化</h3>
+<p>账本落盘（本地 KV / SQLite 均可），按账号隔离。至少需要：家族、marchId、落点、认领的塔 id、派发时刻、到达时刻。丢失它 = 重启后会重复派单或长期不敢派单。</p>
+
+<h3>10.4 并发模型</h3>
+<p>整个调度器应该是<strong>单线程状态机</strong>：一次 <code>tick</code> 内同步完成"读内存态 → 判定 → 发起异步请求 → 计算下次唤醒"。不要引入多线程共享账本，否则串行语义会被破坏。</p>
+
+<h3>10.5 时钟</h3>
+<p>到期与冷却一律以<strong>服务器时间</strong>为准（塔的 <code>btime</code> 是服务器秒）；本地墙钟只用于"多久之后再来一次"的定时。两者混用会在客户端时间漂移时导致提前补建。</p>
+
+<h3>10.6 游戏事实 vs 实现选择</h3>
+<p>移植时务必区分：前者必须一致，后者可以更好。</p>
+<div class="tw"><table>
+  <thead><tr><th style="width:16%">类型</th><th>内容</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><span class="tag-d fact">游戏事实</span></td>
+      <td>只能建在本盟领地内 · 一族一座 · 视口分层与中心坐标语义 · 领地增量"同 sid 整组替换" · 建成立即撤回 · 拒绝码语义 · 姿态：点位类型 4/24/38</td>
+    </tr>
+    <tr>
+      <td><span class="tag-d choice">实现选择</span></td>
+      <td>串行而非少量并发 · 候选池水位 2 · 各类 TTL/冷却 · 扫描 tick 间隔 · 是否用推送唤醒 · 窗口尺寸 110×70（可再调）</td>
+    </tr>
+  </tbody>
+</table></div>
+
+<h2 id="s11"><span class="num">11</span>参数起点</h2>
+<p>下表是可直接采用的初值。标 <span class="tag-d fact">事实</span> 的是由协议/几何推导出的约束；标 <span class="tag-d choice">选择</span> 的是工程取舍，可按自己的发包预算调整。</p>
+
+<div class="tw"><table>
+  <caption>表 9 · 默认参数</caption>
+  <thead><tr><th style="width:30%">参数</th><th style="width:14%">默认值</th><th style="width:12%">性质</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>扫描窗尺寸</td><td class="mono">110 × 70</td><td><span class="tag-d fact">事实</span></td><td>v1 实覆盖 120×80，留边避免格间重叠</td></tr>
+    <tr><td>视口层级</td><td class="mono">1</td><td><span class="tag-d fact">事实</span></td><td>v2/v3 不返回田点</td></tr>
+    <tr><td>候选池水位（每族）</td><td class="mono">2</td><td><span class="tag-d choice">选择</span></td><td>决定扫描提前停止点</td></tr>
+    <tr><td>候选条目 TTL</td><td class="mono">30 min</td><td><span class="tag-d choice">选择</span></td><td>超时视为可能被占，出池重扫</td></tr>
+    <tr><td>窗扫空重扫间隔</td><td class="mono">30 min</td><td><span class="tag-d choice">选择</span></td><td>领地变化会提前作废队列</td></tr>
+    <tr><td>扫描 tick</td><td class="mono">15 s</td><td><span class="tag-d choice">选择</span></td><td>队列未扫完时的快醒间隔</td></tr>
+    <tr><td>领地轮询</td><td class="mono">5 min</td><td><span class="tag-d choice">选择</span></td><td>增量；脏标记可越节流</td></tr>
+    <tr><td>领地全量 TTL</td><td class="mono">30 min</td><td><span class="tag-d choice">选择</span></td><td>游标链过时的兜底</td></tr>
+    <tr><td>灰区判定带宽</td><td class="mono">2 格</td><td><span class="tag-d choice">选择</span></td><td>只作用于单条灰边退化的线段，灰区多边形用自带边界容差</td></tr>
+    <tr><td>窗灰占比闸</td><td class="mono">90%</td><td><span class="tag-d choice">选择</span></td><td>整窗灰占比 ≥ 此值不扫该窗（6×4 样点）</td></tr>
+    <tr><td>灰边占比告警</td><td class="mono">35%</td><td><span class="tag-d choice">选择</span></td><td>越线提示"电站大面积失效，可建田可能不够"</td></tr>
+    <tr><td>053 桶退避</td><td class="mono">10 min</td><td><span class="tag-d choice">选择</span></td><td>只熏黑命中的 110×70 桶，整份领地照用</td></tr>
+    <tr><td>053 同桶熔断</td><td class="mono">3 次 / 5 min</td><td><span class="tag-d choice">选择</span></td><td>越线判地权不一致，强制 1083 全量并重建窗队列</td></tr>
+    <tr><td>权威塔表 TTL</td><td class="mono">3 min</td><td><span class="tag-d choice">选择</span></td><td>主要靠推送维持，此为漏推兜底</td></tr>
+    <tr><td>塔表失败重试</td><td class="mono">30 s</td><td><span class="tag-d choice">选择</span></td><td>未加载成功前不派建</td></tr>
+    <tr><td>建造轮询</td><td class="mono">60 s</td><td><span class="tag-d choice">选择</span></td><td>st 2→3 靠推送，这是兜底</td></tr>
+    <tr><td>空闲兜底</td><td class="mono">5 min</td><td><span class="tag-d choice">选择</span></td><td>无事可做时的最长睡眠</td></tr>
+    <tr><td>塔 id 认领超时</td><td class="mono">15 min</td><td><span class="tag-d choice">选择</span></td><td>超时判失败，释放串行名额</td></tr>
+    <tr><td>到达后无塔宽限</td><td class="mono">120 s</td><td><span class="tag-d choice">选择</span></td><td>覆盖"到达即推塔"的正常时序</td></tr>
+    <tr><td>家族冷却</td><td class="mono">10 min</td><td><span class="tag-d choice">选择</span></td><td>被拒后该族暂停派单</td></tr>
+    <tr><td>落点拉黑</td><td class="mono">30 min</td><td><span class="tag-d choice">选择</span></td><td>同点连续被拒 2 次才触发</td></tr>
+    <tr><td>连通失败短黑</td><td class="mono">5 min</td><td><span class="tag-d choice">选择</span></td><td>连通性随图况变化，不用长黑</td></tr>
+    <tr><td>连续拒绝退避阈值</td><td class="mono">3 次</td><td><span class="tag-d choice">选择</span></td><td>超过后睡眠翻倍</td></tr>
+    <tr><td>到期唤醒下限</td><td class="mono">15 s</td><td><span class="tag-d choice">选择</span></td><td>防把循环钉成亚秒空转</td></tr>
+    <tr><td>取消/撤回初始退避</td><td class="mono">30 s</td><td><span class="tag-d choice">选择</span></td><td>之后指数退避，各有封顶</td></tr>
+    <tr><td>推送唤醒合并</td><td class="mono">30 s</td><td><span class="tag-d choice">选择</span></td><td>只合并唤醒，不丢脏标记</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="s12"><span class="num">12</span>验收清单</h2>
+<p>整个方案可以分三层验证：纯逻辑不需要游戏、对拍只需要录制文件、实机只验证无法离线复现的部分。</p>
+
+<h3>12.1 离线（纯函数，必须 100%）</h3>
+<ul>
+  <li>落点谓词：本盟无主田通过；他盟田、中立田、遗迹、他人机械塔、有主田全部拒绝；本盟 id ≤ 0 时全部拒绝。</li>
+  <li>家族映射：四族双向换算；KVK 行 id 段下仍能正确归族。</li>
+  <li>窗口覆盖：在多边形内随机采样若干点，每个点必须落在至少一个窗内（并集完整性）。</li>
+  <li>窗口最少性：枚举相位的结果窗数 ≤ 任意单一相位。</li>
+  <li>增量合并：同 sid 同时在增/删时结果为新多边形；只留本盟条目。</li>
+  <li>家族唯一性：st=1 不算覆盖；st=2/3 算覆盖；寿命将尽仍算覆盖（不提前补建）。</li>
+  <li>摘账：已撤回 / 未认领超时 / 到达后无塔，三种条件各自成立。</li>
+</ul>
+
+<h3>12.2 录制对拍（用真实报文回放）</h3>
+<ul>
+  <li>建塔请求体与录制<strong>逐键一致</strong>（多一个键、少一个键都算失败）。</li>
+  <li>marchId 全程按字符串处理，不发生精度丢失。</li>
+  <li>"行军不存在"的应答被判终结，不进入退避队列。</li>
+  <li>销毁请求只出现在 st=2 的塔上，st=3 零出现。</li>
+</ul>
+
+<h3>12.3 实机（只测无法离线复现的部分）</h3>
+<ul>
+  <li>领地边界上的田：能选中，且不会因几何压线被漏掉。</li>
+  <li>换图 / 换盟后：不会拿旧图坐标派单，账本能自愈。</li>
+  <li>关闭功能：在建塔被取消，已建成塔保留，盟友采集不受影响。</li>
+  <li>连续注入拒绝：日志按原因分流，不出现固定节奏刷屏或弹窗风暴。</li>
+  <li>重启：在飞建造被恢复，不重复派单。</li>
+</ul>
+
+<h2 id="s13"><span class="num">13</span>术语表</h2>
+<div class="tw"><table>
+  <thead><tr><th style="width:22%">术语</th><th>含义</th></tr></thead>
+  <tbody>
+    <tr><td>电站菱形</td><td>联盟电力设施覆盖的一块小多边形，是领地的最小可视单位</td></tr>
+    <tr><td>sid（领地块 id）</td><td>领地接口中标识一块多边形的键；增量按 sid 整组替换</td></tr>
+    <tr><td>视口（901）</td><td>以某个中心、按固定层级取一块地图区域，返回该区域内点位</td></tr>
+    <tr><td>窗中心</td><td>视口请求坐标的语义：请求的是窗口中心，而非左上角</td></tr>
+    <tr><td>候选池</td><td>按家族分桶的落点队列，排序后只保留前 N 个</td></tr>
+    <tr><td>落点谓词</td><td>判断一个应答点是否可建的纯函数：类型 + 无主 + 地权 + 家族</td></tr>
+    <tr><td>账本</td><td>持久化的"在飞建造"记录，跨重启恢复</td></tr>
+    <tr><td>在途登记</td><td>记录"某个坐标已被本系统的某条行军占用"，避免重复派单</td></tr>
+    <tr><td>权威读</td><td>直接向服务器拉全量状态的读请求，作为一切写的依据</td></tr>
+    <tr><td>摘账</td><td>把账本条目移除；分"成功"与"目标不存在"两类终结</td></tr>
+  </tbody>
+</table></div>
+
+<footer style="margin-top:64px;padding-top:20px;border-top:1px solid var(--border);color:var(--muted);font-size:12px">
+  <p>本文只描述协议事实与算法，不依赖任何特定代码组织、语言或运行形态。文中"实测/实证"均指对应场景的实机抓包结果；工程取舍已用「事实 / 选择」标注，便于按自身架构调整。</p>
+  <p>v1.0 · 2026-12-31</p>
+</footer>
+
+</div>
+</body>
+</html>

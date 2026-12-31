@@ -77,6 +77,8 @@ export const MAP_INFOS = {
 export const CMD_GET_WORLD_INFO = 901;
 /** @type {number} WORLD_SEARCH_MONSTER 命令号（服务端按 (groupType,等级区间,pointType) 搜一个可交互点，视口无关） */
 export const CMD_WORLD_SEARCH = 906;
+/** @type {number} GET_MIX_TERRITORY_INFO 命令号（全图各盟领地多边形，time 游标全量/增量，视口无关） */
+export const CMD_GET_MIX_TERRITORY = 1083;
 
 /**
  * pointType 实体类型字典（权威源 = NWorldMapEntityType，即 901 pointList[].pointType 取值枚举；
@@ -497,6 +499,237 @@ export async function searchPoint(net, body, opts) {
   return { ok: true, sent: true, code: ret.code, point: point, points: points };
 }
 
+/* ===================== 联盟领地（1083 GET_MIX_TERRITORY_INFO）：顶点解码 + 只读发包骨架 ===================== */
+
+/**
+ * 1083 领地多边形顶点串 → game 坐标顶点组 + 逐边灰边标记（纯解码，报文实证 dashcam-rec-20261230T135058）：
+ * 顶点串 l 为 10 位整数编码，`game y = floor(l/1e6) - 100`、`game x = floor((l%1e6)/100) - 100`；
+ * 末两位拆两半：`l % 10` 是顶点角型（游戏侧画线用，丢弃），**`floor((l%100)/10)` 是 realColor**——
+ * 非 0 即这条边被画成灰色 #5e6266（电站失效），0 画成红色 #ff6b6b（本盟激活，见 NWorldMapTerritoryData
+ * createOneRectObj 的 `p.realColor ? "#5e6266" : color`）。灰边覆盖的「本顶点 → 下一顶点」区间建不了机械田。
+ * 与本盟主城 (694,482)/(693,469) 的 1001 领地方块对拍一致；轴序与游戏源码变量名相反，以实测为准。
+ * @param {Array<Array<string|number>>} polys 1083 条目的 points（多边形数组，每块为顶点串数组；电站覆盖一小块菱形）
+ * @returns {Array<{pts:Array<{x:number,y:number}>, grey:number[]}>} 多边形组：pts=顶点，grey[i]=顶点 i→i+1 边的灰标记；
+ *   不足 3 个合法顶点的环整环丢弃
+ */
+export function decodeTerritoryPolys(polys) {
+  var out = [];
+  if (!Array.isArray(polys)) return out;
+  for (var i = 0; i < polys.length; i++) {
+    var ring = polys[i];
+    if (!Array.isArray(ring) || ring.length < 3) continue;
+    var pts = [];
+    var grey = [];
+    for (var j = 0; j < ring.length; j++) {
+      var l = Number(ring[j]);
+      if (!Number.isFinite(l) || l <= 0) continue;
+      pts.push({ x: Math.floor((l % 1e6) / 100) - 100, y: Math.floor(l / 1e6) - 100 });
+      grey.push(Math.floor((l % 100) / 10) ? 1 : 0);
+    }
+    if (pts.length >= 3) out.push({ pts: pts, grey: grey });
+  }
+  return out;
+}
+
+/**
+ * 灰边连续段（环形）：返回 [{start,len}]，start=环内起点下标、len=连续灰边条数。
+ * 从**第一个非灰边的下一条**起单趟扫，跨首尾的同一段才不会被断成两段（各缺一角）；
+ * 若从首个灰边起扫，首尾相连的那段会被数两次（环上绕回来又数一遍）。
+ * @param {number[]} grey 逐边灰标记
+ * @returns {Array<{start:number, len:number}>}
+ */
+function greyRuns(grey) {
+  var n = grey.length;
+  var runs = [];
+  if (!n) return runs;
+  var anchor = -1;
+  for (var i = 0; i < n; i++) {
+    if (!grey[i]) {
+      anchor = i;
+      break;
+    }
+  }
+  if (anchor < 0) return [{ start: 0, len: n }]; // 全灰：整环就是一环
+  var start0 = (anchor + 1) % n;
+  var k = 0;
+  while (k < n) {
+    var idx = (start0 + k) % n;
+    if (!grey[idx]) {
+      k++;
+      continue;
+    }
+    var len = 0;
+    while (len < n && grey[(start0 + k + len) % n]) len++;
+    runs.push({ start: idx, len: len });
+    k += len;
+  }
+  return runs;
+}
+
+/**
+ * 灰边 → 灰区几何（领地变化时算一次，之后每点判定是纯几何查询，不发包）。
+ * 一条灰边覆盖「顶点 → 下一顶点」，连续 len 条覆盖 len+1 个顶点：≥3 点用弦闭合还原成一块灰区
+ * （菱形四边全灰时正好还原出原菱形），只有 1 条灰边时仅 2 点，退化成一条带宽度的线段。
+ * @param {Array<{pts:Array<{x:number,y:number}>, grey:number[]}>} rings decodeTerritoryPolys 输出
+ * @returns {{polys:Array<Array<{x:number,y:number}>>, segs:Array<{ax:number,ay:number,bx:number,by:number}>, verts:number, greyEdges:number}}
+ */
+export function buildGreyRegions(rings) {
+  var regions = { polys: [], segs: [], verts: 0, greyEdges: 0 };
+  if (!Array.isArray(rings)) return regions;
+  for (var i = 0; i < rings.length; i++) {
+    var ring = rings[i];
+    if (!ring || !Array.isArray(ring.pts) || !Array.isArray(ring.grey)) continue;
+    var pts = ring.pts;
+    var n = pts.length;
+    regions.verts += n;
+    var runs = greyRuns(ring.grey);
+    for (var r = 0; r < runs.length; r++) {
+      var run = runs[r];
+      regions.greyEdges += run.len;
+      var loop = [];
+      for (var t = 0; t <= run.len; t++) loop.push(pts[(run.start + t) % n]);
+      if (loop.length >= 3) regions.polys.push(loop);
+      else if (loop.length === 2)
+        regions.segs.push({ ax: loop[0].x, ay: loop[0].y, bx: loop[1].x, by: loop[1].y });
+    }
+  }
+  return regions;
+}
+
+/**
+ * (x,y) 是否落在灰区：灰区多边形用 pointInPoly（自带 ±0.5 边界容差），单条灰边退化的线段按 pad 格带宽判。
+ * @param {{polys:Array, segs:Array}|null} regions buildGreyRegions 输出（null 视为无灰区）
+ * @param {number} x @param {number} y game 坐标
+ * @param {number} [pad] 线段带宽（格）
+ * @returns {boolean}
+ */
+export function inGreyArea(regions, x, y, pad) {
+  if (!regions) return false;
+  var polys = regions.polys || [];
+  for (var i = 0; i < polys.length; i++) if (pointInPoly(x, y, polys[i])) return true;
+  var segs = regions.segs || [];
+  if (!segs.length) return false;
+  var p = pad > 0 ? pad : 0;
+  var p2 = p * p;
+  for (var s = 0; s < segs.length; s++) {
+    var g = segs[s];
+    var dx = g.bx - g.ax;
+    var dy = g.by - g.ay;
+    var len2 = dx * dx + dy * dy;
+    var t = len2 ? ((x - g.ax) * dx + (y - g.ay) * dy) / len2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    var ex = x - (g.ax + t * dx);
+    var ey = y - (g.ay + t * dy);
+    if (ex * ex + ey * ey <= p2) return true;
+  }
+  return false;
+}
+
+/**
+ * 窗口灰占比采样（铺窗时判「这个窗值不值得扫」）：窗内 6×4 等距样点落在灰区的比例。
+ * @param {{polys:Array, segs:Array}|null} regions buildGreyRegions 输出
+ * @param {number} x0 @param {number} y0 窗左上角（格）
+ * @param {number} w @param {number} h 窗宽高（格）
+ * @param {number} [pad] 线段带宽（格）
+ * @returns {number} 0..1；无灰区回 0
+ */
+export function greyRatioInRect(regions, x0, y0, w, h, pad) {
+  if (!regions) return 0;
+  if (!(regions.polys || []).length && !(regions.segs || []).length) return 0;
+  var nx = 6;
+  var ny = 4;
+  var hit = 0;
+  for (var i = 0; i < nx; i++) {
+    for (var j = 0; j < ny; j++) {
+      if (inGreyArea(regions, x0 + ((i + 0.5) * w) / nx, y0 + ((j + 0.5) * h) / ny, pad)) hit++;
+    }
+  }
+  return hit / (nx * ny);
+}
+
+/**
+ * 射线法判「(x,y) 落在多边形内」（含边界就近放行 ±0.5 格，菱形顶点为格角时田心不至于压线误判）。
+ * 只做几何判断；地权最终仍应以 901 应答 allianceAreaOwner 为权威。
+ * @param {number} x @param {number} y game 坐标
+ * @param {Array<{x:number,y:number}>} poly decodeTerritoryPolys 单个多边形
+ * @returns {boolean}
+ */
+export function pointInPoly(x, y, poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return false;
+  var inside = false;
+  for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    var xi = poly[i].x,
+      yi = poly[i].y,
+      xj = poly[j].x,
+      yj = poly[j].y;
+    var hit = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+    if (hit) inside = !inside;
+  }
+  if (inside) return true;
+  // 边界容差：再按各边 bbox 外扩 0.5 判一次（菱形边压线的田心不至于被几何筛掉，权威判定在应答侧）
+  for (var a = 0, b = poly.length - 1; a < poly.length; b = a++) {
+    var ax = poly[a].x,
+      ay = poly[a].y,
+      bx = poly[b].x,
+      by = poly[b].y;
+    if (
+      x >= Math.min(ax, bx) - 0.5 &&
+      x <= Math.max(ax, bx) + 0.5 &&
+      y >= Math.min(ay, by) - 0.5 &&
+      y <= Math.max(ay, by) + 0.5
+    ) {
+      // 点近似在直线 ab 上（叉积小量 + 参数区间）
+      var dx = bx - ax,
+        dy = by - ay;
+      var len2 = dx * dx + dy * dy;
+      if (!len2) continue;
+      var t = ((x - ax) * dx + (y - ay) * dy) / len2;
+      if (t >= -0.02 && t <= 1.02) {
+        var px = ax + t * dx,
+          py = ay + t * dy;
+        if ((x - px) * (x - px) + (y - py) * (y - py) <= 0.5) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 1083（GET_MIX_TERRITORY_INFO）只读发包骨架：time=1 全量、time=上次应答 .time 增量。永不 reject。
+ *   归一为 {full, add, del}（均已按 aid 过滤的工作交给调用方），并带回新的游标 time。
+ *   同号在途/发送异常回 sent:false（调用方按「本拍让路」处理，不当业务拒）。
+ * @param {{send:Function, isSending?:Function}} net 已安装 net
+ * @param {number} time 游标（1=全量；否则上次应答的 .time）
+ * @param {number} k 本图服号（KVK 图 = NWorldMapData.serverData.selfServerId；报文实证 req {time,k} 仅此两键）
+ * @returns {Promise<{ok:boolean, sent:boolean, code:*, time:number, full:object[], add:object[], del:object[], err?:*}>}
+ */
+export async function fetchMixTerritory(net, time, k) {
+  // k 必须为正：selfServerId 在世界数据就绪前回 -1（见 docs/core/map.md「k 必须是 UserData.ServerId|0」），
+  // 发出去服务器判非法（world_130512 param is error）且游戏 UI 每次都弹 toast——本端直接不发。
+  if (!((k | 0) > 0))
+    return { ok: false, sent: false, code: null, time: 0, full: [], add: [], del: [] };
+  if (net.isSending && net.isSending(CMD_GET_MIX_TERRITORY))
+    return { ok: false, sent: false, code: null, time: 0, full: [], add: [], del: [] };
+  var ret;
+  try {
+    ret = await net.send(CMD_GET_MIX_TERRITORY, { time: time | 0, k: k | 0 });
+  } catch (err) {
+    return { ok: false, sent: false, code: null, time: 0, full: [], add: [], del: [], err: err };
+  }
+  if (!ret || !ret.ok)
+    return { ok: false, sent: true, code: ret && ret.code, time: 0, full: [], add: [], del: [] };
+  var d = parseData(ret.data) || {};
+  return {
+    ok: true,
+    sent: true,
+    code: ret.code,
+    time: Number(d.time) || 0,
+    full: Array.isArray(d.territory) ? d.territory : [],
+    add: Array.isArray(d.addTerritory) ? d.addTerritory : [],
+    del: Array.isArray(d.delTerritory) ? d.delTerritory : [],
+  };
+}
+
 /** 世界地图底座单例（对齐 item / march 的命名空间范式；具名导出与本体同源） */
 export const map = {
   TILE,
@@ -507,6 +740,7 @@ export const map = {
   MAP_INFOS,
   CMD_GET_WORLD_INFO,
   CMD_WORLD_SEARCH,
+  CMD_GET_MIX_TERRITORY,
   POINT_TYPES,
   POINT_TYPE_MAP,
   CITY_POINT_TYPE,
@@ -523,4 +757,10 @@ export const map = {
   pickSub,
   fetchWindow,
   searchPoint,
+  decodeTerritoryPolys,
+  buildGreyRegions,
+  inGreyArea,
+  greyRatioInRect,
+  pointInPoly,
+  fetchMixTerritory,
 };

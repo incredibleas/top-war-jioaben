@@ -12,6 +12,12 @@ fn default_log_max_seg_mb() -> u32 {
 fn default_auto_receive() -> bool {
     true
 }
+fn default_archive_days() -> u32 {
+    3
+}
+fn default_archive_enabled() -> bool {
+    true
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +32,10 @@ pub struct Settings {
     pub auto_start: bool,
     #[serde(default = "default_auto_receive")]
     pub auto_receive: bool,
+    #[serde(default = "default_archive_days")]
+    pub archive_days: u32,
+    #[serde(default = "default_archive_enabled")]
+    pub archive_enabled: bool,
     #[serde(default)]
     pub update_dismissed: String,
 }
@@ -38,6 +48,8 @@ impl Default for Settings {
             log_max_seg_mb: default_log_max_seg_mb(),
             auto_start: false,
             auto_receive: true,
+            archive_days: default_archive_days(),
+            archive_enabled: default_archive_enabled(),
             update_dismissed: String::new(),
         }
     }
@@ -51,6 +63,9 @@ impl Settings {
         self.out_dir = self.out_dir.trim().to_string();
         if !(1..=1024).contains(&self.log_max_seg_mb) {
             self.log_max_seg_mb = default_log_max_seg_mb();
+        }
+        if !(1..=3650).contains(&self.archive_days) {
+            self.archive_days = default_archive_days();
         }
         self.update_dismissed = self.update_dismissed.trim().to_string();
     }

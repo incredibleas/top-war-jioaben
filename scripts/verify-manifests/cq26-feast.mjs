@@ -1,5 +1,7 @@
 /**
- * CQ26 巨兽盛宴 feat · 录制仿真对拍 Manifest（三腿：礼盒 2106 / 巨熊宝藏 2108 / 奖励宝箱 2104）。
+ * CQ26 巨兽盛宴 feat · 录制仿真对拍 Manifest（两腿：礼盒 2106 / 巨熊宝藏 2108）。
+ *   315 奖励宝箱（2104/2105）自 2026-12 并入 cq26-wl-chest（同一份 315 实体与日额度），不再由本 feat 出网；
+ *   本清单只核两腿，2104 真值改由 wl-chest 侧补证。
  *
  * 与 cq26-ice-shake / cq26-wl-chest 同层：只声明本 feat 的协议号、触发源与闸门规则，
  * 读录制、二分回溯、Int64 归一、应答配对、报告打印、退出码全交给 scripts/replay/。
@@ -28,11 +30,8 @@
  *     id 集内（feat 只领快照给过的 id，不凭空发；装箱丢精度在此现形）
  *   巨熊宝藏到点即抢（HARD，仿真侧）：对每枚快照巨熊宝藏，secretReady(endtime+GRACE)===true 且
  *     secretReady(endtime+GRACE-1)===false（GRACE=0 即 endtime 当口；闸改松/边界漂移必现形，GRACE 符号与 feat 同源）
- *   奖励宝箱分线过滤（HARD，仿真侧）：录制 315 地块（BWL specIndex=0 ×207 / NWL specIndex=11 ×65）喂
- *     pickBwlChests → ready 全 specIndex=0，NWL 行不入 ready/unknown（wl-chest 的箱不抢）
- *   奖励宝箱出网（无样本记 skip）：本录 2104 零发 ⇒ 载荷形态只有源码约束、无录制真值，如实标注待补证
  *   观察（OBSERVATION）：应答配对率、2106/2108 拒绝率、真人巨熊宝藏抢发延迟分布、
- *     阶段时间线、22072 额度轨迹、2105 已开表形态
+ *     阶段时间线、22072 额度轨迹
  *
  * 协议字典来源：feat 已导出协议号/阈值/纯函数（最小桩化浏览器全局后动态 import），
  *   抽不到期望导出面直接抛错——宁可跑不起来也不手抄一份字典。
@@ -102,41 +101,36 @@ globalThis.chrome = globalThis.chrome || {
 // ── 协议字典 + 决策纯函数：与 feat 共用同一份，判据不另起炉灶 ────────────────
 const C = await import(pathToFileURL(FEAT).href);
 const {
-  CMD_GET_CHEST,
-  CMD_OPENED_LIST,
   CMD_GET_GIFT,
   CMD_SECRET_GIFT,
   PUSH_PHASE,
   PUSH_SECRET,
   PUSH_PLAYER,
   PUSH_GIFT_REWARD,
-  PUSH_WL_INFO,
   PUSH_TILE,
   CMD_WORLD_INFO,
   PHASE_FEED,
   GIFT_COUNT,
   SECRET_GRACE_SEC,
-  ingestChestTiles,
   readGiftId,
   pickGiftIndex,
   mergeClaimed,
   secretReady,
-  pickBwlChests,
 } = C;
 const PURE_FNS = {
-  ingestChestTiles,
   readGiftId,
   pickGiftIndex,
   mergeClaimed,
   secretReady,
-  pickBwlChests,
 };
 for (const [name, fn] of Object.entries(PURE_FNS)) {
   if (typeof fn !== 'function')
     throw new Error('feat 导出面缺 ' + name + '（判据字典与 feat 分叉，直接报错退出）');
 }
-/** 本 feat 的三腿写动作（2105 是只读，不计写；2103 融冰归 ice-shake） */
-const WRITE_CMDS = new Set([CMD_GET_CHEST, CMD_GET_GIFT, CMD_SECRET_GIFT]);
+/** 22072 NWL_INFO_PUSH：额度权威（本 feat 自 2026-12 不再读它，仅作录制期额度轨迹观察） */
+const PUSH_QUOTA = 22072;
+/** 本 feat 的两腿写动作（2104/2105 自 2026-12 归 cq26-wl-chest；2103 融冰归 ice-shake） */
+const WRITE_CMDS = new Set([CMD_GET_GIFT, CMD_SECRET_GIFT]);
 
 /**
  * 按键名升序拼串（逐键一致的判据表达成字符串相等，样本可直接肉眼比对）。
@@ -174,7 +168,7 @@ export default {
   id: 'cq26-feast',
   // 按会话起始串解析当前文件名（finalize 会改名，见 recByStart 注释）
   defaultRecs: [
-    // 主样本（用户本场录制）：2103×116 + 2106×18 + 2108×12 + 2105×1；2104 零发（奖励宝箱腿出网判据落 skip）
+    // 主样本（用户本场录制）：2103×116 + 2106×18 + 2108×12；本期 2104/2105 已不属本 feat，不参与判定
     recByStart('20261109T205818'),
   ],
 
@@ -194,18 +188,11 @@ export default {
     const giftReqs = [];
     /** 2108 写视图：{t,dir,bodyKeys,idStr,idObj,received,endtime,code} */
     const secretReqs = [];
-    /** 2104 写视图（本录零样本，逻辑保留待新录制）：{t,dir,bodyKeys,x,y,code} */
-    const chestReqs = [];
-    /** 2105 只读：{t,dir,bodyKeys,posListLen,code} */
-    const openedReqs = [];
     /** req↔resp 合并暂存（按 rt 配对） */
     const giftPending = new Map();
     const secretPending = new Map();
-    const chestPending = new Map();
-    const openedPending = new Map();
 
     // running 现场态（全部经 feat 自己的纯函数写入，与线上引擎同口径）
-    const chestCache = Object.create(null);
     const sidVotes = new Map();
     let curPhase = null;
     let curSecrets = new Map();
@@ -221,7 +208,6 @@ export default {
             for (const r of b.iceList || [])
               if (r && r.initSid != null)
                 sidVotes.set(Number(r.initSid), (sidVotes.get(Number(r.initSid)) || 0) + 1);
-            ingestChestTiles(b.pointList, chestCache, e.ts);
             return;
           }
           // ② 10018 增量 push（pointInfos 315 行；iceList 只取 initSid 求老家服）
@@ -229,7 +215,6 @@ export default {
             for (const r of b.iceList || [])
               if (r && r.initSid != null)
                 sidVotes.set(Number(r.initSid), (sidVotes.get(Number(r.initSid)) || 0) + 1);
-            ingestChestTiles(b.pointInfos, chestCache, e.ts);
             return;
           }
           // ③ 阶段机
@@ -296,12 +281,12 @@ export default {
             return;
           }
           // ⑦ 额度权威
-          if (e.cmd === PUSH_WL_INFO && e.dir === 'push') {
+          if (e.cmd === PUSH_QUOTA && e.dir === 'push') {
             if (b.remainChestNum != null)
               quotaSnaps.push({ ts: e.ts, remainChestNum: Number(b.remainChestNum) });
             return;
           }
-          // ⑧ 三腿写视图：req 建条目（带发包那一刻的现场态快照），resp 按 rt 合并
+          // ⑧ 两腿写视图：req 建条目（带发包那一刻的现场态快照），resp 按 rt 合并
           if (e.cmd === CMD_GET_GIFT && e.dir.startsWith('req')) {
             const rec = {
               t: e.ts,
@@ -346,38 +331,6 @@ export default {
             rec.rewardId = b.rewardId == null ? null : b.rewardId;
             return;
           }
-          if (e.cmd === CMD_GET_CHEST && e.dir.startsWith('req')) {
-            const rec = {
-              t: e.ts,
-              dir: e.dir,
-              bodyKeys: keysOf(b),
-              x: Number(b.x),
-              y: Number(b.y),
-            };
-            chestPending.set(e.ts, rec);
-            chestReqs.push(rec);
-            return;
-          }
-          if (e.cmd === CMD_GET_CHEST && e.dir === 'resp') {
-            const rec = chestPending.get(e.rt);
-            if (!rec) return;
-            const head = e.header || (e.outer && e.outer.header) || null;
-            rec.code = head && head.s != null ? Number(head.s) : null;
-            return;
-          }
-          if (e.cmd === CMD_OPENED_LIST && e.dir.startsWith('req')) {
-            const rec = { t: e.ts, dir: e.dir, bodyKeys: keysOf(b) };
-            openedPending.set(e.ts, rec);
-            openedReqs.push(rec);
-            return;
-          }
-          if (e.cmd === CMD_OPENED_LIST && e.dir === 'resp') {
-            const rec = openedPending.get(e.rt);
-            if (!rec) return;
-            const head = e.header || (e.outer && e.outer.header) || null;
-            rec.code = head && head.s != null ? Number(head.s) : null;
-            rec.posListLen = Array.isArray(b.posList) ? b.posList.length : null;
-          }
         },
       },
     );
@@ -399,9 +352,6 @@ export default {
       quotaSnaps,
       giftReqs,
       secretReqs,
-      chestReqs,
-      openedReqs,
-      chestCache,
       originSid: modeOf(sidVotes),
     };
   },
@@ -411,14 +361,12 @@ export default {
     const D1 = '载荷逐键形态与通道';
     const D3 = '礼盒腿（2106）';
     const D4 = '巨熊宝藏腿（2108）';
-    const D5 = '奖励宝箱腿（2104/2105）';
     const D6 = '观察（不判负）';
 
     // 无盛宴样本闸门：绝不以空集冒充通过（伪 PASS 红线）
     if (!S.phases.length) {
       rep.check('本场无盛宴样本，不判定', D3, 0, 0, 1, []);
       rep.check('本场无盛宴样本，不判定', D4, 0, 0, 1, []);
-      rep.check('本场无盛宴样本，不判定', D5, 0, 0, 1, []);
       return;
     }
 
@@ -663,105 +611,11 @@ export default {
       }
     }
 
-    // D5a（HARD，仿真侧）奖励宝箱分线过滤：315 地块喂 pickBwlChests，NWL 箱不抢
-    {
-      const keys = Object.keys(S.chestCache);
-      const bwlKeys = keys.filter((k) => S.chestCache[k].specIndex === 0);
-      const nwlKeys = keys.filter((k) => S.chestCache[k].specIndex > 0);
-      if (!bwlKeys.length) {
-        rep.check('本场无 BWL(specIndex=0) 315 地块样本，不判定', D5, 0, 0, 1, []);
-      } else {
-        const picked = pickBwlChests(S.chestCache, {
-          opened: new Set(),
-          nowSec: Math.floor(S.maxTs / 1000),
-          now: S.maxTs,
-          ttlMs: Infinity, // 离线重建不考新鲜度（TTL 闸由单测覆盖）
-          originSid: S.originSid,
-        });
-        const bad = [];
-        if (!picked.ready.length) bad.push('BWL 地块 ' + bwlKeys.length + ' 格却选不出候选');
-        for (const c of picked.ready)
-          if (S.chestCache[c.key].specIndex !== 0) bad.push('ready 混入非 BWL 箱 ' + c.key);
-        const visible = new Set([...picked.ready, ...picked.unknown].map((c) => c.key));
-        for (const k of nwlKeys)
-          if (visible.has(k)) bad.push('NWL 箱 ' + k + ' 入了本腿视野（应归 wl-chest）');
-        rep.check(
-          '仿真侧：315 地块 BWL×' +
-            bwlKeys.length +
-            ' / NWL×' +
-            nwlKeys.length +
-            ' → ready ' +
-            picked.ready.length +
-            ' 全 specIndex=0，NWL 零入视野',
-          D5,
-          bad.length ? 0 : 1,
-          bad.length,
-          0,
-          bad,
-        );
-      }
-    }
-
-    // D5b（无样本记 skip）2104 出网载荷：本录零发，源码约束无录制真值
-    {
-      if (!S.chestReqs.length)
-        rep.check(
-          '2104 本录零样本 ⇒ 奖励宝箱出网载荷离线无法判定（形态按源码 CQ26WLWorldRewardBoxPop，需新录制补证）',
-          D5,
-          0,
-          0,
-          1,
-          [],
-        );
-      else {
-        let pass = 0;
-        let fail = 0;
-        const samples = [];
-        for (const w of S.chestReqs) {
-          if (w.bodyKeys === 'x|y' && w.dir === 'req:sendPBV2') pass++;
-          else {
-            fail++;
-            if (samples.length < 6) samples.push('2104 键集=' + w.bodyKeys + ' 通道=' + w.dir);
-          }
-        }
-        rep.check('真人 2104={x,y} 通道 sendPBV2', D5, pass, fail, 0, samples);
-      }
-    }
-
-    // D5c（HARD 形态）2105 已开表：req {} → resp posList 数组
-    {
-      if (!S.openedReqs.length) {
-        rep.check('本场无 2105 样本，不判定', D5, 0, 0, 1, []);
-      } else {
-        let pass = 0;
-        let fail = 0;
-        let skip = 0;
-        const samples = [];
-        for (const w of S.openedReqs) {
-          if (w.bodyKeys !== '') {
-            fail++;
-            if (samples.length < 6) samples.push('2105 req 键集=' + w.bodyKeys + '（应空）');
-            continue;
-          }
-          if (w.posListLen == null) skip++;
-          else pass++;
-        }
-        rep.check(
-          '2105 req={} → resp posList 数组（已开表只读形态）',
-          D5,
-          pass,
-          fail,
-          skip,
-          samples,
-        );
-      }
-    }
-
     // D6（OBSERVATION）节奏与收益量级：只报不判负
     {
       // 本 feat 写配对率：三腿 req 中按 rt 配到 resp 的比例。
       //   注意 S.pairedResp 是全场全局应答表（含 901/10018 等），不能做本 feat 的分母。
-      const allReqs = [...S.giftReqs, ...S.secretReqs, ...S.chestReqs];
+      const allReqs = [...S.giftReqs, ...S.secretReqs];
       const paired = allReqs.filter((w) => w.code != null).length;
       const pairRate = allReqs.length ? ((paired / allReqs.length) * 100).toFixed(0) : '0';
       rep.check(

@@ -87,6 +87,9 @@ function makeItems() {
   // 故 25235 段=负重+野外共段吗？——实证否：2523506(负重稀有Lv6) 与野外稀有同段同号空间，说明
   // 「段=技能族」的口径以 para1 为准：同段可含多族书（负重/野外），族键用书前缀仅在本实现内成立，
   // 因为白名单/优先级表都以「前缀」为选择与排除单位（竞品同口径）。这里按温泰实证造表：
+  // 负重（25236 稀有段 / 25036 普通段 → 21206 / 20206）
+  add(2523606, 21206, 6);
+  add(2503606, 20206, 6);
   add(2523507, 21207, 7); // 假设的野外稀有更高档（同段不同 para1）
   add(2503507, 20207, 7); // 假设的野外普通更高档
   return t;
@@ -115,7 +118,7 @@ test('反查：itemIdForSkill 按 (type,para1,level) 命中温泰三本；skillF
   assert.equal(skillFamilyPrefix(items, 90001), 0); // 非技能书技能
 });
 
-test('bookPrefix/优先级表：稀有段优先（野外稀→专精稀→野外普→专精普）；专属段已入采集白名单', () => {
+test('bookPrefix/优先级表：稀有段优先（野外稀→族稀→野外普→族普→负重稀→负重普）；专属段已入采集白名单', () => {
   assert.equal(bookPrefix(2503805), 25038);
   assert.deepEqual(EXCLUSIVE_COLLECT_PREFIXES, [25038, 25042]);
   assert.equal(EXCLUSIVE_MIN_LEVEL, 3);
@@ -123,9 +126,10 @@ test('bookPrefix/优先级表：稀有段优先（野外稀→专精稀→野外
   assert.ok(COLLECT_BOOK_PREFIXES.indexOf(25042) >= 0);
   assert.ok(COLLECT_BOOK_PREFIXES.indexOf(26038) < 0); // 变体段无采集属性：不入白名单
   assert.ok(COLLECT_BOOK_PREFIXES.indexOf(26042) < 0);
-  assert.deepEqual(SKILL_BOOK_FAMILIES[1], [25235, 25233, 25035, 25033]);
-  assert.deepEqual(SKILL_BOOK_FAMILIES[5], [25235, 25234, 25035, 25034]);
-  assert.deepEqual(SKILL_BOOK_FAMILIES[7], [25235, 25232, 25035, 25032]);
+  // 20261231 用户裁决：6 槽英雄（专属格 + 5 可装配）装满 → 前四位后接负重稀/普；雷神无族位，止于 4 项
+  assert.deepEqual(SKILL_BOOK_FAMILIES[1], [25235, 25233, 25035, 25033, 25236, 25036]);
+  assert.deepEqual(SKILL_BOOK_FAMILIES[5], [25235, 25234, 25035, 25034, 25236, 25036]);
+  assert.deepEqual(SKILL_BOOK_FAMILIES[7], [25235, 25232, 25035, 25032, 25236, 25036]);
   assert.deepEqual(SKILL_BOOK_FAMILIES[16], [25235, 25035, 25236, 25036]);
   for (const fam of Object.keys(SKILL_BOOK_FAMILIES)) {
     for (const p of SKILL_BOOK_FAMILIES[fam]) {
@@ -246,6 +250,79 @@ test('planAttach：补书按前缀优先级逐槽装（野外稀→专精稀→�
   assert.equal(plan.fill[1].index, 1);
   assert.equal(plan.fill[2].itemId, 2503505);
   assert.equal(plan.fill[2].index, 2);
+});
+
+test('planAttach：6 槽英雄（第 0 格被专属技能占着）→ 5 个可装配位装满，表第 6 项落不到槽', () => {
+  const items = makeItems();
+  const g2 = [
+    { skillId: 20301, level: 5 }, // 专属格：被英雄自身专属技能占着，天然不在空槽集里
+    { skillId: 0, level: 0 },
+    { skillId: 0, level: 0 },
+    { skillId: 0, level: 0 },
+    { skillId: 0, level: 0 },
+    { skillId: 0, level: 0 },
+  ];
+  const bag = [
+    { itemId: 2523506, amount: 1 }, // 野外稀
+    { itemId: 2523406, amount: 1 }, // 族稀
+    { itemId: 2503505, amount: 1 }, // 野外普
+    { itemId: 2503406, amount: 1 }, // 族普
+    { itemId: 2523606, amount: 1 }, // 负重稀
+    { itemId: 2503606, amount: 1 }, // 负重普
+  ];
+  const plan = planAttach(items, g2, bag, SKILL_BOOK_FAMILIES[5], 20301);
+  // 6 槽 ≠ 装 6 本：空槽只有 5 个（下标 1..5），表第 6 项（负重普）留在包里给下一队
+  assert.equal(plan.fill.length, 5);
+  assert.deepEqual(
+    plan.fill.map((f) => f.index),
+    [1, 2, 3, 4, 5],
+  );
+  assert.deepEqual(
+    plan.fill.map((f) => f.itemId),
+    [2523506, 2523406, 2503505, 2503406, 2523606],
+  );
+  assert.ok(plan.trace.join(' | ').includes('excl-dup skill=20301'), plan.trace.join(' | '));
+});
+
+test('planAttach：泰温 6 槽、专属格空着 → 专属书占第 0 格，其余 5 格补齐', () => {
+  const items = makeItems();
+  const g2 = [];
+  for (let i = 0; i < 6; i++) g2.push({ skillId: 0, level: 0 });
+  const bag = [
+    { itemId: 2503805, amount: 1 }, // 泰温专属 Lv5
+    { itemId: 2523506, amount: 1 },
+    { itemId: 2523406, amount: 1 },
+    { itemId: 2503505, amount: 1 },
+    { itemId: 2503406, amount: 1 },
+    { itemId: 2523606, amount: 1 },
+  ];
+  const plan = planAttach(items, g2, bag, SKILL_BOOK_FAMILIES[5], 20301);
+  assert.equal(plan.fill.length, 6);
+  assert.equal(plan.fill[0].excl, true);
+  assert.equal(plan.fill[0].itemId, 2503805);
+  assert.deepEqual(
+    plan.fill.map((f) => f.index),
+    [0, 1, 2, 3, 4, 5],
+  );
+});
+
+test('planAttach：雷神 6 槽 → 表止于 4 项，第 5 格空着（不拿行军速度凑数）', () => {
+  const items = makeItems();
+  const g2 = [];
+  for (let i = 0; i < 6; i++) g2.push({ skillId: 0, level: 0 });
+  const bag = [
+    { itemId: 2523506, amount: 1 }, // 野外稀
+    { itemId: 2503505, amount: 1 }, // 野外普
+    { itemId: 2523606, amount: 1 }, // 负重稀
+    { itemId: 2503606, amount: 1 }, // 负重普
+    { itemId: 2523206, amount: 1 }, // 金币稀：表外，有货也不装
+  ];
+  const plan = planAttach(items, g2, bag, SKILL_BOOK_FAMILIES[16], 0);
+  assert.equal(plan.fill.length, 4);
+  assert.deepEqual(
+    plan.fill.map((f) => f.itemId),
+    [2523506, 2503505, 2523606, 2503606],
+  );
 });
 
 test('planAttach：组2 已挂同族更高档 → 不再补同族低档（equip001 规避）', () => {

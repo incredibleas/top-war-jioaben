@@ -690,37 +690,6 @@ export function isMarchRateTooFast(ret) {
   if (!ret || ret.ok) return false;
   return retText(ret).indexOf(ERR_MARCH_RATE_CONTROL) !== -1;
 }
-
-/** 预设英雄是否仍挂在任一未到家行军（856 权威读；排除 state=4，与 M1/source-of-war 同口径） */
-export function isPresetHeroBusy(marches, heroIds) {
-  if (!Array.isArray(marches) || !Array.isArray(heroIds) || !heroIds.length) return false;
-  var want = new Set();
-  for (var i = 0; i < heroIds.length; i++) {
-    var id = toFiniteNumber(heroIds[i]);
-    if (id != null) want.add(id);
-  }
-  if (!want.size) return false;
-  for (var m = 0; m < marches.length; m++) {
-    var march = marches[m];
-    if (!march || typeof march !== 'object') continue;
-    if (toFiniteNumber(march.state) === MARCH_STATE_ARRIVED_HOME) continue;
-    var raw = march.raw || {};
-    var hsi = raw.heroStateInfo;
-    if (hsi && Array.isArray(hsi.heroIds)) {
-      for (var a = 0; a < hsi.heroIds.length; a++) {
-        if (want.has(toFiniteNumber(hsi.heroIds[a]))) return true;
-      }
-    }
-    if (Array.isArray(raw.heroInfoList)) {
-      for (var b = 0; b < raw.heroInfoList.length; b++) {
-        var h = raw.heroInfoList[b];
-        if (h && h.id != null && want.has(toFiniteNumber(h.id))) return true;
-      }
-    }
-  }
-  return false;
-}
-
 /** 与 core/march.js battle.marchTroopCount 同口径：armyListNew 各项 armyNum 之和（|0）+ extraArmy.armyNum（|0） */
 export function countTroops(plan) {
   if (!plan || typeof plan !== 'object') return 0;

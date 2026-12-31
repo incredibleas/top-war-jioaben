@@ -49,8 +49,10 @@
  *   - 2373 连续被拒 `REWARD_FAIL_MAX` 次即睡到窗末：这是「自己的车」，没有可拉黑的目标，只能靠次数闸止住空发
  *     （记账按列车 uuid，换车归零，否则上一车的失败会永久抵住后面的每一车）。
  *   - 2367 被拒按 `header.d` 的**原始多语言 key** 分三档（`rejectText()` 给的是 key 原文不是译文，按文案子串匹配会恒不命中）：
- *     1) `common_159995` 在本 cmd 语境 = **编队/参数类确定性拒绝**（实证：三连发同 key、逐字节相同，面板把战斗预设换一支即通过）。
- *        同窗重试无意义 → 按列车 uuid 记账，连续达 BOARD_FAIL_MAX 即停发本窗；只短歇**不睡窗末**，用户改面板预设后重启即生效。
+ *     1) `common_159995` 在本 cmd 语境 = **编队/参数类确定性拒绝**。已知主因是「本车奖池格未生成」：
+ *        2026-12-31 实证（dashcam-rec-20261231T001442）新一期车 spec 1002、pool=[] 时 6 连拒，
+ *        01:14:28 面板免费 2384 刷出 4+4 后**同一份 troop** 01:20:04 isOk=1——故上车前先补空池（ensurePoolBeforeBoard）。
+ *        其余编队/配置类拒绝仍走本条兜底：按列车 uuid 记账，连续达 BOARD_FAIL_MAX 停发本窗；只短歇**不睡窗末**，改预设重启即生效。
  *     2) `world_130516`（行军队列已满）与 CODE_NOT_SENT（在途去重/投递抖动）= **分钟级自愈的可重试态** → 短歇重试；
  *        睡到窗末等于用一个瞬态排队问题烧掉整个 18h 上车窗。
  *     3) 其余/未知 key（窗已过、已在车上等本窗终结态）→ 睡到窗末，并留 reason 供日后录制再分档。
@@ -91,6 +93,9 @@
  *   即除首刷免费外每刷固定 100 钻，最坏路径 500 钻封顶。奖励弹窗实证 baseReward 与 shareReward 同池两份，
  *   目标物品按 itemId 聚合判「任一命中」即可，不必分必得/战区两套。
  *   刷奖只在 state=10 且 selfOn=1 后进行（用户决策：先上车锁名额，再窗内刷，18:00 前留边即停）。
+ *   **例外·空池补贴**：本车 selfBaseReward 为空时 2367 必被判 common_159995（实证见 ensurePoolBeforeBoard），
+ *   故上车前若 pool 空且 refreshNum===0 先发一次免费 2384（id0 cost 0，不占刷奖预算/不受刷奖开关闸），
+ *   refreshNum>0 后不再补（要花 100 钻，绝不代花）。
  *
  * 合规：只读游戏数据（经 game-api ACL）+ 直发协议；troop 走 core/battle.js 从预设实时算，不 OpenUI、不碰游戏本地态。
  *   2367/2370 均派真实部队 → 受战斗模式门控 offInCombat:true。
@@ -288,6 +293,8 @@ var boardParamKey = '';
  * @type {string}
  */
 var boardSentKey = '';
+/** @type {string} 「空池但已计过次」告警所属列车（bits.int64Key）：同一辆车只告警一次，防 20s 一拍刷屏 */
+var poolWarnKey = '';
 /**
  * 当日刷奖记账（钻石上限是**累计**口径，必须跨 reload 续得上）：spend=今日已耗钻，count=今日已刷次数。
  * loaded=false 时任何写盘/判定前必须先回读（防用内存 0 覆盖盘上历史）。
@@ -399,6 +406,7 @@ function run(ctx) {
   boardParamFails = 0; // 同上：重启后允许用新配置再试本窗
   boardParamKey = '';
   boardSentKey = ''; // 受理锁属本窗事实：重启后允许按新配置重新上车
+  poolWarnKey = ''; // 空池告警去抖属本次运行，重启即允许再告警一次
   refreshDaily = { day: '', spend: 0, count: 0, loaded: false }; // 强制走 startLoads 回读，防用内存 0 放行累计上限
   cardCache = null; // 未翻卡位不得跳运行复用（上一场可能已被人翻空）
   flipRejects = 0; // 连拒记账属本次运行的局部事实，重启即归零
@@ -955,6 +963,72 @@ async function runRefreshLoop(s) {
   }
 }
 
+// ── 上车前置：空池补贴（2384）─────────────────────────────────────────
+/**
+ * 保证本车奖池格已生成再上车（selfBaseReward 非空），否则 2367 必被服务器判参数错误。
+ * 根因实证 dashcam-rec-20261231T001442：该车 spec 1002 本次会话 pool=[] 时 6 连拒（code=3/common_159995），
+ *   01:14:28 游戏面板免费 2384 刷出 baseReward 4 + shareReward 4 后，**同一份 2367**（同 uuid/英雄/9 格/formationV2=1003）
+ *   于 01:20:04 isOk=1。游侧同口径：面板 onShow 在 selfBaseReward 为空时先发一次免费 2384（freeNode 分支）。
+ * 免费判据：pool 空 + refreshNum===0（费用表 id0 cost 0）；refreshNum>0 后每刷 100 钻，**绝不替用户花**。
+ * 该步不占刷奖预算、不计钻石、不受刷奖开关闸（它是上车前提，不是重刷功能）。
+ * @param {object} s 当前快照（state=GET_ON、uuid 有效）
+ * @returns {Promise<boolean>} true=可以继续发 2367；false=本拍不上车（调用方短歇重试）
+ */
+async function ensurePoolBeforeBoard(s) {
+  if (!s || !s.uuid) return false;
+  if ((s.pool || []).length > 0) return true;
+  var num = Number(s.refreshNum) || 0;
+  if (num > 0) {
+    // 空池但已计过次：再刷要花钻。不代花，也不拿 2367 去撞（必拒），交下一拍 2365 权威回读再判。
+    var wk = bits.int64Key(s.uuid);
+    if (poolWarnKey !== wk) {
+      poolWarnKey = wk;
+      log.warn(
+        'pre-board pool empty with refreshNum=%d (>0), paid refresh refused, board deferred.',
+        num,
+      );
+    }
+    return false;
+  }
+  var ret = await send(CMD_REFRESH, { uuid: s.uuid });
+  if (ret.code === CODE_NOT_SENT) {
+    log.debug('pre-board 2384 in-flight dedupe, retry next round.');
+    return false;
+  }
+  if (!ret.ok) {
+    log.info('pre-board 2384 rejected. code=%s reason=%s', ret.code, rejectText(ret));
+    return false;
+  }
+  var d = ret.data || {};
+  if (Number(d.isOk) !== 1) {
+    log.warn('pre-board 2384 ack isOk=%s (not 1), board deferred.', d.isOk);
+    return false;
+  }
+  // 游侧成功即覆写 curTrain 四字段，本 feat 同口径并入快照（与窗内刷奖一致）
+  s.rewardGrade = Number(d.rewardGrade) || s.rewardGrade;
+  var rn = Number(d.selfRewardRefreshNum);
+  s.refreshNum = Number.isFinite(rn) && rn >= 0 ? rn : s.refreshNum + 1;
+  s.pool = readPool(d.baseReward);
+  if (snap && snap !== s) {
+    snap.rewardGrade = s.rewardGrade;
+    snap.refreshNum = s.refreshNum;
+    snap.pool = s.pool;
+  }
+  log.info(
+    'pre-board 2384 ok (free). num=%d grade=%d(%s) pool=%d items=%s',
+    s.refreshNum,
+    s.rewardGrade,
+    GRADE_LABELS[s.rewardGrade] || '?',
+    (s.pool || []).length,
+    (s.pool || [])
+      .map(function (p) {
+        return p.itemId + 'x' + p.itemCount;
+      })
+      .join(','),
+  );
+  return true;
+}
+
 // ── lane 1：自动上车 ───────────────────────────────────────────────────
 /**
  * 上车一拍：前置闸 → 2365 权威 → state/窗/selfOn 判 → 2367 派兵。
@@ -1033,6 +1107,9 @@ async function boardPass() {
     return cfg.backoffMs;
   }
   if (!aliveFn()) return pausedExit('board'); // 派真兵前最后一道复查（troop 组装不跨帧，守的是上面几次 await 的窗口）
+  // 空池必拒（实证见 ensurePoolBeforeBoard）：先把本车奖池格刷出来，再派兵；刷不出就本拍不上车
+  if (!(await ensurePoolBeforeBoard(s))) return cfg.backoffMs;
+  if (!aliveFn()) return pausedExit('board'); // 2384 已是一次 await，派兵前再复查
   var ret = await send(CMD_MARCH, { uuid: s.uuid, troop: troop });
   if (ret.code === CODE_NOT_SENT) {
     log.debug('2367 in-flight dedupe (preset=%d), retry next round.', MCFG.boardPreset);

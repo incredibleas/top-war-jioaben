@@ -245,6 +245,37 @@ function assignDefaults(f, c) {
 let loadedDegraded = false;
 
 /**
+ * 跨 feat 配置搬运表：功能合并/拆分后，老用户的存量意图不许凭空丢。
+ *   2026-12「2104 奖励宝箱」腿从 cq26Feast 并入 cq26WlChest（同一份 315 实体与日额度，见两边头注释）：
+ *   老用户在盛宴卡勾过「自动奖励宝箱」就是「想开箱」，此处把该意图搬到新家。
+ * @type {Array<{from:string, key:string, to:string, toKey:string}>}
+ */
+const CONFIG_CARRY = [{ from: 'cq26Feast', key: 'chest', to: 'cq26WlChest', toKey: 'enabled' }];
+
+/**
+ * 执行配置搬运：只在源键为 true 且目标 feat **从未落过盘**时生效（用户若已表达过选择，绝不覆盖），
+ * 并立刻落盘一次——否则目标 feat 一直没有存量，源 feat 下次落盘清掉旧键后意图就丢了。
+ * @param {Object<string,object>} savedById 本轮读到的原始落盘快照（含已被 migrate 清掉的旧键）
+ * @returns {Promise<void>}
+ */
+async function carryConfigs(savedById) {
+  for (const r of CONFIG_CARRY) {
+    const src = savedById[r.from];
+    if (!src || src[r.key] !== true || savedById[r.to]) continue;
+    const target = features().find((f) => f.id === r.to);
+    if (!target) continue;
+    const c = configs[r.to] || (configs[r.to] = {});
+    c[r.toKey] = true;
+    try {
+      await saveFeature(target);
+      log.info('config carried: %s.%s → %s.%s', r.from, r.key, r.to, r.toKey);
+    } catch (e) {
+      log.warn('config carry not persisted: %s → %s (%s)', r.from, r.to, e);
+    }
+  }
+}
+
+/**
  * 全部读回并合并进 configs（原地覆写，保持对象 identity）。
  * 前提：UID 已就绪、存储已设命名空间；否则（waitUid 降级的登录卡死场景）跳过读盘，
  * configs 直接回退 defaults，保证自动重连仍可用。
@@ -271,6 +302,7 @@ export async function loadAllConfigs(opts) {
     backfillIntents();
     return;
   }
+  const savedById = Object.create(null);
   for (const f of features().concat(GROUPS)) {
     let saved;
     try {
@@ -278,6 +310,7 @@ export async function loadAllConfigs(opts) {
     } catch (e) {
       saved = null;
     }
+    savedById[f.id] = saved;
     const c = configs[f.id] || (configs[f.id] = {});
     for (const k of Object.keys(c)) delete c[k]; // 原地覆写：新旧键集可能不同
     if (isDetailHiddenFeature(f)) {
@@ -321,6 +354,7 @@ export async function loadAllConfigs(opts) {
       backfillNumberDefaults(f, c);
     }
   }
+  await carryConfigs(savedById);
   backfillIntents();
   loadedDegraded = false;
 }

@@ -45,6 +45,10 @@ const CSS = `
     font:13px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;
     box-shadow:0 10px 30px rgba(0,0,0,.5);z-index:2147483640;}
   .pcj-win[hidden]{display:none;}
+  /* 触控档去掉毛玻璃（同面板纪律）：浮层背后是逐帧重绘的游戏画布，模糊每帧重算、只在合成器扣 GPU */
+  @media (pointer:coarse),(max-width:560px){
+    .pcj-win{background:rgba(18,22,30,.97);backdrop-filter:none;-webkit-backdrop-filter:none;}
+  }
   .pcj-titlebar{flex:0 0 auto;display:flex;align-items:center;cursor:move;user-select:none;touch-action:none;padding:6px 8px 4px;}
   .pcj-grip{opacity:.5;font-size:12px;letter-spacing:2px;margin-right:6px;}
   .pcj-title{font-size:12px;font-weight:600;color:#cfe8ff;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}

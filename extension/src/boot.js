@@ -13,6 +13,7 @@
 // 另有 anti-throttle.js（document_start 入口）在隐藏标签页里接管 rAF/定时器并伪装可见性，
 // 主城就绪闸门里由本文件降为常驻档，常驻与否由面板「后台保活」（configs.keepAlive）定。
 import { createLog } from './core/log.js';
+import { hostKind, webviewKernel, MIN_CHROMIUM_MAJOR } from './core/host.js';
 import { game } from './core/game.js';
 import { bus, EVT } from './core/bus.js';
 import {
@@ -41,6 +42,27 @@ import { startBehaviorLogPersistence, hydrateBehaviorLog } from './core/behavior
   const logCore = createLog('CORE');
   /** @type {ReturnType<createLog>} 后台保活日志器（tag=KEEP-ALIVE，反节流熔断自检播报） */
   const logKeepAlive = createLog('KEEP-ALIVE');
+
+  // 内核探针一次性播报：低版本 WebView 上的「按钮点不动/闪退」先看这一行，别再靠猜机型。
+  const kernel = webviewKernel();
+  const flag = (v) => (v ? 'y' : 'n');
+  logCore.info(
+    'kernel %s · Chromium %s · is:%s has:%s dvh:%s flexgap:%s popover:%s',
+    hostKind(),
+    kernel.major || '?',
+    flag(kernel.is),
+    flag(kernel.has),
+    flag(kernel.dvh),
+    flag(kernel.flexGap),
+    flag(kernel.popover),
+  );
+  if (kernel.belowFloor) {
+    logCore.warn(
+      'kernel below floor: Chromium %s < %s, update system WebView or browser',
+      kernel.major,
+      MIN_CHROMIUM_MAJOR,
+    );
+  }
 
   /** @type {Promise<void>} 配置读盘完成的 promise（主城门控放行后据此推功能配置） */
   let configsReady = Promise.resolve();

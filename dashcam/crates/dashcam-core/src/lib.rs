@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod build_info;
 pub mod http;
 pub mod naming;
@@ -7,6 +8,7 @@ pub mod store;
 pub mod update;
 pub mod util;
 
+pub use archive::{ArchiveStatus, ScanOutcome, ARCHIVE_SCAN_INTERVAL_MS};
 pub use http::{probe_health, Receiver};
 pub use settings::{resolve_paths, Paths, Settings};
 pub use store::{Clock, RuntimeEvent, RuntimeStats, SessionInfo, Store, StoreConfig, StoreSnapshot};

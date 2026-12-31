@@ -25,23 +25,9 @@ export default [
     fields: 'req {x,y}（315 specIndex=0 宝箱）→ resp 看 header.s',
     usages: [
       {
-        name: 'CMD_GET_CHEST',
-        feat: 'feast',
-        file: 'feats/cq26/feast/constants.js',
-      },
-    ],
-  },
-  {
-    cmd: 2105,
-    dir: 'C2S',
-    note: 'BWL 已开宝箱表（req {} → posList，只读每日一发）',
-    src: '',
-    fields: 'req {} → resp {posList[]} 已开宝箱表（只读每日一发）',
-    usages: [
-      {
-        name: 'CMD_OPENED_LIST',
-        feat: 'feast',
-        file: 'feats/cq26/feast/constants.js',
+        name: 'CMD_BWL_GET_CHEST',
+        feat: 'wl-chest',
+        file: 'feats/cq26/wl-chest/constants.js',
       },
     ],
   },
@@ -288,6 +274,21 @@ export default [
     ],
   },
   {
+    cmd: 2213,
+    dir: 'C2S',
+    note: '挑战白须宝箱领取（SERIES_FROST_MONSTER_CLEANUP_GLORY_CHEST_CLAIM，{pointId}）',
+    src: 'CQ26CBWorldRewardBoxPop.onClickGetReward 逐字：sendPBV2(...,{pointId:tileInfo.pointId})，成功判据 header.s===0 && data',
+    fields:
+      'req {pointId}（306 地块实体 id）→ resp 仅看 header.s/data；领取会产生一条 MarchType.SERIES_CB_GET_REWARD=333 真行军',
+    usages: [
+      {
+        name: 'CMD_CLAIM',
+        feat: 'cb-chest',
+        file: 'feats/cq26/cb-chest/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 2365,
     dir: 'C2S',
     note: '读列车权威快照（SERIES_FROST_TRAIN_OPEN，req {}）',
@@ -503,6 +504,20 @@ export default [
     ],
   },
   {
+    cmd: 22005,
+    dir: 'S2C',
+    note: '挑战白须宝箱可领清单（SERIES_FROST_MONSTER_CLEANUP_GLORY_WORLD，全量快照）',
+    src: 'CQ26ClearBossData.updateWorldRewardInfo 逐字：worldRewardList=e.pos||[]，_worldRewardMap[x_y]=true',
+    fields: 'push {pos:[{x,y}]}（只带坐标；pointId 在 306 地块里）',
+    usages: [
+      {
+        name: 'PUSH_REWARD_WORLD',
+        feat: 'cb-chest',
+        file: 'feats/cq26/cb-chest/constants.js',
+      },
+    ],
+  },
+  {
     cmd: 22007,
     dir: 'S2C',
     note: 'push 方舟状态（arkData{status,round,maxRound,arkArmyRed,endTimeSec} 真相源）',
@@ -640,11 +655,6 @@ export default [
     src: '',
     fields: 'push {remainChestNum,…}（BWL/NWL 共享额度唯一权威）',
     usages: [
-      {
-        name: 'PUSH_WL_INFO',
-        feat: 'feast',
-        file: 'feats/cq26/feast/constants.js',
-      },
       {
         name: 'PUSH_WL_INFO',
         feat: 'wl-beast',

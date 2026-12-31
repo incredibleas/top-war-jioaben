@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
+use crate::archive::{
+    scan as archive_scan, ArchiveStatus, ScanOutcome, ARCHIVE_FIRST_DELAY_MS,
+    ARCHIVE_RERUN_DELAY_MS, ARCHIVE_SCAN_INTERVAL_MS,
+};
 use crate::naming::{
     day_key, decode_note, derive_slug, fmt_local, parse_local, sanitize, sanitize_note, seg_key,
     valid_ts_field, valid_ts_number,
@@ -53,6 +57,8 @@ pub struct StoreConfig {
     pub log_max_seg: u64,
     pub idle_finalize_ms: i64,
     pub resume_window_ms: i64,
+    pub archive_enabled: bool,
+    pub archive_days: u32,
     pub clock: Clock,
 }
 
@@ -67,6 +73,8 @@ impl StoreConfig {
             },
             idle_finalize_ms: IDLE_FINALIZE_MS,
             resume_window_ms: RESUME_WINDOW_MS,
+            archive_enabled: true,
+            archive_days: 3,
             clock: Clock::system(),
         }
     }
@@ -110,6 +118,7 @@ pub struct StoreSnapshot {
     pub stats: RuntimeStats,
     pub sessions: Vec<SessionInfo>,
     pub events: Vec<RuntimeEvent>,
+    pub archive: ArchiveStatus,
 }
 
 #[derive(Clone, Default)]
@@ -179,6 +188,12 @@ struct Inner {
     stats: RuntimeStats,
     run_start: i64,
     events: VecDeque<RuntimeEvent>,
+    archive_enabled: bool,
+    archive_days: u32,
+    archive_archived: u64,
+    archive_saved: u64,
+    archive_last: i64,
+    archive_next: i64,
 }
 
 pub struct Store {
@@ -190,7 +205,7 @@ impl Store {
         fs::create_dir_all(&config.out_dir)
             .map_err(|e| format!("创建数据目录失败 {}: {e}", config.out_dir.display()))?;
         let run_start = config.clock.now();
-        Ok(Arc::new(Self {
+        let store = Arc::new(Self {
             inner: Mutex::new(Inner {
                 out_dir: config.out_dir,
                 log_max_seg: config.log_max_seg,
@@ -202,12 +217,65 @@ impl Store {
                 stats: RuntimeStats::default(),
                 run_start,
                 events: VecDeque::new(),
+                archive_enabled: config.archive_enabled,
+                archive_days: config.archive_days,
+                archive_archived: 0,
+                archive_saved: 0,
+                archive_last: 0,
+                archive_next: run_start + ARCHIVE_FIRST_DELAY_MS as i64,
             }),
-        }))
+        });
+        spawn_archive_thread(&store);
+        Ok(store)
     }
 
     pub fn out_dir(&self) -> PathBuf {
         self.lock().out_dir.clone()
+    }
+
+    /// 热更归档开关与天数（GUI 保存设置后即时生效，无需重启服务）。
+    pub fn set_archive(&self, enabled: bool, days: u32) {
+        let mut inner = self.lock();
+        inner.archive_enabled = enabled;
+        inner.archive_days = days;
+        if enabled {
+            inner.archive_next = inner.clock.now() + ARCHIVE_RERUN_DELAY_MS;
+        }
+    }
+
+    /// 立即执行一轮归档扫描（归档线程与测试共用入口）。
+    pub fn run_archive_scan(&self) -> ScanOutcome {
+        let (out_dir, days, now) = {
+            let inner = self.lock();
+            (
+                inner.out_dir.clone(),
+                if inner.archive_enabled {
+                    inner.archive_days
+                } else {
+                    0
+                },
+                inner.clock.now(),
+            )
+        };
+        let outcome = archive_scan(&out_dir, days, now);
+        let mut inner = self.lock();
+        inner.archive_archived += outcome.files;
+        inner.archive_saved += outcome.saved_bytes;
+        inner.archive_last = now;
+        inner.archive_next = now + ARCHIVE_SCAN_INTERVAL_MS as i64;
+        if outcome.files > 0 {
+            let text = format!(
+                "已归档 {} 个文件，节省 {}",
+                outcome.files,
+                fmt_bytes(outcome.saved_bytes)
+            );
+            inner.push_event("info", text);
+            eprintln!(
+                "[dashcam] archive: {} file(s), {} bytes saved",
+                outcome.files, outcome.saved_bytes
+            );
+        }
+        outcome
     }
 
     pub fn reset_stats(&self) {
@@ -237,12 +305,21 @@ impl Store {
             })
             .collect();
         sessions.sort_by_key(|s| s.start);
+        let archive = ArchiveStatus {
+            enabled: inner.archive_enabled,
+            days: inner.archive_days,
+            archived_files: inner.archive_archived,
+            saved_bytes: inner.archive_saved,
+            last_scan: inner.archive_last,
+            next_scan: inner.archive_next,
+        };
         StoreSnapshot {
             out_dir: inner.out_dir.to_string_lossy().to_string(),
             run_start: inner.run_start,
             stats: inner.stats.clone(),
             sessions,
             events: inner.events.iter().cloned().collect(),
+            archive,
         }
     }
 
@@ -296,6 +373,36 @@ impl Store {
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+fn fmt_bytes(mut n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut unit = 0usize;
+    while n >= 1024 && unit < UNITS.len() - 1 {
+        n = (n + 512) / 1024;
+        unit += 1;
+    }
+    format!("{n} {}", UNITS[unit])
+}
+
+/// 归档扫描线程：持有 Weak，Store 释放后自动退出；每秒醒一次看是否到扫描时刻。
+fn spawn_archive_thread(store: &Arc<Store>) {
+    let weak = Arc::downgrade(store);
+    let _ = std::thread::Builder::new()
+        .name("dashcam-archive".to_string())
+        .spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let Some(store) = weak.upgrade() else {
+                return;
+            };
+            let due = {
+                let inner = store.lock();
+                inner.archive_enabled && inner.clock.now() >= inner.archive_next
+            };
+            if due {
+                store.run_archive_scan();
+            }
+        });
 }
 
 impl Inner {
@@ -1353,6 +1460,44 @@ mod tests {
         let content = fs::read_to_string(&final_file).unwrap();
         assert_eq!(content.lines().count(), 4);
         assert!(content.contains("GET_GAMMA"));
+    }
+
+    #[test]
+    fn archive_scan_integrates_with_store_state_and_hot_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("data");
+        let t0 = local_ms(2026, 6, 30, 12, 0, 0);
+        let clock = Arc::new(AtomicI64::new(t0));
+        let store = store_with_clock(&out, 1024 * 1024, clock);
+        let rec = out.join(REC_SUB).join("ua");
+        fs::create_dir_all(&rec).unwrap();
+        fs::write(
+            rec.join("dashcam-rec-20260615T100000-old.ndjson"),
+            "{\"ts\":1}\n".repeat(200),
+        )
+        .unwrap();
+
+        let outcome = store.run_archive_scan();
+        assert_eq!(outcome.files, 1);
+        assert!(rec.join("dashcam-rec-20260615T100000-old.ndjson.gz").exists());
+        assert!(!rec.join("dashcam-rec-20260615T100000-old.ndjson").exists());
+
+        let snap = store.snapshot();
+        assert!(snap.archive.enabled);
+        assert_eq!(snap.archive.days, 3);
+        assert_eq!(snap.archive.archived_files, 1);
+        assert!(snap.archive.saved_bytes > 0);
+        assert!(snap.events.iter().any(|e| e.text.contains("已归档")));
+
+        fs::write(
+            rec.join("dashcam-rec-20260616T100000-old2.ndjson"),
+            "{\"ts\":1}\n".repeat(200),
+        )
+        .unwrap();
+        store.set_archive(false, 3);
+        assert_eq!(store.run_archive_scan().files, 0);
+        assert!(rec.join("dashcam-rec-20260616T100000-old2.ndjson").exists());
+        assert!(!store.snapshot().archive.enabled);
     }
 
     #[test]

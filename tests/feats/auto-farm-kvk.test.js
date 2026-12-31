@@ -197,12 +197,28 @@ test('autoFarm KVK 静态链路：1463 只读前置、1029 补状态、共享在
     'utf8',
   );
   // 选地：在途登记点跳过 + 1463 不通 5min 短黑降级；1033 受理后按 marchId 认领；换图边沿脏 1031 TTL
-  assert.ok(mechSrc.includes('kvk.claims.claimed(pt.x | 0, pt.y | 0)'));
-  assert.ok(mechSrc.includes('await kvk.pass(pt.x | 0, pt.y | 0)'));
-  assert.ok(mechSrc.includes("owner: 'autoFarm', marchId: marchId"));
-  assert.ok(
-    mechSrc.includes('if (lastKvkMap !== null && lastKvkMap !== onKvk) towersLoadedAt = 0;'),
+  // ⑦（20261230 KVK 落点）：KVK 图选地走 1083 领地铺窗 → 候选池；在途/1463 闸移到取点环节（kvkPopCandidate）
+  // 铺窗复用 core/kvk-area-select（与 kvk-gather 同源：角锚点窗 + 最少相位），不自己按 bbox 铺中心点
+  assert.ok(mechSrc.includes('fetchMixTerritory(net,'));
+  assert.ok(mechSrc.includes('districtWindows(flat, KVK_SCAN_W, KVK_SCAN_H)'));
+  assert.ok(mechSrc.includes('orderWindows(list, KVK_SCAN_W, KVK_SCAN_H, home)'));
+  assert.ok(mechSrc.includes('map.fetchWindow(net, w.x, w.y'));
+  // 901 的 x/y 是窗中心（报文实证：应答 bbox 中心偏移≈0、覆盖面只由 viewLevel 定），角锚点窗必须换算成中心再发，
+  // 否则整片覆盖南移/东移，最近的有效田落在窗外（20261230 UID 11981629951662：最近田 (694,460) 未被扫到）
+  assert.ok(mechSrc.includes('ordered[m].x + KVK_SCAN_W / 2'));
+  // 1083 的 k 必须为正：selfServerId 在世界数据就绪前回 -1，发出去 world_130512 param is error（游戏 UI 每次弹 toast）
+  assert.ok(mechSrc.includes('!(k > 0)'));
+  const mapSrc = fs.readFileSync(
+    new URL('../../extension/src/core/map.js', import.meta.url),
+    'utf8',
   );
+  assert.ok(mapSrc.includes('!((k | 0) > 0)'));
+  assert.ok(mechSrc.includes('kvk.claims.claimed(c.x, c.y)'));
+  assert.ok(mechSrc.includes('await kvk.pass(c.x, c.y)'));
+  assert.ok(mechSrc.includes('kvkPoolWant'));
+  assert.ok(mechSrc.includes('kvk_info_053'));
+  assert.ok(mechSrc.includes("owner: 'autoFarm', marchId: marchId"));
+  assert.ok(mechSrc.includes('if (lastKvkMap !== null && lastKvkMap !== onKvk) {'));
   const bountySrc = fs.readFileSync(
     new URL('../../extension/src/feats/player/auto-farm/bounty-farm.js', import.meta.url),
     'utf8',

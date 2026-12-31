@@ -52,6 +52,8 @@ const DL_POP = '.pc-dlist-pop';
 const DL_BD = '.pc-dlist-bd';
 const DL_ADD = '.pc-dlist-add';
 const DL_X = '.pc-dlist-px';
+/** 行尾 ✎ 编辑钮（降级档点外收起必须放行，否则开层与收起同一拍、表现为「点了没反应」） */
+const DL_ACT = '.pc-dlact';
 /** sortable 档行（closest/委托共用选择器） */
 const SROW = '.pc-dlist-srow';
 /** 复杂档摘要行（✎ 按钮=唯一编辑入口，批次B） */
@@ -132,7 +134,8 @@ function sortRowsHTML(fd, c, arr) {
 }
 
 /**
- * 弹层候选序列：fd.common 命中的池元素按 common 顺序在前，其余按池序在后。
+ * 弹层候选序列：fd.common 命中的池元素按 common 顺序在前，其余按池序在后；
+ * 常用项被池外因素全部剔除（如补打候选互斥剔掉全部常用催化剂）时整体退化为全量直列，不给空弹层。
  * @param {object} fd 字段描述符
  * @param {object} c 该 feature 配置
  * @returns {{common:Array, rest:Array}}
@@ -145,6 +148,7 @@ function splitPool(fd, c) {
   const picked = common
     .map((k) => pool.find((id) => String(id) === k))
     .filter((id) => id !== undefined);
+  if (!picked.length) return { common: pool, rest: [] };
   const rest = pool.filter((id) => !inCommon.has(String(id)));
   return { common: picked, rest };
 }
@@ -359,16 +363,7 @@ function formFieldHTML(f2, draft, c, q) {
   const opts = formOptions(f2, c, q);
   const cur = draft[f2.key];
   if (f2.kind === 'select') {
-    const curStr = String(cur);
-    const html = opts
-      .map((o) => {
-        const sel = String(o.value) === curStr;
-        const dis = o.dis && !sel ? ' disabled' : '';
-        const title = o.title ? ` title="${escAttr(String(o.title))}"` : '';
-        return `<option value="${escAttr(String(o.value))}"${sel ? ' selected' : ''}${dis}${title}>${escAttr(String(o.label))}</option>`;
-      })
-      .join('');
-    return `<div class="pc-dlfrow">${label}<select class="pc-fsel" id="${ctrlId}" data-fk="${escAttr(f2.key)}">${html}</select></div>`;
+    return `<div class="pc-dlfrow">${label}<select class="pc-fsel" id="${ctrlId}" data-fk="${escAttr(f2.key)}">${selectOptsHTML(f2, opts, draft)}</select></div>`;
   }
   if (f2.kind === 'text' || f2.kind === 'uid') {
     const v = cur == null ? '' : String(cur);
@@ -393,25 +388,134 @@ function formFieldHTML(f2, draft, c, q) {
       `<input type="checkbox" data-fk="${escAttr(f2.key)}"${cur ? ' checked' : ''}><span>${escAttr(text)}</span></label></div>`
     );
   }
-  const multi = f2.kind === 'multichips';
-  const has = (v) =>
-    multi && Array.isArray(cur)
-      ? cur.map(String).indexOf(String(v)) >= 0
-      : String(cur) === String(v);
-  const chips = opts
+  // chips 是一组按钮，非单个控件：span label + role=group aria-label 承载整组名（label[for] 不适用按钮组）
+  return (
+    `<div class="pc-dlfrow"><span class="pc-dlflab">${escAttr(f2.label || '')}</span>` +
+    `<span class="pc-dlchips" role="group" aria-label="${escAttr(f2.label || '')}">${chipsHTML(f2, opts, draft)}</span></div>`
+  );
+}
+
+/** 下拉候选：原生 <option>（长候选/互斥置灰；已选值不锁死，见 chipsHTML 同款口径） */
+function selectOptsHTML(f2, opts, draft) {
+  const curStr = String(draft[f2.key]);
+  return opts
     .map((o) => {
-      const on = has(o.value);
-      // 已选中的不因置灰条件被锁死（勾不动 = 取消不了），避免数据与控件打架
+      const sel = String(o.value) === curStr;
+      const dis = o.dis && !sel ? ' disabled' : '';
+      const title = o.title ? ` title="${escAttr(String(o.title))}"` : '';
+      return `<option value="${escAttr(String(o.value))}"${sel ? ' selected' : ''}${dis}${title}>${escAttr(String(o.label))}</option>`;
+    })
+    .join('');
+}
+
+/** 胶囊选中判定：multichips 看成员，chips 看等值 */
+function chipOn(multi, cur, v) {
+  return multi && Array.isArray(cur)
+    ? cur.map(String).indexOf(String(v)) >= 0
+    : String(cur) === String(v);
+}
+
+/** 胶囊组按钮（chips 单选 / multichips 多选）：已选中的不因置灰条件被锁死（勾不动 = 取消不了），避免数据与控件打架 */
+function chipsHTML(f2, opts, draft) {
+  const cur = draft[f2.key];
+  const multi = f2.kind === 'multichips';
+  return opts
+    .map((o) => {
+      const on = chipOn(multi, cur, o.value);
       const dis = o.dis && !on ? ' disabled' : '';
       const title = o.title ? ` title="${escAttr(String(o.title))}"` : '';
       return `<button type="button" class="pc-dlchip${on ? ' on' : ''}"${dis}${title} aria-pressed="${on}" data-fk="${escAttr(f2.key)}" data-fv="${escAttr(String(o.value))}">${escAttr(String(o.label))}</button>`;
     })
     .join('');
-  // chips 是一组按钮，非单个控件：span label + role=group aria-label 承载整组名（label[for] 不适用按钮组）
-  return (
-    `<div class="pc-dlfrow"><span class="pc-dlflab">${escAttr(f2.label || '')}</span>` +
-    `<span class="pc-dlchips" role="group" aria-label="${escAttr(f2.label || '')}">${chips}</span></div>`
-  );
+}
+
+/**
+ * 表单就地同步（批次E，Android 卡顿/丢点击实证）：只就地改状态位，不重刷表单主体。
+ * 原实现每次点胶囊都 bd.innerHTML 全量重建——手指标下的按钮节点被换掉（pointercancel 吞掉连点）、
+ * IME/焦点被打断，面板还带 backdrop-filter，整块重排肉眼可见卡顿。
+ * 候选集合（取值/顺序）变了才换该组 innerHTML，此时返回 true 交调用方补焦点。
+ * @param {Element} bd 表单主体容器
+ * @param {object} fd 字段描述符
+ * @param {object} c 该 feature 配置
+ * @param {object} draft 当前草稿
+ * @param {object} q 候选计算上下文 {arr,idx,draft}
+ * @returns {boolean} 是否发生了结构性重刷（需要补焦点）
+ */
+function syncFormBody(bd, fd, c, draft, q) {
+  let rebuilt = false;
+  const sel = (s) => bd.querySelector(s);
+  fd.form.forEach((f2) => {
+    const key = f2.key;
+    const q2 = 'data-fk="' + key + '"';
+    if (f2.kind === 'select') {
+      const el = sel('select.pc-fsel[' + q2 + ']');
+      if (!el) return;
+      const opts = formOptions(f2, c, q);
+      const sig = opts.map((o) => String(o.value)).join('\u0001');
+      if (el.__pcOptSig == null)
+        el.__pcOptSig = Array.from(el.options)
+          .map((o) => o.value)
+          .join('\u0001');
+      if (el.__pcOptSig !== sig) {
+        el.innerHTML = selectOptsHTML(f2, opts, draft);
+        el.__pcOptSig = sig;
+        rebuilt = true;
+        return;
+      }
+      const curStr = String(draft[key]);
+      const hitIdx = opts.findIndex((o) => String(o.value) === curStr);
+      opts.forEach((o, i) => {
+        const op = el.options[i];
+        if (!op) return;
+        const isSel = i === hitIdx;
+        const text = String(o.label);
+        if (op.textContent !== text) op.textContent = text;
+        op.selected = isSel;
+        op.disabled = !!(o.dis && !isSel);
+        if (o.title) op.title = String(o.title);
+        else op.removeAttribute('title');
+      });
+      return;
+    }
+    if (f2.kind === 'check') {
+      const ck = sel('input[type="checkbox"][' + q2 + ']');
+      if (ck) ck.checked = !!draft[key];
+      return;
+    }
+    if (f2.kind === 'text' || f2.kind === 'uid') {
+      // 草稿由 input 事件单向回写，联动的值回灌只在非焦点态做（别抢 IME 的输入）
+      const inp = sel('input.pc-dlinput[' + q2 + ']');
+      if (!inp || typeof inp.matches !== 'function' || inp.matches(':focus')) return;
+      const v = draft[key] == null ? '' : String(draft[key]);
+      if (inp.value !== v) inp.value = v;
+      return;
+    }
+    const btns = Array.from(bd.querySelectorAll('button.pc-dlchip[' + q2 + ']'));
+    if (!btns.length) return;
+    const opts = formOptions(f2, c, q);
+    const sig = opts.map((o) => String(o.value)).join('\u0001');
+    if (btns.map((b) => b.dataset.fv).join('\u0001') !== sig) {
+      const grp = btns[0].parentElement;
+      if (grp) grp.innerHTML = chipsHTML(f2, opts, draft);
+      rebuilt = true;
+      return;
+    }
+    const cur = draft[key];
+    const multi = f2.kind === 'multichips';
+    opts.forEach((o, i) => {
+      const b = btns[i];
+      if (!b) return;
+      const on = chipOn(multi, cur, o.value);
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.disabled = !!(o.dis && !on);
+      const text = String(o.label);
+      if (b.textContent !== text) b.textContent = text;
+      if (o.title) b.title = String(o.title);
+      else b.removeAttribute('title');
+    });
+  });
+  return rebuilt;
 }
 
 /** 复杂档弹层主体：fd.form 逐字段渲染（草稿驱动，改动只回写 draft，保存才落 arr） */
@@ -825,6 +929,9 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
   const popId = 'pc-dlpop-' + fid + '-' + fd.key;
   let editIdx = -1;
   let draft = newDraft(fd, c, -1, arr);
+  /** 草稿是否有未保存改动 + 打开时的源行快照：被动收起（点穿浮层/误滚）后重开同一目标才续用草稿 */
+  let draftDirty = false;
+  let draftBase = '';
   /** 候选计算上下文：编辑行下标 + 当前草稿（options fn 据此算互斥置灰/联动禁用） */
   const qNow = () => ({ arr, idx: editIdx, draft });
   box.innerHTML = complexInnerHTML(fd, c, arr, popId);
@@ -868,12 +975,28 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
     }
     editIdx = -1;
     draft = newDraft(fd, c, -1, arr);
+    draftDirty = false;
+    draftBase = '';
+  };
+  /**
+   * 弹层主体就位（编辑/添加两用）：先定目标态再回灌表单。
+   * 被动收起（点穿浮层缺角、误滚）不算取消——同一目标重开时续用内存草稿，
+   * 否则用户选了一半的胶囊会被静默清空（2026-12-31 Android 反馈）。源行被改过则一律重取。
+   */
+  const primePop = (idx) => {
+    const same =
+      idx === editIdx && draftDirty && (idx < 0 || draftBase === JSON.stringify(arr[idx] || null));
+    editIdx = idx;
+    if (!same) {
+      draft = newDraft(fd, c, idx, arr);
+      draftBase = idx >= 0 ? JSON.stringify(arr[idx] || null) : '';
+      draftDirty = false;
+    }
+    syncPop();
   };
   /** 开弹层：先置草稿并回灌表单，再开（原生路径 showPopover / 降级路径流内 .pc-open） */
   const openPop = (idx) => {
-    editIdx = idx;
-    draft = newDraft(fd, c, idx, arr);
-    syncPop();
+    primePop(idx);
     const pop = box.querySelector(DL_POP);
     if (!pop) return;
     if (typeof pop.showPopover === 'function') {
@@ -886,6 +1009,9 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
       box.classList.add(OPEN_CLS);
       const a = box.querySelector(DL_ADD);
       if (a) a.setAttribute(ARIA_EXP, 'true');
+      // 降级档弹层排在行下方、可能落在折叠线外：滚到可见处（nearest = 已可见就不动，
+      // 不把刚点的那一行顶出屏）。滚动收起在该档已不挂，滚了也不会把表单判死。
+      if (pop.scrollIntoView) pop.scrollIntoView({ block: 'nearest' });
     }
   };
   /** 摘要行/计数就地更新（不重刷 pop，保持打开态与草稿）；fd.max 时同步添加钮置灰态 */
@@ -976,16 +1102,17 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
       draft[key] = val;
     }
   };
-  /** 控件改动收尾：fd.onDraft 跨字段联动收敛 → 表单主体重刷（置灰/选中随草稿回显），焦点回灌到触发控件 */
+  /** 控件改动收尾：fd.onDraft 跨字段联动收敛 → 就地同步表单状态位（不重建主体，见 syncFormBody 说明） */
   const applyDraft = (key, focusVal) => {
+    draftDirty = true;
     if (typeof fd.onDraft === 'function') fd.onDraft(draft, key, c);
     const bd = box.querySelector(DL_BD);
     if (!bd) return;
-    bd.innerHTML = formBodyHTML(fd, c, draft, qNow());
+    if (!syncFormBody(bd, fd, c, draft, qNow())) return; // 无结构性重刷：触发节点还在，焦点自然保留
     bd.querySelectorAll('[data-fk]').forEach((x) => {
       if (x.dataset.fk !== key) return;
       if (focusVal != null && x.dataset.fv !== focusVal) return;
-      if (x.focus) x.focus();
+      if (x.focus) x.focus({ preventScroll: true });
     });
   };
 
@@ -1007,11 +1134,7 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
       // 原生路径 UA 负责开合，这里只把弹层同步回「添加」草稿；降级路径 openPop 直接置 .pc-open
       const pop = box.querySelector(DL_POP);
       if (pop && typeof pop.showPopover !== 'function') openPop(-1);
-      else {
-        editIdx = -1;
-        draft = newDraft(fd, c, -1, arr);
-        syncPop();
-      }
+      else primePop(-1);
       return;
     }
     if (el.closest(DL_X)) {
@@ -1106,6 +1229,7 @@ function mountComplexMode(box, ctx, f, fd, c, fid) {
     const key = inp.dataset.fk;
     if (!fd.form.some((x) => x.key === key)) return;
     draft[key] = inp.value;
+    draftDirty = true;
     if (key[0] === '_') return;
     if (fd.form.some((x) => x.key === key && x.kind === 'uid')) {
       draft._lk = '';
@@ -1221,12 +1345,17 @@ function mountDListPop(panel, log) {
         ? 'top:auto;bottom:' + Math.round(vh - r.top + 4) + 'px;'
         : 'top:' + Math.round(r.bottom + 4) + 'px;');
   };
+  // 开合时刻（scroll 收起用宽限）：Android 上开浮层后的焦点/布局稳定会自己带出一次面板滚动，
+  //   立刻按「滚动即收起」处理等于浮层刚开就没了（2026-12-31 用户视频实证）
+  let openedAt = 0;
+  const OPEN_GRACE = 450;
   if (supported) {
     panel.addEventListener(
       'beforetoggle',
       (e) => {
         const pop = e.target;
         if (e.newState !== 'open' || !pop || !pop.matches || !pop.matches(DL_POP)) return;
+        openedAt = Date.now();
         const root = pop.closest ? pop.closest(DL_ROOT) : null;
         if (root) place(root, pop);
       },
@@ -1249,14 +1378,15 @@ function mountDListPop(panel, log) {
         if (open) {
           pop.__pcDlPrev = active();
           const first = pop.querySelector(DL_FIRST_FOCUS);
-          if (first && first.focus) first.focus();
+          // preventScroll：焦点落进 fixed 顶层浮层会把宿主面板滚一下，滚了又被 scroll 收起规则判死
+          if (first && first.focus) first.focus({ preventScroll: true });
         } else {
           const prev = pop.__pcDlPrev;
           pop.__pcDlPrev = null;
           const ae = active();
           const idle =
             !ae || ae === document.body || ae === node || (pop.contains && pop.contains(ae));
-          if (idle && prev && prev.isConnected && prev.focus) prev.focus();
+          if (idle && prev && prev.isConnected && prev.focus) prev.focus({ preventScroll: true });
         }
       },
       true,
@@ -1265,7 +1395,10 @@ function mountDListPop(panel, log) {
     panel.addEventListener('click', (e) => {
       const el = e.target;
       if (!el || !el.closest) return;
-      if (el.closest(DL_POP) || el.closest(DL_ADD) || el.closest(DL_X)) return;
+      // ✎ 与「＋ 添加」同为开层触发器：同一次点击先经容器委托开层，若这里再按「点外」收起
+      // 就会开完即关（老 Chrome 无 Popover API 的降级档，Android 6.0 WebView 110 实证「编辑点了没反应」）
+      if (el.closest(DL_POP) || el.closest(DL_ADD) || el.closest(DL_X) || el.closest(DL_ACT))
+        return;
       hideAll();
     });
     panel.addEventListener('keydown', (e) => {
@@ -1277,15 +1410,21 @@ function mountDListPop(panel, log) {
   }
   // 面板滚动一律收起（浮层跟丢锚点）；弹层自身（.pc-dlist-bd）滚动除外——scroll 不冒泡但走捕获，
   // 不剔除会「候选列表一滚就关」（2026-12-30 用户实证）。bd 已 overscroll-behavior:contain，不会链到面板。
-  panel.addEventListener(
-    'scroll',
-    (e) => {
-      const t = e.target;
-      if (t && t.closest && t.closest(DL_POP)) return;
-      hideAll();
-    },
-    { capture: true, passive: true },
-  );
+  // 开浮层后的宽限期同样除外：开合瞬间的滚动来自 UA 布局稳定，不是用户动作。
+  // 降级档（无 Popover API）弹层是流内展开、跟着内容一起滚，锚点不会丢——不挂滚动收起，
+  // 否则老 Chrome 用户滚到表单一半就被判死（Android WebView 110 实证）。
+  if (supported) {
+    panel.addEventListener(
+      'scroll',
+      (e) => {
+        const t = e.target;
+        if (t && t.closest && t.closest(DL_POP)) return;
+        if (openedAt && Date.now() - openedAt < OPEN_GRACE) return;
+        hideAll();
+      },
+      { capture: true, passive: true },
+    );
+  }
 }
 
 /** 动态添加列表类型（box 容器，assemble/sync 同源 mountDList；interface 形状见 index.js 头注释） */

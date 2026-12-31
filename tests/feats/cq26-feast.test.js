@@ -1,5 +1,6 @@
-// cq26-feast（CQ26 巨兽盛宴三腿）纯函数单测：GATHER/FEED 阶段常量、
-//   礼盒 claimed 合并、巨熊宝藏 endtime 到点即抢（grace=0）判定与 Int64 读侧往返、宝箱双拼写/三态分类/22072 额度回抵、日界键。
+// cq26-feast（CQ26 巨兽盛宴两腿：礼盒 2106 / 巨熊宝藏 2108）纯函数单测：GATHER/FEED 阶段常量、
+//   礼盒 claimed 合并、巨熊宝藏 endtime 到点即抢（grace=0）判定与 Int64 读侧往返、日界键。
+//   315 奖励宝箱（2104/2105）自 2026-12 归 cq26-wl-chest，其纯函数用例见 tests/feats/cq26-wl-chest.test.js。
 // 全部断言不发包、不摸游戏符号——feat 模块 import 链会触到浏览器全局，
 // 故先最小桩化 window/document/chrome，再动态 import 取导出纯函数（同 cq26-wl-chest 口径）。
 import { test } from 'node:test';
@@ -43,20 +44,11 @@ const {
   ingestSecretTiles,
   secretRewardHit,
   filterSecretsByItems,
-  ingestChestTiles,
-  chestBlockReason,
-  pickBwlChests,
-  reconcileQuota,
-  cancelQuotaDebt,
-  needOptimisticDeduct,
   PHASE_GATHER,
   PHASE_FEED,
   GIFT_COUNT,
   SECRET_GRACE_SEC,
   SECRET_TTL_SEC,
-  TILE_TTL_MS,
-  MAX_REJECT,
-  POINT_TYPE_CHEST,
   POINT_TYPE_SECRET,
   SECRET_REWARD_IDS,
   GIFT_FEED_TTL_MS,
@@ -77,28 +69,6 @@ const END = 1794234712; // 实录巨熊宝藏 endtime（服务器秒）
 const NOW_SEC = END;
 const NOW_MS = NOW_SEC * 1000;
 const SID = 3828; // 实录老家服号（iceList/315 行 initSid）
-
-/** 造一条 315 宝箱地块行（BWL 线 specIndex=0；m 形态照抄实录 315 行） */
-function tileRow(x, y, m) {
-  return {
-    v: 37,
-    x,
-    y,
-    k: 14002212,
-    pointType: POINT_TYPE_CHEST,
-    m: Object.assign(
-      { itemId: 52082702, expireTime: NOW_SEC + 40000, specIndex: 0, leftTimes: 3, initSid: SID },
-      m || {},
-    ),
-  };
-}
-
-/** 把 315 行灌成地块缓存 */
-function tileMap(rows, atMs = NOW_MS) {
-  const into = Object.create(null);
-  ingestChestTiles(rows, into, atMs);
-  return into;
-}
 
 /** 造一条 310 巨熊宝藏地块行（m.id 与 22064 gift.id 同源；rewardItemId 默认 52082911） */
 function secretTileRow(x, y, m) {
@@ -309,7 +279,7 @@ test('ingestSecretTiles：键=idStr（与 22064 gift.id 同源）+ 标量副本 
   const n = ingestSecretTiles(
     [
       row,
-      { x: 1, y: 1, pointType: POINT_TYPE_CHEST, m: { id: '5', rewardItemId: 52082911 } }, // 非 310
+      { x: 1, y: 1, pointType: 315, m: { id: '5', rewardItemId: 52082911 } }, // 非 310（315 宝箱属 wl-chest）
       secretTileRow(2, 2, { rewardItemId: 0 }), // rewardItemId 非正
       { x: 3, y: 3, pointType: POINT_TYPE_SECRET }, // 无 m
       secretTileRow(4, 4, { id: null }), // 无 id
@@ -424,174 +394,6 @@ test('端到端：22064 快照 + 310 地块按 idStr 关联 → pickSecrets → 
   assert.deepEqual(r.skipped, [{ idStr: SEC_ID.dec, reason: 'no-hit' }]);
 });
 
-// ── 腿 3：奖励宝箱 ────────────────────────────────────────────────────
-test('ingestChestTiles：leftTimes 优先 + lefftTimes 防御回落（实证拼写为 leftTimes，回落未见于本录/源码）', () => {
-  const into = Object.create(null);
-  const n = ingestChestTiles(
-    [
-      tileRow(1, 1, { leftTimes: undefined, lefftTimes: 7 }),
-      tileRow(2, 2, { leftTimes: 3, lefftTimes: 9 }),
-      { x: 3, y: 3, pointType: 316, m: { specIndex: 0 } }, // 非 315 跳过
-      { x: 4, y: 4, pointType: POINT_TYPE_CHEST }, // 无 m 跳过
-    ],
-    into,
-    NOW_MS,
-  );
-  assert.equal(n, 2);
-  assert.equal(into['1_1'].leftTimes, 7, '只有回落拼写时取 lefftTimes');
-  assert.equal(into['2_2'].leftTimes, 3, '两拼写并存时正确拼写优先');
-});
-
-test('ingestChestTiles：specIndex 缺失记 -1（缺失≠0，0 才是 BWL 线）+ 标量副本', () => {
-  const row = tileRow(350, 216);
-  delete row.m.specIndex;
-  const into = Object.create(null);
-  ingestChestTiles([row], into, NOW_MS);
-  assert.equal(into['350_216'].specIndex, -1);
-  row.m.leftTimes = 0;
-  assert.equal(into['350_216'].leftTimes, 3, '缓存是副本，不被池化报文刷掉');
-});
-
-test('chestBlockReason：not-bwl / used-up / expired / other-server；时刻/归属不可得不判对应闸', () => {
-  const ok = { specIndex: 0, leftTimes: 3, expireTime: NOW_SEC + 1000, initSid: SID };
-  assert.equal(chestBlockReason(ok, NOW_SEC, SID), null);
-  assert.equal(
-    chestBlockReason({ ...ok, specIndex: 5 }, NOW_SEC, SID),
-    'not-bwl',
-    'NWL 分区归 wl-chest',
-  );
-  assert.equal(chestBlockReason({ ...ok, specIndex: -1 }, NOW_SEC, SID), 'not-bwl', '缺失不敢猜线');
-  assert.equal(chestBlockReason({ ...ok, leftTimes: 0 }, NOW_SEC, SID), 'used-up');
-  assert.equal(chestBlockReason({ ...ok, expireTime: NOW_SEC - 1 }, NOW_SEC, SID), 'expired');
-  assert.equal(chestBlockReason({ ...ok, initSid: 4178 }, NOW_SEC, SID), 'other-server');
-  assert.equal(chestBlockReason({ ...ok, expireTime: 1 }, 0, SID), null, '服务器秒不可得不判过期');
-  assert.equal(
-    chestBlockReason({ ...ok, initSid: 4178 }, NOW_SEC, null),
-    null,
-    '老家服不可得不判归属',
-  );
-});
-
-test('pickBwlChests：ready/unknown/blocked 三态；已开去重；NWL 不入视野；最早过期优先', () => {
-  const tiles = tileMap([
-    tileRow(1, 1, { expireTime: NOW_SEC + 2000 }),
-    tileRow(2, 2, { leftTimes: 0 }),
-    tileRow(3, 3), // 已开 → 整颗跳过
-    tileRow(4, 4), // 冷却
-    tileRow(5, 5), // 拉黑
-    tileRow(7, 7, { specIndex: 5 }), // NWL → 不入任何桶
-    tileRow(8, 8, { expireTime: NOW_SEC - 1 }),
-    tileRow(9, 9, { expireTime: NOW_SEC + 1000 }), // 比 1_1 更早过期 → 队头
-  ]);
-  ingestChestTiles([tileRow(6, 6)], tiles, NOW_MS - TILE_TTL_MS - 1); // 陈旧 → unknown
-  const picked = pickBwlChests(tiles, {
-    opened: new Set(['3_3']),
-    nowSec: NOW_SEC,
-    now: NOW_MS,
-    coolUntil: { 'c:4_4': NOW_MS + 60000 },
-    rejectCount: { 'c:5_5': MAX_REJECT },
-    originSid: SID,
-  });
-  assert.deepEqual(
-    picked.ready.map((c) => c.key),
-    ['9_9', '1_1'],
-    '最早过期优先',
-  );
-  assert.deepEqual(
-    picked.unknown.map((c) => c.key),
-    ['6_6'],
-    '地块过期 → 定向 901 重验',
-  );
-  assert.deepEqual(picked.blocked, [
-    { key: '2_2', reason: 'used-up' },
-    { key: '4_4', reason: 'cooling' },
-    { key: '5_5', reason: 'blacklisted' },
-    { key: '8_8', reason: 'expired' },
-  ]);
-});
-
-// ── 额度乐观口径（与 wl-chest 同款纯函数，BWL/NWL 共享 remainChestNum）──
-test('reconcileQuota：只往收紧方向偏，且永不小于 0', () => {
-  assert.equal(reconcileQuota(5, 0), 5);
-  assert.equal(reconcileQuota(5, 3), 2);
-  assert.equal(reconcileQuota(5, 9), 0);
-  assert.equal(reconcileQuota(0, 2), 0);
-});
-
-/**
- * 复刻一天的开奖励宝箱账本：每颗走「出网 → 22072 额度推送到货 → 应答结算」三步（照抄 wl-chest 单测口径）。
- * @param {object} o 口径开关
- * @param {boolean} o.pushBeforeAck 额度推送是否在应答之前到货
- * @param {boolean} o.unconditionalDeduct 结算时是否无条件 +1（旧写法反证）
- * @param {number} [o.limit] 今日额度
- * @returns {{opened:number, snap:number, spent:number}}
- */
-function runQuotaLedger({ pushBeforeAck, unconditionalDeduct, limit = 5 }) {
-  let snap = limit;
-  let prev = null;
-  let spent = 0;
-  let opened = 0;
-  const onPush = () => {
-    const next = snap - 1;
-    spent = cancelQuotaDebt(spent, prev, next);
-    prev = next;
-    snap = next;
-  };
-  for (let i = 0; i < limit + 2; i++) {
-    if (reconcileQuota(snap, spent) <= 0) break;
-    const snapAtSend = snap;
-    if (pushBeforeAck) onPush();
-    const ackSnap = snap;
-    if (unconditionalDeduct || needOptimisticDeduct(snapAtSend, ackSnap)) spent++;
-    opened++;
-    if (!pushBeforeAck) onPush();
-  }
-  return { opened, snap, spent };
-}
-
-test('22072 抢在应答前（实录形状）：五颗额度就开五颗，不留在途陈账', () => {
-  assert.deepEqual(runQuotaLedger({ pushBeforeAck: true, unconditionalDeduct: false }), {
-    opened: 5,
-    snap: 0,
-    spent: 0,
-  });
-});
-
-test('应答先于 22072（慢推送）：乐观账盖住在途那一窗，结果不变', () => {
-  assert.deepEqual(runQuotaLedger({ pushBeforeAck: false, unconditionalDeduct: false }), {
-    opened: 5,
-    snap: 0,
-    spent: 0,
-  });
-});
-
-test('反证（旧写法）：无条件 +1 会卡在 snap=1/spent=1，第 5 颗永远开不掉', () => {
-  assert.deepEqual(runQuotaLedger({ pushBeforeAck: true, unconditionalDeduct: true }), {
-    opened: 4,
-    snap: 1,
-    spent: 1,
-  });
-});
-
-test('cancelQuotaDebt：按增量回抵；持平不清账、首条清账、回升作废、缺字段不动账', () => {
-  assert.equal(cancelQuotaDebt(1, 4, 4), 1);
-  assert.equal(cancelQuotaDebt(1, 4, 3), 0);
-  assert.equal(cancelQuotaDebt(2, 4, 3), 1);
-  assert.equal(cancelQuotaDebt(3, 4, 2), 1);
-  assert.equal(cancelQuotaDebt(1, 4, 5), 0);
-  assert.equal(cancelQuotaDebt(0, 4, 3), 0);
-  assert.equal(cancelQuotaDebt(1, null, 4), 0);
-  assert.equal(cancelQuotaDebt(1, 4, null), 1);
-});
-
-test('needOptimisticDeduct：只有快照未动（或不可得）才记乐观账', () => {
-  assert.equal(needOptimisticDeduct(5, 4), false);
-  assert.equal(needOptimisticDeduct(5, 5), true);
-  assert.equal(needOptimisticDeduct(5, 6), true);
-  assert.equal(needOptimisticDeduct(5, null), true);
-  assert.equal(needOptimisticDeduct(null, 5), true);
-});
-
 // ── 日界滚清 ──────────────────────────────────────────────────────────
 test('日界键（rolloverState 的判据）：同日同键、跨本地午夜换键（拉黑/乐观集「当日」语义的根）', () => {
   const t = 1794234712; // 实录时刻
@@ -602,14 +404,23 @@ test('日界键（rolloverState 的判据）：同日同键、跨本地午夜换
   assert.equal(todayStr(nextMidnight + 60), todayStr(nextMidnight + 3600), '新日内键稳定');
 });
 
-// ── v1 迁移：secretItems itemlist 映射 → picklist 有序数组 ────────────
+// ── 迁移：v1 secretItems itemlist 映射 → picklist 有序数组；v2 清掉并入 wl-chest 的 chest 键 ──
 test('v1 迁移：secretItems 旧映射收集 on!==0 键为数组；数组/空值幂等', async () => {
   const { findFeature } = await import('../../extension/src/core/registry.js');
   const f = findFeature('cq26Feast');
-  assert.equal(f.version, 1);
+  assert.equal(f.version, 2);
   const out = f.migrate({ secretItems: { 4501: { on: 1 }, 4502: { on: 0 }, 52082911: {} } }, 0);
   assert.deepEqual(out.secretItems, [4501, 52082911]);
   assert.deepEqual(f.migrate({ secretItems: [7, -1, '9'] }, 0).secretItems, [7, 9]);
   assert.deepEqual(f.migrate({ secretItems: null }, 0).secretItems, []);
   assert.deepEqual(f.migrate({ secretItems: [1] }, 1).secretItems, [1], 'from>=1 不动（幂等）');
+});
+
+test('v2 迁移：2104 腿已并入 cq26WlChest，遗留 chest 键必须删（意图由 registry CONFIG_CARRY 搬运）', async () => {
+  const { findFeature } = await import('../../extension/src/core/registry.js');
+  const f = findFeature('cq26Feast');
+  const out = f.migrate({ enabled: true, gift: true, secret: true, chest: true }, 1);
+  assert.equal('chest' in out, false);
+  assert.equal(out.secret, true, '其余键原样保留');
+  assert.equal(f.migrate({ chest: false }, 2).chest, false, 'from>=2 不再动（幂等）');
 });

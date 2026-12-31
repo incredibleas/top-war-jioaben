@@ -217,9 +217,12 @@ fn resolve_service(
 }
 
 fn cmd_serve(opts: &Options) -> Result<i32, String> {
-    let (paths, _settings, out_dir, port, log_bytes) = resolve_service(opts)?;
+    let (paths, settings, out_dir, port, log_bytes) = resolve_service(opts)?;
     update::cleanup_if_applied(&paths.update_dir);
-    let store = Store::new(StoreConfig::new(out_dir.clone(), log_bytes))?;
+    let mut store_config = StoreConfig::new(out_dir.clone(), log_bytes);
+    store_config.archive_enabled = settings.archive_enabled;
+    store_config.archive_days = settings.archive_days;
+    let store = Store::new(store_config)?;
     store.reset_stats();
     let mut receiver = Receiver::start(store, port)?;
     let actual_port = receiver.port();
@@ -228,6 +231,14 @@ fn cmd_serve(opts: &Options) -> Result<i32, String> {
         "[dashcam] listening http://127.0.0.1:{actual_port}  ->  {}",
         out_dir.display()
     );
+    if settings.archive_enabled {
+        println!(
+            "[dashcam] archive enabled: files older than {} days are compressed to .gz (hourly scan)",
+            settings.archive_days
+        );
+    } else {
+        println!("[dashcam] archive disabled");
+    }
     println!(
         "[dashcam] version={} channel={} target={} config={}",
         info.version,
@@ -433,6 +444,11 @@ fn cmd_config(opts: &Options) -> Result<i32, String> {
                 println!("日志单段上限：{} MB", settings.log_max_seg_mb);
                 println!("开机自启（托盘）：{}", settings.auto_start);
                 println!("启动时自动接收：{}", settings.auto_receive);
+                if settings.archive_enabled {
+                    println!("自动归档：开启（{} 天前的 .ndjson 压缩为 .gz）", settings.archive_days);
+                } else {
+                    println!("自动归档：关闭");
+                }
                 if !settings.update_dismissed.is_empty() {
                     println!("已忽略更新：{}", settings.update_dismissed);
                 }
@@ -477,9 +493,19 @@ fn cmd_config(opts: &Options) -> Result<i32, String> {
                 }
                 "auto-start" => settings.auto_start = parse_bool(value)?,
                 "auto-receive" => settings.auto_receive = parse_bool(value)?,
+                "archive-days" => {
+                    let n = value
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=3650).contains(n))
+                        .ok_or_else(|| "归档天数范围 1-3650".to_string())?;
+                    settings.archive_days = n;
+                }
+                "archive-enabled" => settings.archive_enabled = parse_bool(value)?,
                 other => {
                     return Err(format!(
-                        "未知配置项：{other}（支持 port | out-dir | log-max-seg-mb | auto-start | auto-receive）"
+                        "未知配置项：{other}（支持 port | out-dir | log-max-seg-mb | auto-start | auto-receive | archive-days | archive-enabled）"
                     ));
                 }
             }
@@ -496,7 +522,10 @@ fn cmd_config(opts: &Options) -> Result<i32, String> {
                 println!("已更新配置：{key} = {value}");
                 println!("配置文件：{}", paths.config_path.display());
                 println!("生效数据目录：{}", effective.display());
-                if matches!(key.as_str(), "port" | "out-dir" | "log-max-seg-mb") {
+                if matches!(
+                    key.as_str(),
+                    "port" | "out-dir" | "log-max-seg-mb" | "archive-days" | "archive-enabled"
+                ) {
                     println!("提示：正在运行的服务需重启后生效。");
                 }
             }
@@ -686,8 +715,9 @@ pocketcc-dashcam-cli — PocketCC Dashcam 无界面 CLI（接收服务 / 配置 
   serve                         前台运行接收服务（无图形界面环境，可交给 systemd/launchd/任务计划托管）
   status                        查询服务状态（--json 供脚本读取；未运行时退出码 1）
   config show                   查看配置与生效数据目录（--json）
-  config set <key> <value>      修改配置：port | out-dir | log-max-seg-mb | auto-start | auto-receive
+  config set <key> <value>      修改配置：port | out-dir | log-max-seg-mb | auto-start | auto-receive | archive-days | archive-enabled
                                 out-dir 传 - 可清除自定义目录、恢复默认；重启服务后生效
+                                archive-days 归档天数（1-3650，默认 3）；archive-enabled 归档开关（默认开）
   update check                  检查 OSS 更新（--json）
   update download               下载、校验签名并暂存更新（--json）
   update apply                  退出后由更新助手替换当前可执行文件（不自动重启服务）
@@ -706,7 +736,7 @@ pocketcc-dashcam-cli — PocketCC Dashcam 无界面 CLI（接收服务 / 配置 
   DASHCAM_PORT                  监听端口（默认 7391）
   DASHCAM_OUT                   数据目录
   DASHCAM_LOG_MAXSEG            日志单段上限（字节，兼容旧版；--log-max-seg-mb 为 MB）
-  config.json 字段：port, outDir, logMaxSegMb, autoStart, autoReceive, updateDismissed
+  config.json 字段：port, outDir, logMaxSegMb, autoStart, autoReceive, archiveDays, archiveEnabled, updateDismissed
   默认配置位置：Windows/Linux 绿色目录（程序同目录，可写时）或用户配置目录；macOS 为「用户应用支持」目录。
   托盘 GUI 程序为同目录的 `pocketcc-dashcam`，与 CLI 共享同一份 config.json 与数据目录。"
     );

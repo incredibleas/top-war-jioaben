@@ -206,7 +206,6 @@ function buildFields() {
       label: '战斗预设',
       type: 'multiopts',
       options: battlePresetOptions(),
-      chips: true,
       showIf: function (c) {
         return !!c && c.mode === 'preset';
       },

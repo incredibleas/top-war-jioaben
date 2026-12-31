@@ -32,7 +32,8 @@ globalThis.setInterval = (fn, ms, ...rest) => {
 };
 
 const mod = await import('../../extension/src/feats/cq26/wl-chest/index.js');
-const { iconShow, reconcileQuota, pickChests, chestBlockReason, ingestChestTiles } = mod;
+const { iconShow, reconcileQuota, pickChests, chestBlockReason, ingestChestTiles, claimRequest } =
+  mod;
 const { cancelQuotaDebt, needOptimisticDeduct, quotaText } = mod;
 
 /** 服务器秒与 Date.now() 基准（固定值，判据全部显式传参，不靠墙钟） */
@@ -147,15 +148,29 @@ test('specIndex 缺失（-1）按「定不出号」处理，缺失≠0（0 是�
   const p1 = pickChests(rows, gates({ tiles: noKey }));
   assert.equal(p1.ready.length, 0);
   assert.deepEqual(p1.blocked, [{ key: '350_216', reason: 'no-specindex' }]);
-  // 显式 0 = BWL 巨兽盛宴线的箱子（游戏分叉到 2104）：本 feat 不接，当日跳过
+  // 显式 0 = BWL 巨兽盛宴线的箱子（游戏分叉到 2104）：本 feat 自 2026-12 起一并负责
   const p2 = pickChests(rows, gates({ tiles: tileMap([tileRow(350, 216, { specIndex: 0 })]) }));
-  assert.deepEqual(p2.blocked, [{ key: '350_216', reason: 'bwl-line' }]);
+  assert.deepEqual(p2.blocked, []);
+  assert.equal(p2.ready.length, 1);
+  assert.equal(p2.ready[0].idx, 0, 'idx=0 原样带出，出网时由 claimRequest 分到 2104');
+});
+
+// ── 分线出网（源码 onClickGetReward：0!==p ? 2118 : 2104）──────────────
+test('claimRequest：specIndex>0 → 2118{wastelandIndex,x,y}；===0 → 2104{x,y}（无 wastelandIndex 键）', () => {
+  assert.deepEqual(claimRequest(11, 639, 279), {
+    cmd: 2118,
+    body: { wastelandIndex: 11, x: 639, y: 279 },
+    bwl: false,
+  });
+  assert.deepEqual(claimRequest(0, 350, 216), { cmd: 2104, body: { x: 350, y: 216 }, bwl: true });
 });
 
 // ── 逐点闸序（与游戏 refreshUI / onClickGetReward 的显示闸对齐）──────────
 test('chestBlockReason：leftTimes<=0 / 已过期 / 外服归属 三类不可开', () => {
   const ok = { specIndex: 5, leftTimes: 3, expireTime: NOW_SEC + 1000, initSid: 3828 };
   assert.equal(chestBlockReason(ok, NOW_SEC, 3828), null);
+  assert.equal(chestBlockReason({ ...ok, specIndex: 0 }, NOW_SEC, 3828), null, '盛宴线可开');
+  assert.equal(chestBlockReason({ ...ok, specIndex: -1 }, NOW_SEC, 3828), 'no-specindex');
   assert.equal(chestBlockReason({ ...ok, leftTimes: 0 }, NOW_SEC, 3828), 'used-up');
   assert.equal(chestBlockReason({ ...ok, expireTime: NOW_SEC - 1 }, NOW_SEC, 3828), 'expired');
   assert.equal(chestBlockReason({ ...ok, initSid: 4178 }, NOW_SEC, 3828), 'other-server');
